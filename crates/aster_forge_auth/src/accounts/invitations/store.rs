@@ -1,13 +1,12 @@
 //! The invitation store (feature `invitations`): every statement on the table but its
 //! definition, which the accounts domain keeps without the feature (one schema per domain).
 
-use aster_forge_api::{CursorPage, DateTimeIdCursor};
+use aster_forge_api::{CursorPage, DateTimeIdCursor, PageLimit};
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::transaction::with_read_snapshot;
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _};
 use sea_orm::{QueryFilter as _, QueryOrder as _, QuerySelect as _};
-use std::num::NonZeroU64;
 
 use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::transaction::InTransaction;
@@ -169,8 +168,8 @@ pub(crate) struct LockedInvitation {
 
 impl AccountStore {
     /// The invitations, newest first, and how many there are, read in one snapshot: an
-    /// administrator's list. `limit` below 1 is 1, above
-    /// [`PAGE_LIMIT_MAX`](crate::accounts::PAGE_LIMIT_MAX) is that maximum; `cursor` is the previous page's
+    /// administrator's list, at most [`PAGE_LIMIT_MAX`](crate::accounts::PAGE_LIMIT_MAX) a page
+    /// (a larger `limit` is cut to it); `cursor` is the previous page's
     /// `next_cursor` (the issue time and the id of its last invitation). Each is judged as the page is read (a pending one past its
     /// expiry is [`State::Expired`]).
     ///
@@ -180,10 +179,10 @@ impl AccountStore {
     /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`].
     pub async fn invitation_page(
         &self,
-        limit: u64,
+        limit: PageLimit,
         cursor: Option<&DateTimeIdCursor>,
     ) -> Result<CursorPage<Invitation, DateTimeIdCursor>> {
-        let limit = NonZeroU64::new(limit.clamp(1, PAGE_LIMIT_MAX)).unwrap_or(NonZeroU64::MIN);
+        let limit = limit.at_most(PAGE_LIMIT_MAX);
         let mut query = Entity::find();
         if let Some(cursor) = cursor {
             query = query.filter(
@@ -197,7 +196,7 @@ impl AccountStore {
         let page = query
             .order_by_desc(Column::IssuedAt)
             .order_by_desc(Column::Id)
-            .limit(limit.get().saturating_add(1));
+            .limit(limit.overfetch());
         let (total, rows) = with_read_snapshot(
             self.connection(),
             async |snapshot| -> Result<(u64, Vec<Model>)> {

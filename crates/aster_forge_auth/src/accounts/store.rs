@@ -22,7 +22,7 @@ use super::model::{Account, LoginAccount, NewRow, RowStanding};
 use super::rows;
 use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
-use aster_forge_api::CursorPage;
+use aster_forge_api::{CursorPage, PageLimit};
 
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
@@ -370,9 +370,9 @@ impl AccountStore {
     /// view of deleted accounts, such as releasing a reserved username. A deleted row stays for
     /// good, so this says nothing about a product's own work on an account; a product that shows
     /// such work pages its own records of it and takes the names from [`Self::labels_in`].
-    /// An unreadable row is on the page in its place ([`DeletedEntry::Unreadable`]). `limit`
-    /// below 1 is 1, above [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) is that maximum; `cursor` is
-    /// the previous page's `next_cursor`. The total and the page are read in one read-only
+    /// An unreadable row is on the page in its place ([`DeletedEntry::Unreadable`]). At most
+    /// [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) a page (a larger `limit` is cut to it); `cursor`
+    /// is the previous page's `next_cursor`. The total and the page are read in one read-only
     /// snapshot, so they agree.
     ///
     /// # Errors
@@ -380,7 +380,7 @@ impl AccountStore {
     /// [`AccountStoreError::Database`].
     pub async fn page_deleted(
         &self,
-        limit: u64,
+        limit: PageLimit,
         cursor: Option<&DeletedCursor>,
     ) -> Result<CursorPage<DeletedEntry, DeletedCursor>> {
         rows::page_deleted(self.connection(), limit, cursor).await

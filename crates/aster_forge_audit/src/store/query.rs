@@ -1,9 +1,7 @@
 //! The reads: counts over a time range, the cursor listing in any order, and the created-at
 //! range scan.
 
-use std::num::NonZeroU64;
-
-use aster_forge_api::{CursorPage, SortOrder};
+use aster_forge_api::{CursorPage, PageLimit, SortOrder};
 use aster_forge_db::DbError;
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -18,10 +16,7 @@ use super::{
 };
 
 /// The largest page [`AuditLogStore::find_with_filters_cursor`] returns.
-const LIST_LIMIT_MAX: NonZeroU64 = match NonZeroU64::new(200) {
-    Some(limit) => limit,
-    None => NonZeroU64::MIN,
-};
+const LIST_LIMIT_MAX: u64 = 200;
 /// The largest page [`AuditLogStore::find_created_between`] returns.
 const SCAN_LIMIT_MAX: u64 = 1000;
 /// The range scan's order: oldest first.
@@ -82,8 +77,8 @@ pub struct AuditLogQuery<'a> {
     pub filter: AuditLogFilter<'a>,
     /// The order of the rows; the default is newest first.
     pub order: AuditLogOrder,
-    /// Requested page size. Clamped to `1..=200`.
-    pub limit: u64,
+    /// Requested page size; a larger one than 200 is cut to it.
+    pub limit: PageLimit,
     /// Where the page starts: `None` for the first page, else the previous page's
     /// [`CursorPage::next_cursor`], which must be a position in `order`.
     pub cursor: Option<&'a AuditLogCursor>,
@@ -218,11 +213,9 @@ impl AuditLogStore {
             });
         }
         let condition = query.filter.condition();
-        let limit =
-            NonZeroU64::new(query.limit).map_or(NonZeroU64::MIN, |limit| limit.min(LIST_LIMIT_MAX));
+        let limit = query.limit.at_most(LIST_LIMIT_MAX);
         let count = Entity::find().filter(condition.clone());
-        let page =
-            keyset(condition, query.order, query.cursor).limit(limit.get().saturating_add(1));
+        let page = keyset(condition, query.order, query.cursor).limit(limit.overfetch());
 
         aster_forge_db::transaction::with_read_snapshot(&self.db, async |snapshot| {
             let total = count.count(snapshot).await.map_err(DbError::from)?;

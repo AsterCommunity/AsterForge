@@ -1,9 +1,9 @@
 //! The list reads: many accounts by id, counts, keyset pages of live and of deleted accounts, and
 //! labels for history.
 
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 
-use aster_forge_api::{CursorPage, SortOrder};
+use aster_forge_api::{CursorPage, PageLimit, SortOrder};
 use aster_forge_db::bind_limit::items_per_statement;
 use aster_forge_db::sort::{order_by_column, order_by_column_with_id};
 use aster_forge_db::transaction::with_read_snapshot;
@@ -265,13 +265,13 @@ pub(in crate::accounts) async fn page(
             query: query.order,
         });
     }
-    let limit = query.limit.clamp(1, PAGE_LIMIT_MAX);
+    let limit = query.limit.at_most(PAGE_LIMIT_MAX);
     let mut rows = keyset(kept(query.filter, query.scope), query.order, query.cursor)
-        .limit(limit.saturating_add(1))
+        .limit(limit.overfetch())
         .all(conn)
         .await?;
-    let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
-    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit.get();
+    rows.truncate(usize::try_from(limit.get()).unwrap_or(usize::MAX));
     // The next page starts after the last row read, readable or not, from its stored sort value,
     // so an unreadable row never stops the paging.
     let next_cursor = rows
@@ -305,10 +305,10 @@ fn cursor_of_row(order: AccountOrder, row: &Model) -> AccountCursor {
 /// One page of deleted accounts, newest deletion first, and their total, read in one snapshot.
 pub(in crate::accounts) async fn page_deleted(
     db: &DatabaseConnection,
-    limit: u64,
+    limit: PageLimit,
     cursor: Option<&DeletedCursor>,
 ) -> Result<CursorPage<DeletedEntry, DeletedCursor>> {
-    let limit = NonZeroU64::new(limit.clamp(1, PAGE_LIMIT_MAX)).unwrap_or(NonZeroU64::MIN);
+    let limit = limit.at_most(PAGE_LIMIT_MAX);
     let mut query = deleted();
     if let Some(cursor) = cursor {
         query = query.filter(
@@ -324,7 +324,7 @@ pub(in crate::accounts) async fn page_deleted(
     let page = query
         .order_by_desc(Column::DeletedAt)
         .order_by_desc(Column::Id)
-        .limit(limit.get().saturating_add(1));
+        .limit(limit.overfetch());
     let (total, rows) = with_read_snapshot(db, async |snapshot| {
         let total = deleted().count(snapshot).await?;
         Ok::<_, AccountStoreError>((total, page.all(snapshot).await?))

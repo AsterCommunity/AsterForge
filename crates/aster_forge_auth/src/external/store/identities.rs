@@ -4,9 +4,8 @@
 use crate::accounts::Held;
 use crate::stage::Identity;
 use crate::{AccountId, AuthTxn, Precedes};
-use std::num::NonZeroU64;
 
-use aster_forge_api::CursorPage;
+use aster_forge_api::{CursorPage, PageLimit};
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
@@ -222,8 +221,8 @@ impl ExternalIdentityStore {
     }
 
     /// One page of the account's identities, oldest link first, and how many it has, read in one
-    /// snapshot: `limit` per page (below 1 is 1, above [`MAX_IDENTITY_PAGE`] is
-    /// [`MAX_IDENTITY_PAGE`]), continuing strictly after `cursor` (the previous page's
+    /// snapshot: `limit` per page (a larger one than [`MAX_IDENTITY_PAGE`] is cut to it),
+    /// continuing strictly after `cursor` (the previous page's
     /// `next_cursor`). The total counts every identity of the account, whatever the cursor.
     /// Stable while identities are linked and unlinked: each identity appears on at most one page.
     ///
@@ -233,16 +232,16 @@ impl ExternalIdentityStore {
     pub async fn list_for_account(
         &self,
         account: AccountId,
-        limit: u64,
+        limit: PageLimit,
         cursor: Option<&IdentityCursor>,
     ) -> Result<CursorPage<ExternalIdentity, IdentityCursor>> {
-        let limit = NonZeroU64::new(limit.clamp(1, MAX_IDENTITY_PAGE)).unwrap_or(NonZeroU64::MIN);
+        let limit = limit.at_most(MAX_IDENTITY_PAGE);
         let of_account =
             || identity::Entity::find().filter(identity::Column::AccountId.eq(account.get()));
         let mut page = of_account()
             .order_by_asc(identity::Column::CreatedAt)
             .order_by_asc(identity::Column::Id)
-            .limit(limit.get().saturating_add(1));
+            .limit(limit.overfetch());
         if let Some(cursor) = cursor {
             page = page.filter(
                 Condition::any()

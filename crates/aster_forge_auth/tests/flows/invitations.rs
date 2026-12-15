@@ -14,6 +14,7 @@ use aster_forge_auth::sessions::Actor;
 
 use super::registration::{PASSWORD, find};
 use super::*;
+use aster_forge_api::PageLimit;
 
 #[cfg(feature = "database-container-tests")]
 #[path = "invitations/races.rs"]
@@ -154,7 +155,7 @@ async fn link_token(world: &World, id: InvitationId) -> Option<bool> {
 async fn listed(world: &World) -> Vec<Invitation> {
     world
         .accounts
-        .invitation_page(100, None)
+        .invitation_page(PageLimit::new(100, u64::MAX), None)
         .await
         .expect("page")
         .items
@@ -507,7 +508,11 @@ async fn the_list_pages_newest_first(backend: Backend) {
         );
     }
     ids.reverse();
-    let first = world.accounts.invitation_page(2, None).await.expect("page");
+    let first = world
+        .accounts
+        .invitation_page(PageLimit::new(2, u64::MAX), None)
+        .await
+        .expect("page");
     assert_eq!(first.total, 3);
     assert_eq!(
         first.items.iter().map(Invitation::id).collect::<Vec<_>>(),
@@ -515,7 +520,7 @@ async fn the_list_pages_newest_first(backend: Backend) {
     );
     let second = world
         .accounts
-        .invitation_page(2, first.next_cursor.as_ref())
+        .invitation_page(PageLimit::new(2, u64::MAX), first.next_cursor.as_ref())
         .await
         .expect("page");
     assert_eq!(
@@ -523,6 +528,19 @@ async fn the_list_pages_newest_first(backend: Backend) {
         ids[2..]
     );
     assert!(second.next_cursor.is_none());
+    let one_over = world
+        .accounts
+        .invitation_page(
+            PageLimit::new(aster_forge_auth::accounts::PAGE_LIMIT_MAX + 1, u64::MAX),
+            None,
+        )
+        .await
+        .expect("page");
+    assert_eq!(
+        one_over.limit,
+        aster_forge_auth::accounts::PAGE_LIMIT_MAX,
+        "one over the ceiling is the ceiling"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

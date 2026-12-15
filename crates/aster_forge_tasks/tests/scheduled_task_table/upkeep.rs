@@ -21,6 +21,7 @@ use aster_forge_tasks::{
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use aster_forge_api::PageLimit;
 
 aster_forge_config::define_config_registry! {
     static REGISTRY: ConfigRegistry<Product> = [Upkeep];
@@ -112,7 +113,7 @@ pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: 
     three_events(&store).await;
     let events = |store: Tasks| async move {
         store
-            .events(&NAMESPACE, 10, None)
+            .events(&NAMESPACE, PageLimit::new(10, u64::MAX), None)
             .await
             .expect("events")
             .total

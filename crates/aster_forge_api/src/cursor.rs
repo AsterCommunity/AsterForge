@@ -1,8 +1,7 @@
 //! Cursor queries, response shapes, completeness checks and overfetch trimming.
-use crate::{ApiError, CursorProblem, Result};
+use crate::{ApiError, CursorProblem, PageLimit, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU64;
 #[cfg(all(debug_assertions, feature = "openapi"))]
 use utoipa::{IntoParams, ToSchema};
 /// Cursor query for resources ordered by creation time and numeric id.
@@ -63,22 +62,22 @@ impl<T, C> CursorPage<T, C> {
         }
     }
 
-    /// Builds a page from a read that fetched up to `limit + 1` rows: more than `limit` items
-    /// means another page follows, so the items are cut to `limit` and `next_cursor` is
-    /// `cursor_of` the last item kept.
+    /// Builds a page from a read that fetched up to [`PageLimit::overfetch`] rows: more than
+    /// `limit` items means another page follows, so the items are cut to `limit` and
+    /// `next_cursor` is `cursor_of` the last item kept.
     ///
     /// This is how a store builds the page it returns: it reads `total` and the rows in one
     /// snapshot, so they describe the same committed state. A product maps the items (and the
     /// cursor, when its API names positions differently) and serializes the result.
     ///
-    /// `limit` is non-zero because the next position is the last item kept: a page of nothing
-    /// could not say where the next one starts. Total by type: an item count beyond `u64::MAX`
-    /// compares as `u64::MAX`, and a `limit` beyond `usize::MAX` cuts nothing.
+    /// A [`PageLimit`] is at least 1 because the next position is the last item kept: a page of
+    /// nothing could not say where the next one starts. Total by type: an item count beyond
+    /// `u64::MAX` compares as `u64::MAX`, and a `limit` beyond `usize::MAX` cuts nothing.
     #[must_use]
     pub fn from_overfetch(
         mut items: Vec<T>,
         total: u64,
-        limit: NonZeroU64,
+        limit: PageLimit,
         cursor_of: impl FnOnce(&T) -> C,
     ) -> Self {
         let item_count = u64::try_from(items.len()).unwrap_or(u64::MAX);
@@ -358,7 +357,7 @@ mod tests {
             (vec![1, 2, 3], 2, vec![1, 2], Some(2)),
             (vec![1, 2], u64::MAX, vec![1, 2], None),
         ] {
-            let limit = NonZeroU64::new(limit).unwrap();
+            let limit = PageLimit::new(limit, u64::MAX);
             let page = CursorPage::from_overfetch(items, u64::MAX, limit, |last: &i32| *last * 10);
             assert_eq!(
                 (page.items, page.total, page.limit, page.next_cursor),

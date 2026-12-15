@@ -12,6 +12,7 @@ column consecutive_failures integer NOT NULL DEFAULT 0
 column created_at timestamp with time zone NOT NULL
 column display_name character varying(191) NOT NULL
 column failing_since timestamp with time zone
+column failure_severity character varying(16)
 column last_claimed_at timestamp with time zone
 column last_error character varying(512)
 column last_error_code character varying(64)

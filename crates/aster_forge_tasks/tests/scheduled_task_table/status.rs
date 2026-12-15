@@ -9,13 +9,13 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_api::IdCursor;
+use aster_forge_api::{IdCursor, PageLimit};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::interleave::Scenario;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_tasks::{
-    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledTaskEvent,
+    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledSeverity, ScheduledTaskEvent,
     ScheduledTaskStatus,
 };
 
@@ -65,9 +65,16 @@ fn failed(text: &str) -> ScheduledRunOutcome {
     }
 }
 
+fn degraded(text: &str) -> ScheduledRunOutcome {
+    ScheduledRunOutcome::Degraded {
+        code: "partial",
+        text: text.to_owned(),
+    }
+}
+
 /// Each completion applies the run status transition: the failure columns are set only while
-/// the task fails (invariant 7), and the events are the edges and the runs that did work, in
-/// order, paged newest first with their total.
+/// the task fails (invariant 7), with the last run's severity (#817), and the events are the
+/// edges and the runs that did work, in order, paged newest first with their total.
 pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = store_on(&db).await;
@@ -89,13 +96,16 @@ pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
     let minute = |n: i64| at(n * 60, 0);
     // Multibyte: the cut is by characters, at a character boundary, on every backend.
     let long = "\u{e9}".repeat(600);
-    let steps: [(ScheduledRunOutcome, Option<u32>); 7] = [
+    let steps: [(ScheduledRunOutcome, Option<(u32, ScheduledSeverity)>); 8] = [
         (worked("removed 3 rows"), None),
         (ScheduledRunOutcome::Idle, None),
-        (failed("first"), Some(1)),
-        (failed(&long), Some(2)),
+        (failed("first"), Some((1, ScheduledSeverity::Failed))),
+        (failed(&long), Some((2, ScheduledSeverity::Failed))),
         (ScheduledRunOutcome::Idle, None),
-        (failed("again"), Some(1)),
+        // A degraded run starts a failure run; a failed one after it keeps the run going, and
+        // the status follows the last run's severity.
+        (degraded("partly"), Some((1, ScheduledSeverity::Degraded))),
+        (failed("again"), Some((2, ScheduledSeverity::Failed))),
         (worked("removed 1 row"), None),
     ];
     let mut failing_since = None;
@@ -105,17 +115,20 @@ pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
         let now = status(&store).await;
         assert_eq!(now.last_run_at, Some(when), "step {step}");
         assert_eq!(now.next_run_at, when + INTERVAL, "step {step}");
-        if let Some(consecutive) = failing {
+        if let Some((consecutive, severity)) = failing {
             let since = *failing_since.get_or_insert(when);
             assert_eq!(
                 now.state.health,
                 ScheduledHealth::Failing {
                     since,
                     consecutive: NonZeroU32::new(consecutive).expect("failing"),
+                    severity,
                 },
                 "step {step}"
             );
-            let ScheduledRunOutcome::Failed { code, text } = &outcome else {
+            let (ScheduledRunOutcome::Degraded { code, text }
+            | ScheduledRunOutcome::Failed { code, text }) = &outcome
+            else {
                 panic!("step {step} failed");
             };
             assert_eq!(now.last_error_code.as_deref(), Some(*code));
@@ -132,7 +145,7 @@ pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
         }
     }
     let last = status(&store).await;
-    assert_eq!(last.state.last_worked_at, Some(minute(6)));
+    assert_eq!(last.state.last_worked_at, Some(minute(7)));
     assert_eq!(last.last_summary.as_deref(), Some("removed 1 row"));
 
     events_page_newest_first(&store, minute).await;
@@ -149,19 +162,24 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
             .map(|event| (event.kind.clone(), event.finished_at))
             .collect::<Vec<_>>()
     };
-    let one = NonZeroU32::MIN;
     let expected = [
         (
             ScheduledRunEvent::Worked {
                 summary: "removed 1 row".to_owned(),
             },
-            minute(6),
+            minute(7),
         ),
-        (ScheduledRunEvent::Recovered { failures: one }, minute(6)),
         (
-            ScheduledRunEvent::Failed {
-                code: "storage".to_owned(),
-                text: "again".to_owned(),
+            ScheduledRunEvent::Recovered {
+                failures: NonZeroU32::new(2).expect("two"),
+            },
+            minute(7),
+        ),
+        // The failure run's first run was degraded; the failed run after it writes no event.
+        (
+            ScheduledRunEvent::Degraded {
+                code: "partial".to_owned(),
+                text: "partly".to_owned(),
             },
             minute(5),
         ),
@@ -185,18 +203,28 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
             minute(0),
         ),
     ];
-    let all = store.events(&NAMESPACE, 100, None).await.expect("events");
+    let all = store
+        .events(&NAMESPACE, PageLimit::new(100, u64::MAX), None)
+        .await
+        .expect("events");
     assert_eq!(all.total, 6);
     assert_eq!(all.next_cursor.map(|cursor| cursor.id), None);
     assert_eq!(kinds(&all.items), expected);
     assert!(all.items.iter().all(|event| event.task_name == "cleanup"));
 
-    let first = store.events(&NAMESPACE, 4, None).await.expect("page");
+    let first = store
+        .events(&NAMESPACE, PageLimit::new(4, u64::MAX), None)
+        .await
+        .expect("page");
     assert_eq!((first.total, first.limit), (6, 4));
     assert_eq!(kinds(&first.items), expected[..4]);
     let cursor = first.next_cursor.expect("another page");
     let second = store
-        .events(&NAMESPACE, 4, Some(&IdCursor { id: cursor.id }))
+        .events(
+            &NAMESPACE,
+            PageLimit::new(4, u64::MAX),
+            Some(&IdCursor { id: cursor.id }),
+        )
         .await
         .expect("page");
     assert_eq!(second.total, 6);
@@ -205,9 +233,53 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
     let other = ReverseDns::new("com.astercosm.other");
     assert_eq!(store.statuses(&other).await.expect("statuses"), []);
     assert_eq!(
-        store.events(&other, 10, None).await.expect("events").total,
+        store
+            .events(&other, PageLimit::new(10, u64::MAX), None)
+            .await
+            .expect("events")
+            .total,
         0
     );
+    assert_eq!(
+        store
+            .events(&other, PageLimit::new(1_001, u64::MAX), None)
+            .await
+            .expect("events")
+            .limit,
+        1_000,
+        "one over the ceiling is the ceiling"
+    );
+}
+
+/// The stored severity of a failing task reads back as `Degraded` only when it says so: a missing
+/// or unknown value (written outside the store) reads as `Failed`, the worse one.
+pub(super) async fn an_odd_severity_reads_as_failed(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
+    store
+        .at(at(0, 0))
+        .ensure_scheduled_task(entry())
+        .await
+        .expect("row");
+    run(&store, at(0, 0), "runtime-a", degraded("partly")).await;
+    for (stored, severity) in [
+        ("'degraded'", ScheduledSeverity::Degraded),
+        ("NULL", ScheduledSeverity::Failed),
+        ("'odd'", ScheduledSeverity::Failed),
+    ] {
+        db.execute_sql(&format!("UPDATE {TABLE} SET failure_severity = {stored}"))
+            .await
+            .expect("severity written outside the store");
+        assert!(
+            matches!(
+                status(&store).await.state.health,
+                ScheduledHealth::Failing { severity: got, .. } if got == severity
+            ),
+            "{stored}"
+        );
+    }
+    db.close().await.expect("close");
+    database.cleanup().await;
 }
 
 /// A completion whose claim another runtime took over after it expired writes nothing: not the
@@ -253,7 +325,7 @@ pub(super) async fn a_completion_whose_claim_moved_writes_nothing(backend: Backe
     assert_eq!(unchanged.next_run_at, at(0, 0));
     assert_eq!(
         store
-            .events(&NAMESPACE, 10, None)
+            .events(&NAMESPACE, PageLimit::new(10, u64::MAX), None)
             .await
             .expect("events")
             .total,

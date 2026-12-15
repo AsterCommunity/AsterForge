@@ -215,6 +215,7 @@ sqlx = { version = "0.9.1", default-features = false }
 sea-orm-migration = { version = "2.0.4", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
+serde_urlencoded = "0.7.1"
 sha1 = "0.11"
 sha2 = "0.11"
 prometheus = { version = "0.14", default-features = false }

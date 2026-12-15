@@ -314,7 +314,7 @@ async fn recovered_records_replay_with_their_accepted_times() {
         .find_with_filters_cursor(AuditLogQuery {
             filter: AuditLogFilter::default(),
             order: AuditLogOrder::default(),
-            limit: 10,
+            limit: PageLimit::new(10, u64::MAX),
             cursor: None,
         })
         .await

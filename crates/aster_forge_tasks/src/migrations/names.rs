@@ -25,6 +25,8 @@ pub(crate) const LAST_FINISHED_AT: &str = "last_finished_at";
 pub(crate) const CONSECUTIVE_FAILURES: &str = "consecutive_failures";
 /// When the current failure run's first run finished; `NULL` while the task is healthy.
 pub(crate) const FAILING_SINCE: &str = "failing_since";
+/// The last failure's severity, `degraded` or `failed`; `NULL` while the task is healthy.
+pub(crate) const FAILURE_SEVERITY: &str = "failure_severity";
 /// The last failure's stable code; `NULL` while the task is healthy.
 pub(crate) const LAST_ERROR_CODE: &str = "last_error_code";
 /// The last failure's operator text; `NULL` while the task is healthy.
@@ -52,7 +54,7 @@ pub(crate) const EVENT_ID: &str = "id";
 pub(crate) const EVENT_NAMESPACE: &str = "namespace";
 /// The task's name.
 pub(crate) const EVENT_TASK_NAME: &str = "task_name";
-/// `worked`, `failed` or `recovered`.
+/// `worked`, `degraded`, `failed` or `recovered`.
 pub(crate) const EVENT: &str = "event";
 /// When the run started.
 pub(crate) const EVENT_STARTED_AT: &str = "started_at";
@@ -60,9 +62,9 @@ pub(crate) const EVENT_STARTED_AT: &str = "started_at";
 pub(crate) const EVENT_FINISHED_AT: &str = "finished_at";
 /// What a `worked` run did.
 pub(crate) const EVENT_SUMMARY: &str = "summary";
-/// A `failed` run's stable code.
+/// A `degraded` or `failed` run's stable code.
 pub(crate) const EVENT_ERROR_CODE: &str = "error_code";
-/// A `failed` run's operator text.
+/// A `degraded` or `failed` run's operator text.
 pub(crate) const EVENT_ERROR: &str = "error";
 /// How many runs a `recovered` failure run lasted.
 pub(crate) const EVENT_FAILURES: &str = "failures";

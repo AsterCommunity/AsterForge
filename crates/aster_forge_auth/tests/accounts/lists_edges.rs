@@ -7,10 +7,10 @@
     reason = "test code: a panic fails the test"
 )]
 
-use aster_forge_api::SortOrder;
+use aster_forge_api::{PageLimit, SortOrder};
 use aster_forge_auth::accounts::{
     AccountFilter, AccountOrder, AccountPageQuery, AccountSearch, AccountSortKey, DeletedEntry,
-    UnreadableAccount,
+    PAGE_LIMIT_MAX, UnreadableAccount,
 };
 
 use super::lists::walk;
@@ -58,7 +58,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
                     filter: &filter,
                     scope: None,
                     order,
-                    limit: 2,
+                    limit: PageLimit::new(2, u64::MAX),
                     cursor: cursor.as_ref(),
                 },
             )
@@ -114,11 +114,11 @@ async fn deleted_and_labels_set_aside(
     )
     .await;
     let deleted = store
-        .page_deleted(1, None)
+        .page_deleted(PageLimit::new(1, u64::MAX), None)
         .await
         .expect("a deleted page with a broken row");
     let more = store
-        .page_deleted(1, deleted.next_cursor.as_ref())
+        .page_deleted(PageLimit::new(1, u64::MAX), deleted.next_cursor.as_ref())
         .await
         .expect("the next deleted page");
     // The broken row holds its place: first, as the newer deletion.
@@ -137,7 +137,7 @@ async fn deleted_and_labels_set_aside(
     );
     // And within one page.
     let whole = store
-        .page_deleted(2, None)
+        .page_deleted(PageLimit::new(2, u64::MAX), None)
         .await
         .expect("both deleted rows in one page");
     assert!(
@@ -314,7 +314,7 @@ pub(super) async fn a_cursor_survives_its_accounts_deletion(backend: Backend) {
                 filter: &filter,
                 scope: None,
                 order,
-                limit: 2,
+                limit: PageLimit::new(2, u64::MAX),
                 cursor: None,
             },
         )
@@ -329,7 +329,7 @@ pub(super) async fn a_cursor_survives_its_accounts_deletion(backend: Backend) {
                 filter: &filter,
                 scope: None,
                 order,
-                limit: 2,
+                limit: PageLimit::new(2, u64::MAX),
                 cursor: first.next_cursor.as_ref(),
             },
         )
@@ -372,7 +372,7 @@ pub(super) async fn paging_passes_pages_of_unreadable_rows(backend: Backend) {
                             filter: &filter,
                             scope: None,
                             order,
-                            limit: 1,
+                            limit: PageLimit::new(1, u64::MAX),
                             cursor: cursor.as_ref(),
                         },
                     )
@@ -407,5 +407,47 @@ pub(super) async fn paging_passes_pages_of_unreadable_rows(backend: Backend) {
             .await;
         }
     }
+    close(database, db).await;
+}
+
+/// A page asked for one more than [`PAGE_LIMIT_MAX`] holds [`PAGE_LIMIT_MAX`]: a live page of
+/// `PAGE_LIMIT_MAX + 1` accounts stops one short with a next cursor, and the deleted page reports
+/// the ceiling as its size.
+pub(super) async fn pages_stop_at_their_ceiling(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let one_over = PageLimit::new(PAGE_LIMIT_MAX + 1, u64::MAX);
+    let names: Vec<String> = (0..=PAGE_LIMIT_MAX)
+        .map(|index| format!("user{index:03}"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    named(&db, &store, &names).await;
+    let filter = AccountFilter::default();
+    let page = store
+        .page_in(
+            &db,
+            AccountPageQuery {
+                filter: &filter,
+                scope: None,
+                order: AccountOrder::default(),
+                limit: one_over,
+                cursor: None,
+            },
+        )
+        .await
+        .expect("a live page");
+    assert_eq!(
+        <u64 as TryFrom<usize>>::try_from(page.items.len()).expect("small"),
+        PAGE_LIMIT_MAX,
+        "one over the ceiling is the ceiling"
+    );
+    assert!(
+        page.next_cursor.is_some(),
+        "the last account is on the next page"
+    );
+    let deleted = store
+        .page_deleted(one_over, None)
+        .await
+        .expect("a deleted page");
+    assert_eq!(deleted.limit, PAGE_LIMIT_MAX);
     close(database, db).await;
 }

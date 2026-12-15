@@ -1,7 +1,7 @@
 //! Lists of accounts: what a product filters them by, a set of ids it contributes, the order and
 //! cursor of a page, and what a page and a label hold.
 
-use aster_forge_api::SortOrder;
+use aster_forge_api::{PageLimit, SortOrder};
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{IntoColumnRef, SelectStatement};
 use sea_orm::{Condition, EntityTrait, QuerySelect as _, QueryTrait as _, Select};
@@ -281,8 +281,8 @@ pub struct AccountPageQuery<'a> {
     pub scope: Option<AccountScope>,
     /// The order.
     pub order: AccountOrder,
-    /// The page size: below 1 is 1, above [`PAGE_LIMIT_MAX`] is [`PAGE_LIMIT_MAX`].
-    pub limit: u64,
+    /// The page size; a larger one than [`PAGE_LIMIT_MAX`] is cut to it.
+    pub limit: PageLimit,
     /// `None` for the first page, else the previous page's [`AccountPage::next_cursor`], a
     /// position in `order`.
     pub cursor: Option<&'a AccountCursor>,

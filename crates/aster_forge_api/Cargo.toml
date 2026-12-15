@@ -31,6 +31,7 @@ utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+serde_urlencoded.workspace = true
 tokio.workspace = true
 
 [lints]

@@ -41,6 +41,7 @@ const SCHEDULED_COLUMNS: &[&str] = &[
     names::LAST_FINISHED_AT,
     names::CONSECUTIVE_FAILURES,
     names::FAILING_SINCE,
+    names::FAILURE_SEVERITY,
     names::LAST_ERROR_CODE,
     names::LAST_ERROR,
     names::LAST_WORKED_AT,

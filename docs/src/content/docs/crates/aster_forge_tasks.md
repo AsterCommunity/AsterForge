@@ -38,7 +38,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `store`：`aster_forge_scheduled_tasks`、`aster_forge_tasks` 和 `aster_forge_task_lanes` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore` 与 `TaskStore`（都是 `ForgeStore`）、`ScheduledTaskStoreError`、`TaskStoreError`、`DOMAIN`，产品面向的任务 API（`TaskQueue`、`TaskHandler`、`TaskContext`、`TaskConsumers` 等，见下文「产品 API」），以及跑在它和 runtime lease 表上的 leased scheduled runtime（`LeasedScheduledRuntimeConfig`），自动启用 `runtime-component` 和 `aster_forge_runtime/store`。只读写表、不跑 migration 的运行时只开这个。
 - `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`；产品 `background_tasks` 表的 `legacy::import_tasks`，#695），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
-- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表；`TaskWakeup::observe()` 返回 `WakeObserver`，产品测试据此断言自己的代码唤醒了消费者；`TaskConsumers::run_due()` 在测试里把到期任务一次跑完。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
+- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表；`ScheduledTaskDbStore::record_run(entry, outcome)` 走 store 自己的 ensure、claim、complete 记录一次运行（开始和结束都是 store 的读数，下次一秒后到期），之后 `statuses()` 和 `events()` 读到的和真实运行一样，代替测试里手写的 ensure → claim → complete；任务还没到期或被别人 claim 着时返回 `FencedWrite::Fenced`，什么都不记（#819）；`TaskWakeup::observe()` 返回 `WakeObserver`，产品测试据此断言自己的代码唤醒了消费者；`TaskConsumers::run_due()` 在测试里把到期任务一次跑完。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
 
 ## 模块地图
 
@@ -158,14 +158,14 @@ tasks.ensure(NewTask::<TexturePreview>::new(name, payload).target(t)).await?;   
 tasks.cancel_in(txn, id).await?;   // CancelOutcome::{Requested, AlreadyRequested, Finished, NotFound}
 tasks.retry_in(txn, id).await?;    // RetryOutcome::{Requeued, NotFailed, NotRetryable, NotFound}
 tasks.find(id).await?;             // Option<TaskView>
-tasks.list(&filter, limit, cursor.as_ref()).await?;     // CursorPage<TaskEntry, IdCursor>
+tasks.list(&filter, limit, cursor.as_ref()).await?;     // limit: PageLimit; CursorPage<TaskEntry, IdCursor>
 tasks.purge_finished(&filter, retention, limit).await?; // 删除数
 tasks.wake();
 ```
 
 - `*_in` 在产品事务里运行：产品的检查和旁表写入（归属、作用域锁）与任务一起提交或回滚。
 - **唤醒**：`enqueue_in`、`retry_in`、`cancel_in` 不知道产品事务何时提交，产品在提交后调用 `tasks.wake()`：提交后直接调，或者在产品自己的 `TransactionEffects` 里 Committed 或 Unknown 时调（多唤醒一次无害）。`ensure` 自己提交、自己唤醒；Forge 自己提交的转移（重新排队、release）按生命周期的 `TaskNotify` 唤醒。`wake()` 只唤醒本进程的消费者，其他实例在下一次轮询时发现任务；漏掉唤醒最多多出空闲轮询间隔（`PollIntervals::idle_max`）的延迟，不影响正确性。
-- **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。
+- **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，`limit` 是 `aster_forge_api::PageLimit`（超过 1000 时截到 1000，页的 `limit` 报的是截过的值），总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。
 - **清理**：`purge_finished` 用同一个 `TaskFilter`（状态与已结束状态取交集，不写状态时就是全部已结束状态），只删除，给运维的清理用；定期清理和隔离行的重查由队列 upkeep（`TaskQueue::upkeep`）负责。
 - **取消**：只有一条结束路径。排队中的任务也只是写成 cancel-requested（`Canceling`），由每个队列一个的取消消费者认领后，不跑 handler，直接在写 `Canceled` 的事务里跑 `on_finished_in(TaskEnd::Canceled)`；它不占任何 lane 的配额，暂停或占满的 lane 不会让任务一直停在 `Canceling`。运行中的任务在下一次写入或心跳时停下，同样结束。代价：UI 会短暂显示 cancel requested。
 - **重新放回**：被搁置的任务（结束失败用完 attempt）由运维的 `retry_in` 放回（`TaskEvent::ManualRetry` 读到 `TaskState::set_aside`：清掉标记，attempts 归零，立刻可认领）；没被搁置的排队或取消中任务的 `retry_in` 什么都不改。
@@ -290,7 +290,7 @@ scheduled task claim    -> 防多个实例同时运行同一个计划触发点
 - 用 `ScheduledTaskDbStore::claim_scheduled_task` 原子 claim 当前 due firing。
 - 只有 claim 成功的进程执行任务体。
 - 任务体执行期间，runner 按 claim TTL 的三分之一（下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
-- 任务体返回 `ScheduledRunOutcome`（`Idle` / `Worked { summary }` / `Failed { code, text }`；panic 记为 `Failed { code: "panic", text: "the task panicked" }`，payload 不存），runner 用 `complete_scheduled_task` 把它连同运行时间交给 store：同一个事务里更新任务的运行状态、追加事件、推进 `next_run_at`（store 完成时的读数加上**运行之后读到的** interval）并释放 claim。interval 每次运行读一次，夹在 1 秒到一年之间，runner 睡眠和 completion 用同一个值：零间隔不会让 firing 立刻再被认领，过大的值不会让每次 completion 都溢出。
+- 任务体返回 `ScheduledRunOutcome`（`Idle` / `Worked { summary }` / `Degraded { code, text }` / `Failed { code, text }`；`Degraded` 是跑完了但发现系统降级（例如健康检查有组件部分可用），和 `Failed` 一样算一次失败，只是严重程度不同；panic 记为 `Failed { code: "panic", text: "the task panicked" }`，payload 不存），runner 用 `complete_scheduled_task` 把它连同运行时间交给 store：同一个事务里更新任务的运行状态、追加事件、推进 `next_run_at`（store 完成时的读数加上**运行之后读到的** interval）并释放 claim。interval 每次运行读一次，夹在 1 秒到一年之间，runner 睡眠和 completion 用同一个值：零间隔不会让 firing 立刻再被认领，过大的值不会让每次 completion 都溢出。
 - 如果进程在执行中崩溃，续约随之停止，其他进程会在 `claim_ttl` 过期后重新 claim——崩溃恢复语义不变。
 
 续约循环的错误语义和后台任务 heartbeat 对齐：
@@ -360,17 +360,18 @@ scheduled runner 不公开（`run_scheduled_periodic_task`、`ScheduledPeriodicT
 | --- | --- | --- | --- |
 | Healthy | Idle | Healthy | 无 |
 | Healthy | Worked | Healthy，`last_worked_at` = 结束时间 | `worked` |
-| Healthy | Failed | Failing { since = 结束时间, 1 } | `failed` |
-| Failing { n } | Failed | Failing { n + 1 } | 无 |
+| Healthy | Failed | Failing { since = 结束时间, 1, Failed } | `failed` |
+| Healthy | Degraded | Failing { since = 结束时间, 1, Degraded } | `degraded` |
+| Failing { n } | Failed 或 Degraded | Failing { n + 1, 这次的严重程度 } | 无 |
 | Failing { n } | Idle | Healthy | `recovered(n)` |
 | Failing { n } | Worked | Healthy，`last_worked_at` = 结束时间 | `recovered(n)`，然后 `worked` |
 
-`complete_scheduled_task` 在一个事务里按主键锁住任务行，锁后读钟（D1），在读到的行上检查 claim（owner 和 `last_claimed_at`），通过后应用 `next`、按主键写状态列、追加事件；claim 已经被别人接管（`FencedWrite::Fenced`）就什么都不写：状态、事件和 `next_run_at` 都不动。`last_error_code`、`last_error`、`failing_since` 只在 Failing 时有值，恢复时清掉。summary 和错误文本按列宽（512 个字符）截断，错误码 64 个字符；runner 从不存错误链或 panic payload。
+`complete_scheduled_task` 在一个事务里按主键锁住任务行，锁后读钟（D1），在读到的行上检查 claim（owner 和 `last_claimed_at`），通过后应用 `next`、按主键写状态列、追加事件；claim 已经被别人接管（`FencedWrite::Fenced`）就什么都不写：状态、事件和 `next_run_at` 都不动。`last_error_code`、`last_error`、`failing_since`、`failure_severity` 只在 Failing 时有值，恢复时清掉。`ScheduledHealth::Failing { since, consecutive, severity }` 的 `severity`（`ScheduledSeverity::{Degraded, Failed}`）是最后一次运行的严重程度（#817）：读的人按类型区分降级和失败，不再约定错误码字符串；一次失败期间严重程度变了（降级之后失败）只更新状态，不另写事件，事件只记这次失败期的第一次运行。summary 和错误文本按列宽（512 个字符）截断，错误码 64 个字符；runner 从不存错误链或 panic payload。
 
 产品的维护页面读：
 
-- `ScheduledTaskDbStore::statuses(&namespace) -> Vec<ScheduledTaskStatus>`：每个任务一行，名字、注册时的 display name、`state`（health 和 `last_worked_at`）、`last_run_at`、`last_summary`、失败时的错误码和文本、`next_run_at`。
-- `ScheduledTaskDbStore::events(&namespace, limit, cursor) -> CursorPage<ScheduledTaskEvent, IdCursor>`：新的在前，`total` 和页在同一个快照里读，`limit` 夹到 1..=1000。事件的保留期由 tasks 自己的 upkeep（`TaskQueue::upkeep`，见下文「领域 upkeep」）负责。
+- `ScheduledTaskDbStore::statuses(&namespace) -> Vec<ScheduledTaskStatus>`：每个任务一行，名字、注册时的 display name、`state`（health（失败时带严重程度）和 `last_worked_at`）、`last_run_at`、`last_summary`、失败时的错误码和文本、`next_run_at`。
+- `ScheduledTaskDbStore::events(&namespace, limit: PageLimit, cursor) -> CursorPage<ScheduledTaskEvent, IdCursor>`：新的在前，`total` 和页在同一个快照里读，`limit` 超过 1000 时截到 1000。事件的保留期由 tasks 自己的 upkeep（`TaskQueue::upkeep`，见下文「领域 upkeep」）负责。
 
 已知限制（不改代码，记录在此）：
 
@@ -452,6 +453,7 @@ aster_forge_scheduled_tasks
   last_finished_at      when the last run finished
   consecutive_failures  0 while healthy (default 0)
   failing_since         set only while failing
+  failure_severity      degraded | failed, set only while failing (16)
   last_error_code       set only while failing (64)
   last_error            set only while failing (512)
   last_worked_at        when a run last did work
@@ -462,10 +464,10 @@ aster_forge_scheduled_tasks
 aster_forge_scheduled_task_events
   id           primary key, listing order
   namespace    (128), task_name (62)
-  event        worked | failed | recovered
+  event        worked | degraded | failed | recovered
   started_at, finished_at
   summary      worked
-  error_code, error   failed
+  error_code, error   degraded, failed
   failures     recovered: how many runs failed
   indexes      (namespace, id), (namespace, finished_at)
 ```

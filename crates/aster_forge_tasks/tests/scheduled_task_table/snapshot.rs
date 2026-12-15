@@ -6,6 +6,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_api::PageLimit;
 use aster_forge_tasks::ScheduledTaskSnapshot;
 
 use super::*;
@@ -173,4 +174,186 @@ async fn after_the_first_run(
         matches!(error, ScheduledTaskStoreError::Database(_)),
         "{error:?}"
     );
+}
+
+static RECORDED: ScheduledTaskKey =
+    ScheduledTaskKey::new(NAMESPACE, ScheduledTaskName::new("recorded"));
+static REAL: ScheduledTaskKey = ScheduledTaskKey::new(NAMESPACE, ScheduledTaskName::new("real"));
+
+/// [`RECORDED`] with `outcome`, through `record_run`.
+async fn record(store: &ScheduledTaskDbStore, outcome: ScheduledRunOutcome) -> FencedWrite {
+    store
+        .record_run(
+            ScheduledTaskCatalogEntry {
+                key: &RECORDED,
+                display_name: "Check",
+            },
+            outcome,
+        )
+        .await
+        .expect("record")
+}
+
+/// A run of [`REAL`] by hand, as a runner does: ensure, claim, complete at `when` with
+/// `record_run`'s one-second interval.
+async fn run_by_hand(store: &Tasks, when: DateTime<Utc>, outcome: ScheduledRunOutcome) {
+    store
+        .at(when)
+        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
+            key: &REAL,
+            display_name: "Check",
+        })
+        .await
+        .expect("ensure");
+    let claim = store
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
+            key: &REAL,
+            owner_id: &owner("runtime-a"),
+            claim_ttl: CLAIM_TTL,
+        })
+        .await
+        .expect("claim")
+        .expect("due");
+    assert_eq!(
+        store
+            .complete_scheduled_task(ScheduledTaskCompletion {
+                claim,
+                outcome,
+                started_at: when,
+                finished_at: when,
+                interval: Duration::from_secs(1),
+            })
+            .await
+            .expect("complete"),
+        FencedWrite::Applied
+    );
+}
+
+/// `record_run` (#819) leaves what a real run leaves: for each outcome, [`RECORDED`] recorded
+/// with it and [`REAL`] run by hand at the same reading read back the same through `statuses`
+/// and `events`.
+pub(super) async fn record_run_matches_a_real_run(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
+    let outcomes = [
+        ScheduledRunOutcome::Worked {
+            summary: "removed 2 rows".to_owned(),
+        },
+        ScheduledRunOutcome::Degraded {
+            code: "partial",
+            text: "the cache answers slowly".to_owned(),
+        },
+        ScheduledRunOutcome::Failed {
+            code: "storage",
+            text: "down".to_owned(),
+        },
+        ScheduledRunOutcome::Idle,
+    ];
+    for (step, outcome) in outcomes.into_iter().enumerate() {
+        let when = at(
+            <i64 as TryFrom<usize>>::try_from(step).expect("step") * 60,
+            0,
+        );
+        let recorded = record(store.at(when), outcome.clone()).await;
+        assert_eq!(recorded, FencedWrite::Applied, "step {step}");
+        run_by_hand(&store, when, outcome).await;
+
+        let statuses = store.statuses(&NAMESPACE).await.expect("statuses");
+        let [real, recorded] = statuses.as_slice() else {
+            panic!("two tasks: {statuses:?}");
+        };
+        assert_eq!(
+            aster_forge_tasks::ScheduledTaskStatus {
+                name: real.name.clone(),
+                ..recorded.clone()
+            },
+            *real,
+            "step {step}"
+        );
+        let events = store
+            .events(&NAMESPACE, PageLimit::new(100, u64::MAX), None)
+            .await
+            .expect("events");
+        let of = |name: &str| {
+            events
+                .items
+                .iter()
+                .filter(|event| event.task_name == name)
+                .map(|event| (event.kind.clone(), event.started_at, event.finished_at))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("recorded"), of("real"), "step {step}");
+    }
+    let events = store
+        .events(&NAMESPACE, PageLimit::new(100, u64::MAX), None)
+        .await
+        .expect("events");
+    assert_eq!(
+        events.total, 6,
+        "worked, degraded and recovered, for each task"
+    );
+
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// `record_run` records nothing while the task is not due or another claim holds it, and records
+/// the run once the task is due and free.
+pub(super) async fn record_run_waits_for_a_due_free_task(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
+    assert_eq!(
+        record(store.at(at(0, 0)), ScheduledRunOutcome::Idle).await,
+        FencedWrite::Applied
+    );
+    let last = store.find(&RECORDED).await.expect("find").expect("row");
+    let early = last.next_run_at - chrono::Duration::milliseconds(1);
+    assert_eq!(
+        record(store.at(early), ScheduledRunOutcome::Idle).await,
+        FencedWrite::Fenced,
+        "not due yet"
+    );
+    assert_eq!(
+        store.find(&RECORDED).await.expect("find").expect("row"),
+        last,
+        "nothing recorded"
+    );
+
+    let held = store
+        .at(last.next_run_at)
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
+            key: &RECORDED,
+            owner_id: &owner("runtime-b"),
+            claim_ttl: CLAIM_TTL,
+        })
+        .await
+        .expect("claim")
+        .expect("due");
+    let claimed = store.find(&RECORDED).await.expect("find").expect("row");
+    assert_eq!(
+        record(&store, ScheduledRunOutcome::Idle).await,
+        FencedWrite::Fenced,
+        "another claim holds it"
+    );
+    assert_eq!(
+        store.find(&RECORDED).await.expect("find").expect("row"),
+        claimed,
+        "nothing recorded"
+    );
+
+    assert_eq!(
+        store
+            .release_scheduled_task_claim(&held)
+            .await
+            .expect("release"),
+        FencedWrite::Applied
+    );
+    assert_eq!(
+        record(&store, ScheduledRunOutcome::Idle).await,
+        FencedWrite::Applied,
+        "due and free"
+    );
+
+    db.close().await.expect("close");
+    database.cleanup().await;
 }
