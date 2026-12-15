@@ -32,13 +32,15 @@ const DELETE: usize = 4750;
 const RELEASE: usize = 2300;
 /// `create_account_in`: 4728 bytes reached on 1.95.0 (7704 before #759).
 const CREATE: usize = 4800;
-/// `finish_access_review` (#689): 3320 bytes reached on 1.95.0 (stable 1.100: 3136). It runs its
+/// `finish_access_review` (#689): 1424 bytes reached on 1.95.0 (stable 1.100: 1320). It runs its
 /// own transaction, each attempt boxed (as `change_password`), so this is what a product's
 /// handler nests; #759 does not change it. Since #836 `aster_forge_db`'s retry loop holds the
 /// attempt's result (160 bytes) in one slot while the transaction commits (4192 on 1.95.0 and
 /// 3664 on stable before, when it held it in up to five): a larger result grows the retry loop's
-/// future by its own growth, as `aster_forge_db`'s `result_slots` test pins.
-const FINISH_REVIEW: usize = 3380;
+/// future by its own growth, as `aster_forge_db`'s `result_slots` test pins. Since #844 the retry
+/// loop holds the deadline cancel's task handle instead of the cancel's connect future (3320 on
+/// 1.95.0 and 3136 on stable before), as the same test pins.
+const FINISH_REVIEW: usize = 1480;
 /// `MfaStore::second_factor_in` (#704): 4544 bytes reached on 1.95.0. A plain `fn` that moves
 /// the pending sign-in to the `Mfa` stage before building its future: as an `async fn` it would
 /// keep the sign-in twice.
