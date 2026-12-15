@@ -16,6 +16,7 @@ title: "aster_forge_middleware"
 - 提供可信代理真实 IP 提取和通用 keyed rate limiter：内存 cache 上按进程限流（governor），Redis cache 上用 cache 的 GCRA 做全部署共享限流（#190）。
 - 可选记录 Actix/Axum HTTP 请求指标。
 - 用固定共享凭据保护 Prometheus 抓取端点（Actix，`metrics-auth` feature）。
+- 把 Actix/Axum 请求读成 `aster_forge_auth` 浏览器会话要的 `BrowserRequest`（`browser-session` feature）。
 - 让 Drive、Yggdrasil、Gate 等产品复用 HTTP 基础机制，产品自行选择路由与策略。
 
 不适合放在这里的内容：
@@ -530,6 +531,19 @@ HTTP(S) origin 和 public site URL 解析不受这个 CORS 专用扩展点影响
 ## CSRF
 
 CSRF 不在这个 crate 里：浏览器会话的 cookie、来源校验和 double-submit token 由 `aster_forge_auth::browser::BrowserSessions` 拥有（#734），中间件的 `csrf` 模块和它的 Actix/Axum adapter 已删除。
+
+## 浏览器会话的请求
+
+`aster_forge_middleware::browser`（`browser-session` feature，再启用 `actix` 或 `axum`；会带上 `aster_forge_auth/accounts`，用浏览器会话的产品本来就编译它）把框架的请求读成 `BrowserSessions` 要的 `BrowserRequest`（#826）：方法、按顺序的全部 `Cookie` 头、client-address 中间件存的 `RequestOrigin`，以及 `Origin`、`Referer`、`Sec-Fetch-Site`、`X-CSRF-Token`、`Authorization` 头。缺的头是 `None`，不是 UTF-8 的值读成 `"\u{fffd}"`（永远校验不过）。产品不再自己复制这些头：
+
+```rust
+use aster_forge_middleware::browser::BrowserHeaders;
+
+let headers = BrowserHeaders::from_actix(&req)?;   // Axum：BrowserHeaders::from_axum(&parts)
+let live = browser.authenticate(&headers.request()).await?;
+```
+
+`BrowserHeaders` 借用请求、持有 cookie 列表和 `RequestOrigin`，`request()` 借出 `BrowserRequest`。请求上没有 `RequestOrigin` 时返回 `MissingRequestOrigin`（`Display` 写明 `ClientAddressMiddleware is not installed`），这是接线错误，产品映射成 `500`。
 
 ## Request ID
 
