@@ -91,6 +91,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **`TaskQueue::count(&TaskFilter)` (`aster_forge_tasks`, #831)** — how many of the queue's
   tasks match a filter, one `COUNT(*)` with `list`'s filter, for an overview's counts (queued,
   running) without reading a page. Product adoption: replace `list(&filter, 1, None).await?.total`.
+- **`aster_forge_middleware::browser::BrowserHeaders` (feature `browser-session`, #826)** — reads
+  the request `aster_forge_auth`'s browser session transport takes from an Actix `HttpRequest`
+  (`BrowserHeaders::from_actix`) or an Axum request's `Parts` (`BrowserHeaders::from_axum`): the
+  method, every `Cookie` header in order, the `RequestOrigin` the client-address middleware
+  stored, and the `Origin`, `Referer`, `Sec-Fetch-Site`, `X-CSRF-Token` and `Authorization`
+  headers (missing ones `None`, a value that is not UTF-8 as `"\u{fffd}"`). `request()` lends the
+  `BrowserRequest`. Without the client-address middleware it answers `MissingRequestOrigin`
+  (a wiring bug: `500`). The feature brings `aster_forge_auth/accounts`; enable `actix` or
+  `axum` with it. Product adoption: AsterYggdrasil's `services/auth/request.rs` `BrowserHeaders`
+  goes (its `bearer_token` and refusal mapping stay); AsterDrive calls it where it adopts the
+  browser transport.
 
 - **`ScheduledTaskDbStore::record_run(entry, outcome)` (feature `test-support`, #819)** — records
   one finished run of a scheduled task through the store's own ensure, claim and completion, so

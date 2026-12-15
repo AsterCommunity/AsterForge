@@ -21,6 +21,8 @@
 
 #[cfg(any(feature = "actix", feature = "axum"))]
 pub mod basic_auth;
+#[cfg(all(feature = "browser-session", any(feature = "actix", feature = "axum")))]
+pub mod browser;
 pub mod client_ip;
 pub mod cors;
 #[cfg(all(feature = "metrics", any(feature = "actix", feature = "axum")))]
