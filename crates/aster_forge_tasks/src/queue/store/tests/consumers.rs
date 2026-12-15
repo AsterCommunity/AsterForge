@@ -229,9 +229,13 @@ impl TaskHandler for AlwaysFails {
     const LANE: TaskLaneName = WORK;
     type Error = ScriptError;
 
-    async fn run(&self, _: TaskRun<'_, ()>, _: &TaskContext) -> Result<(), ScriptError> {
+    fn run(
+        &self,
+        _: TaskRun<'_, ()>,
+        _: &TaskContext,
+    ) -> impl Future<Output = Result<(), ScriptError>> + Send {
         self.seen.runs.fetch_add(1, Ordering::SeqCst);
-        Err(ScriptError::Failed)
+        std::future::ready(Err(ScriptError::Failed))
     }
 
     fn failure(&self, error: &ScriptError) -> TaskFailure {

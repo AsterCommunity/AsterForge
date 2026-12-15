@@ -477,72 +477,9 @@ async fn purges_take_the_list_filter(backend: Backend) {
 /// each kind and a status with a kind, over tasks in every status; another namespace's tasks are
 /// not counted.
 async fn counts_match_the_list_totals(backend: Backend) {
-    use crate::queue::store::apply::ProgressWrite;
-
     let tasks = Tasks::open(backend).await;
     let queue = queue(&tasks);
-    // One render task in each held or finished status but `Canceled`, each claimed before the
-    // next is queued (an automatic failure waits an hour, so no later claim takes it).
-    let progress = ProgressWrite::default();
-    for (step, status) in [
-        TaskStatus::Processing,
-        TaskStatus::Succeeded,
-        TaskStatus::Retry,
-        TaskStatus::Failed,
-        TaskStatus::Canceling,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let now = at(i64::try_from(step).expect("step") * 10);
-        tasks.enqueue(now, task("render")).await;
-        let claimed = claim_one(&tasks, now, "render").await;
-        let token = claimed.state.token;
-        let fail = |class| TaskChange::Fail {
-            token,
-            class,
-            max_attempts: NonZeroU32::new(2).expect("two"),
-            retry_delay: Duration::from_secs(3_600),
-            failure: FailureWrite {
-                code: "boom",
-                message: "it broke",
-                steps_json: None,
-            },
-        };
-        let change = match status {
-            TaskStatus::Succeeded => TaskChange::Succeed {
-                token,
-                output_json: "null",
-                progress: &progress,
-            },
-            TaskStatus::Retry => fail(TaskRetryClass::Auto),
-            TaskStatus::Failed => fail(TaskRetryClass::Manual),
-            TaskStatus::Canceling => TaskChange::RequestCancel,
-            TaskStatus::Processing | TaskStatus::Pending | TaskStatus::Canceled => continue,
-        };
-        tasks
-            .at(now)
-            .apply(&NAMESPACE, claimed.row.id, &change)
-            .await
-            .expect("change");
-    }
-    let canceled = tasks.enqueue(at(60), task("render")).await.row.id;
-    tasks
-        .at(at(60))
-        .cancel(&NAMESPACE, canceled)
-        .await
-        .expect("cancel");
-    tasks.enqueue(at(60), task("render")).await;
-    tasks.enqueue(at(60), task("thumbnail")).await;
-    tasks.at(at(60));
-    with_transaction(&tasks.db, async |txn| {
-        tasks
-            .store
-            .enqueue_in(txn, &OTHER_NAMESPACE, task("render"))
-            .await
-    })
-    .await
-    .expect("another namespace's task");
+    tasks_in_every_status(&tasks).await;
 
     counted(&queue, TaskFilter::default(), 8).await;
     for status in TaskStatus::ALL {
@@ -599,4 +536,73 @@ async fn counted(queue: &TaskQueue, filter: TaskFilter<'_>, expected: u64) {
         .expect("list")
         .total;
     assert_eq!((counted, listed), (expected, expected), "{filter:?}");
+}
+
+/// Eight tasks of the namespace: a render task in each status (two `Pending`, one a thumbnail
+/// task), and one render task of another namespace.
+async fn tasks_in_every_status(tasks: &Tasks) {
+    use crate::queue::store::apply::ProgressWrite;
+
+    // One render task in each held or finished status but `Canceled`, each claimed before the
+    // next is queued (an automatic failure waits an hour, so no later claim takes it).
+    let progress = ProgressWrite::default();
+    for (step, status) in [
+        TaskStatus::Processing,
+        TaskStatus::Succeeded,
+        TaskStatus::Retry,
+        TaskStatus::Failed,
+        TaskStatus::Canceling,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = at(i64::try_from(step).expect("step") * 10);
+        tasks.enqueue(now, task("render")).await;
+        let claimed = claim_one(tasks, now, "render").await;
+        let token = claimed.state.token;
+        let fail = |class| TaskChange::Fail {
+            token,
+            class,
+            max_attempts: NonZeroU32::new(2).expect("two"),
+            retry_delay: Duration::from_secs(3_600),
+            failure: FailureWrite {
+                code: "boom",
+                message: "it broke",
+                steps_json: None,
+            },
+        };
+        let change = match status {
+            TaskStatus::Succeeded => TaskChange::Succeed {
+                token,
+                output_json: "null",
+                progress: &progress,
+            },
+            TaskStatus::Retry => fail(TaskRetryClass::Auto),
+            TaskStatus::Failed => fail(TaskRetryClass::Manual),
+            TaskStatus::Canceling => TaskChange::RequestCancel,
+            TaskStatus::Processing | TaskStatus::Pending | TaskStatus::Canceled => continue,
+        };
+        tasks
+            .at(now)
+            .apply(&NAMESPACE, claimed.row.id, &change)
+            .await
+            .expect("change");
+    }
+    let canceled = tasks.enqueue(at(60), task("render")).await.row.id;
+    tasks
+        .at(at(60))
+        .cancel(&NAMESPACE, canceled)
+        .await
+        .expect("cancel");
+    tasks.enqueue(at(60), task("render")).await;
+    tasks.enqueue(at(60), task("thumbnail")).await;
+    tasks.at(at(60));
+    with_transaction(&tasks.db, async |txn| {
+        tasks
+            .store
+            .enqueue_in(txn, &OTHER_NAMESPACE, task("render"))
+            .await
+    })
+    .await
+    .expect("another namespace's task");
 }
