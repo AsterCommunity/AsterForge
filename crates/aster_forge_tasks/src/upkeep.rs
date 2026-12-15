@@ -34,7 +34,9 @@ pub const UPKEEP_BATCH: NonZeroU32 = match NonZeroU32::new(10_000) {
 /// How long the draining steps of one upkeep run go on calling while they are behind: the
 /// shortest upkeep interval ([`UpkeepIntervalBounds`]), so a run never outlasts the shortest
 /// interval by more than one call. A step that is still behind when it is spent stops after its
-/// call in flight, and the next run goes on from what is left.
+/// call in flight, and the next run goes on from what is left. A run that long keeps its firing:
+/// the scheduled task's claim (two minutes by default) is renewed every third of its TTL while
+/// the body runs, and the group's runtime lease by its own supervisor, whatever the body does.
 pub const UPKEEP_RUN_BUDGET: Duration = Duration::from_secs(UpkeepIntervalBounds::MIN);
 
 /// The jitter cap of every upkeep task: runs of several instances' groups spread a little.
