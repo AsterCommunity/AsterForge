@@ -2508,6 +2508,26 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
     `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
 
+- **Setting a browser session's cookies takes proof that the request's source was checked
+  (breaking, `aster_forge_auth`, #829)** — `BrowserSessions::check_source` answers
+  `Result<SourceChecked, BrowserRefusal>` (was `Result<(), BrowserRefusal>`), and
+  `BrowserSessions::issue(checked, issued)` takes that `SourceChecked`. Only the source check makes
+  one; it is neither `Clone` nor `Copy`, and `issue` consumes it, so the cookies are set only on a
+  request whose source passed. `refresh` checks its request itself, as before. `authenticate`
+  hands out no proof: a cookie session's route that sets new cookies (a password change, the
+  access review's finish) calls `check_source` too. The proof says only that the source passed,
+  not which credential the request carried: a client that authenticates with
+  `Authorization: Bearer` gets its new pair in the response body (`IssuedSession::into_tokens`),
+  and the product sets no cookie on its paths.
+  - Modes: `RequestSourceMode::OptionalWhenPresent` for every step that has no session yet (the
+    password and passkey sign-in, the second-factor step, the first setup, a registration, an
+    invitation's acceptance) and for a cookie session's own new pair; `Required` only for a step
+    of the external sign-in started from a page. A browser's cross-site `POST` names its source
+    and is refused; a request that names none is not a browser's.
+  - Adoption: on each route that sets a session's cookies, `let checked =
+    browser.check_source(&request, mode)?;` (`403` on the refusal), then
+    `browser.issue(checked, issued)`.
+
 - **A browser sign-in, refresh and sign-out hand the product the session's account (breaking,
   `aster_forge_auth`, #821)** — `IssuedSession` gains `account()` (the `AccountId`), `username()`
   and `restriction()`, as the lock that issued the session read them. The restriction is the one

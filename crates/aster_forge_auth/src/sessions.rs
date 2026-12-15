@@ -301,7 +301,9 @@ impl IssuedSession {
         self.restriction
     }
 
-    /// Its tokens.
+    /// Its tokens, for a client that holds them itself (a Bearer client, in the response body).
+    /// A browser's session cookies come only from `BrowserSessions::issue` (or `refresh`), which
+    /// take the request's checked source.
     #[must_use]
     pub fn into_tokens(self) -> AuthTokenPair {
         self.tokens

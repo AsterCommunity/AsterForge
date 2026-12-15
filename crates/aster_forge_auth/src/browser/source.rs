@@ -17,9 +17,14 @@ const MAX_SEC_FETCH_SITE_LEN: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestSourceMode {
     /// A request without `Origin`, `Referer` or `Sec-Fetch-Site` passes; one that names a source
-    /// must name a trusted one. The check of every cookie-authenticated unsafe request.
+    /// must name a trusted one. The check of every cookie-authenticated unsafe request, and of
+    /// every step that has no session yet: the password and passkey sign-in, the second-factor
+    /// step, the first setup, a registration, an invitation's acceptance. A browser's cross-site
+    /// `POST` always names its source, so it is refused; a request that names none is not a
+    /// browser's, which no other site can make send its cookies.
     OptionalWhenPresent,
-    /// The request must name a trusted source: a sign-in form, a step of the external sign-in.
+    /// The request must name a trusted source: only a step of the external sign-in started from
+    /// a page of the product (a request that names no source does not start one).
     Required,
 }
 
@@ -87,8 +92,8 @@ pub(crate) fn check_token(cookie: Option<&str>, header: Option<&str>) -> Result<
 /// install), the request's own origin (`request`, resolved by the client-address middleware from
 /// the connection or a trusted proxy, never from a header a page can set). That fallback compares
 /// with a `Host` the client chose: a session's cookies are the real host's, so a DNS-rebinding page
-/// forges no session request, but until origins are configured it passes the check of a
-/// session-less step (a sign-in form, an external sign-in step).
+/// forges no session request, but until origins are configured it passes the check of a step
+/// that has no session yet (a sign-in, an external sign-in step).
 pub(crate) fn check_source(
     headers: SourceHeaders<'_>,
     request: &RequestOrigin,

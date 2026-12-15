@@ -206,8 +206,10 @@
 //! // removals, each in its own request under the same kind of proof):
 //! let live = sessions.live(&access_token).await?.ok_or(unauthorized())?;
 //! let proof = AccessReviewProof::new(&live)?;
+//! // The new pair's cookies need the request's source checked (`BrowserSessions::issue`).
+//! let checked = browser.check_source(&request, RequestSourceMode::OptionalWhenPresent)?;
 //! match flows.finish_access_review(&sessions, &proof, lifetimes, &request_info).await? {
-//!     AccessReviewFinish::Finished(issued) => set_session_cookies(issued.into_tokens()),
+//!     AccessReviewFinish::Finished(issued) => answer_with(browser.issue(checked, issued)?),
 //!     AccessReviewFinish::NothingToDo => answer_nothing_to_do(), // the session goes on as it is
 //!     AccessReviewFinish::SignInAgain => answer_sign_in_again(),
 //! }
