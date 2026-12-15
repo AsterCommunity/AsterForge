@@ -21,7 +21,10 @@ pub(super) async fn pages_are_stable(backend: Backend) {
         expected.push(linked(&db, &store, ALICE, provider, (ISSUER, &format!("a{index}"))).await);
     }
     linked(&db, &store, BOB, GITHUB, (ISSUER, "bob")).await;
-    let first = store.list_for_account(ALICE, 2, None).await.expect("first");
+    let first = store
+        .list_for_account(ALICE, PageLimit::new(2, u64::MAX), None)
+        .await
+        .expect("first");
     assert_eq!(first.items, expected[..2]);
     assert_eq!(first.total, 5, "the account's identities only");
     let cursor = first.next_cursor.expect("more");
@@ -34,32 +37,36 @@ pub(super) async fn pages_are_stable(backend: Backend) {
         Unlink::Unlinked
     );
     let second = store
-        .list_for_account(ALICE, 2, Some(&cursor))
+        .list_for_account(ALICE, PageLimit::new(2, u64::MAX), Some(&cursor))
         .await
         .expect("second");
     assert_eq!(second.items, expected[2..4]);
     assert_eq!(second.total, 4, "the cursor does not change the total");
     let third = store
-        .list_for_account(ALICE, 2, second.next_cursor.as_ref())
+        .list_for_account(
+            ALICE,
+            PageLimit::new(2, u64::MAX),
+            second.next_cursor.as_ref(),
+        )
         .await
         .expect("third");
     assert_eq!(third.items, expected[4..]);
     assert_eq!((third.total, third.next_cursor), (4, None));
     let all = store
-        .list_for_account(ALICE, u64::MAX, None)
+        .list_for_account(ALICE, PageLimit::new(u64::MAX, u64::MAX), None)
         .await
         .expect("clamped");
     assert_eq!(all.items, expected[1..]);
     assert_eq!(MAX_IDENTITY_PAGE, 100);
     // Below 1 is 1.
     let one = store
-        .list_for_account(ALICE, 0, None)
+        .list_for_account(ALICE, PageLimit::new(0, u64::MAX), None)
         .await
         .expect("at least one");
     assert_eq!(one.items, expected[1..2]);
     assert_eq!(one.next_cursor, Some(expected[1].cursor()));
     let none = store
-        .list_for_account(CAROL, 2, None)
+        .list_for_account(CAROL, PageLimit::new(2, u64::MAX), None)
         .await
         .expect("no identities");
     assert_eq!(
@@ -98,7 +105,9 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
         .expect("arm");
     let reader = store.clone();
     let listing = scenario.spawn("list", async move {
-        reader.list_for_account(ALICE, 1, None).await
+        reader
+            .list_for_account(ALICE, PageLimit::new(1, u64::MAX), None)
+            .await
     });
     let paused = counted.reached().await.expect("paused after the count");
     clock.set(T0 + 1);
@@ -120,7 +129,10 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     assert_eq!(page.total, 1, "the total predates the link");
     assert_eq!(page.items, vec![seeded], "the page predates it too");
     assert_eq!(page.next_cursor, None, "and claims no next page");
-    let after = store.list_for_account(ALICE, 2, None).await.expect("after");
+    let after = store
+        .list_for_account(ALICE, PageLimit::new(2, u64::MAX), None)
+        .await
+        .expect("after");
     assert_eq!((after.total, after.items.last()), (2, Some(&concurrent)));
     writer.close().await.expect("close writer");
     db.close().await.expect("close");
@@ -148,7 +160,7 @@ pub(super) async fn an_oversized_page_is_clamped(backend: Backend) {
         );
     }
     let first = store
-        .list_for_account(CAROL, u64::MAX, None)
+        .list_for_account(CAROL, PageLimit::new(u64::MAX, u64::MAX), None)
         .await
         .expect("first");
     assert_eq!(first.items.len(), 100);
@@ -157,7 +169,11 @@ pub(super) async fn an_oversized_page_is_clamped(backend: Backend) {
     let cursor = first.next_cursor.expect("a cursor past the clamp");
     assert_eq!(cursor, expected[99].cursor());
     let rest = store
-        .list_for_account(CAROL, MAX_IDENTITY_PAGE + 1, Some(&cursor))
+        .list_for_account(
+            CAROL,
+            PageLimit::new(MAX_IDENTITY_PAGE + 1, u64::MAX),
+            Some(&cursor),
+        )
         .await
         .expect("rest");
     assert_eq!(rest.items, expected[100..]);

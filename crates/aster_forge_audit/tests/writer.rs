@@ -8,6 +8,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_api::PageLimit;
 use aster_forge_audit::*;
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::{DbHandles, ExecuteSql as _};
@@ -268,7 +269,7 @@ async fn records_keep_the_time_they_were_accepted() {
         .find_with_filters_cursor(AuditLogQuery {
             filter: AuditLogFilter::default(),
             order: AuditLogOrder::default(),
-            limit: 10,
+            limit: PageLimit::new(10, u64::MAX),
             cursor: None,
         })
         .await
@@ -293,7 +294,7 @@ async fn records_keep_the_time_they_were_accepted() {
         .find_with_filters_cursor(AuditLogQuery {
             filter: AuditLogFilter::default(),
             order: AuditLogOrder::default(),
-            limit: 10,
+            limit: PageLimit::new(10, u64::MAX),
             cursor: None,
         })
         .await

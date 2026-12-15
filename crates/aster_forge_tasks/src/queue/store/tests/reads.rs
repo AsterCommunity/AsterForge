@@ -30,7 +30,7 @@ async fn a_page_is_at_most_the_list_ceiling(backend: Backend) {
     let copies = tasks
         .insert_copies(
             &first.row,
-            usize::try_from(TASK_LIST_LIMIT_CEILING.get()).expect("ceiling"),
+            usize::try_from(TASK_LIST_LIMIT_CEILING).expect("ceiling"),
         )
         .await;
     let page = tasks
@@ -40,11 +40,11 @@ async fn a_page_is_at_most_the_list_ceiling(backend: Backend) {
         .expect("list");
     assert_eq!(
         u64::try_from(page.tasks().len()).expect("length"),
-        TASK_LIST_LIMIT_CEILING.get()
+        TASK_LIST_LIMIT_CEILING
     );
     assert_eq!(
         page.total,
-        TASK_LIST_LIMIT_CEILING.get() + 1,
+        TASK_LIST_LIMIT_CEILING + 1,
         "the total counts every match"
     );
     assert_eq!(page.next_before, copies.first().copied());

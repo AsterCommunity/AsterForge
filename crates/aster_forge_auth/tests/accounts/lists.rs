@@ -8,7 +8,7 @@
     reason = "test code: a panic fails the test"
 )]
 
-use aster_forge_api::SortOrder;
+use aster_forge_api::{PageLimit, SortOrder};
 use aster_forge_auth::accounts::{
     AccountFilter, AccountLabel, AccountOrder, AccountPageQuery, AccountScope, AccountSearch,
     AccountSortKey, DeletedCursor, DeletedEntry, StandingKind,
@@ -77,7 +77,7 @@ pub(super) async fn walk(
                     filter,
                     scope: scope.cloned(),
                     order,
-                    limit,
+                    limit: PageLimit::new(limit, u64::MAX),
                     cursor: cursor.as_ref(),
                 },
             )
@@ -244,7 +244,7 @@ pub(super) async fn pages_walk_every_order(backend: Backend) {
                 filter: &filter,
                 scope: None,
                 order: AccountOrder::default(),
-                limit: 2,
+                limit: PageLimit::new(2, u64::MAX),
                 cursor: None,
             },
         )
@@ -262,7 +262,7 @@ pub(super) async fn pages_walk_every_order(backend: Backend) {
                 filter: &filter,
                 scope: None,
                 order: other,
-                limit: 2,
+                limit: PageLimit::new(2, u64::MAX),
                 cursor: Some(&cursor),
             },
         )
@@ -282,7 +282,7 @@ pub(super) async fn pages_walk_every_order(backend: Backend) {
                 filter: &filter,
                 scope: None,
                 order: AccountOrder::default(),
-                limit: 0,
+                limit: PageLimit::new(0, u64::MAX),
                 cursor: None,
             },
         )
@@ -426,7 +426,7 @@ async fn a_limit_in_a_scope(db: &DatabaseConnection, store: &AccountStore, order
                 filter: &AccountFilter::default(),
                 scope: Some(limited),
                 order,
-                limit: 10,
+                limit: PageLimit::new(10, u64::MAX),
                 cursor: None,
             },
         )
@@ -470,7 +470,7 @@ pub(super) async fn deleted_accounts_page_and_label(backend: Backend) {
         pages += 1;
         assert!(pages <= 10, "the cursor moves on: {seen:?}");
         let page = store
-            .page_deleted(1, cursor.as_ref())
+            .page_deleted(PageLimit::new(1, u64::MAX), cursor.as_ref())
             .await
             .expect("deleted page");
         assert_eq!(page.total, 4, "three here and the one `seven` deleted");
