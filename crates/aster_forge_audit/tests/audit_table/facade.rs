@@ -297,7 +297,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .await
         .expect("cap");
     assert_eq!(
-        u64::try_from(capped.items.len()).expect("small"),
+        <u64 as TryFrom<usize>>::try_from(capped.items.len()).expect("small"),
         PAGE_LIMIT_MAX,
         "the limit is capped at PAGE_LIMIT_MAX"
     );
@@ -311,7 +311,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
     assert_eq!(
         (
             one_over.limit,
-            u64::try_from(one_over.items.len()).expect("small")
+            <u64 as TryFrom<usize>>::try_from(one_over.items.len()).expect("small")
         ),
         (PAGE_LIMIT_MAX, PAGE_LIMIT_MAX),
         "one over the cap is the cap"
