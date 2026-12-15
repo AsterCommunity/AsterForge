@@ -253,3 +253,139 @@ fn a_run_of_steps_reports_its_first_failure_or_what_it_deleted() {
         logs.text()
     );
 }
+
+/// A backlog of `left` rows a draining step's calls delete from: each call deletes up to its
+/// limit, and counts its calls.
+struct Backlog {
+    left: u64,
+    calls: u32,
+}
+
+impl Backlog {
+    fn new(left: u64) -> Self {
+        Self { left, calls: 0 }
+    }
+
+    /// One call: up to `limit` rows.
+    fn delete(&mut self, limit: NonZeroU32) -> u64 {
+        self.calls = self.calls.saturating_add(1);
+        let deleted = self.left.min(u64::from(limit.get()));
+        self.left = self.left.saturating_sub(deleted);
+        deleted
+    }
+}
+
+/// A backlog larger than one call is cleared in one run: the step calls again while a call
+/// comes back full, and stops at the first short one (or an empty one, when the backlog is a
+/// multiple of the limit).
+#[tokio::test(start_paused = true)]
+async fn a_draining_step_clears_a_backlog_larger_than_one_call() {
+    let batch = u64::from(UPKEEP_BATCH.get());
+    for (backlog, calls) in [(2 * batch + 5, 3), (2 * batch, 3), (5, 1), (0, 1)] {
+        let mut rows = Backlog::new(backlog);
+        let mut steps = UpkeepSteps::default();
+        steps
+            .drain("audit log rows", "audit", |limit| {
+                std::future::ready(Ok::<_, StepFailed>(rows.delete(limit)))
+            })
+            .await;
+        assert_eq!(rows.left, 0, "{backlog}");
+        assert_eq!(rows.calls, calls, "{backlog}");
+        let expected = if backlog == 0 {
+            ScheduledRunOutcome::Idle
+        } else {
+            ScheduledRunOutcome::Worked {
+                summary: format!("deleted {backlog} audit log rows"),
+            }
+        };
+        assert_eq!(steps.outcome(), expected, "{backlog}");
+    }
+}
+
+/// The run's time budget ends a step that is still behind after the call that spends it, and the
+/// summary says the next run goes on; a later step of the same run still makes its one call. The
+/// budget runs on tokio's clock, which this test moves by hand: no sleep.
+#[tokio::test(start_paused = true)]
+async fn the_time_budget_ends_a_run_that_is_still_behind() {
+    let batch = u64::from(UPKEEP_BATCH.get());
+    let mut audit = Backlog::new(10 * batch);
+    let mut mail = Backlog::new(3 * batch);
+    let mut steps = UpkeepSteps::default();
+    steps
+        .drain("audit log rows", "audit", |limit| {
+            let deleted = audit.delete(limit);
+            async move {
+                // Each call takes a third of the budget.
+                tokio::time::advance(UPKEEP_RUN_BUDGET / 3).await;
+                Ok::<_, StepFailed>(deleted)
+            }
+        })
+        .await;
+    assert_eq!(audit.calls, 3, "the third call spends the budget");
+    assert_eq!(audit.left, 7 * batch, "the rest waits for the next run");
+    steps
+        .drain("mail outbox rows", "mail", |limit| {
+            std::future::ready(Ok::<_, StepFailed>(mail.delete(limit)))
+        })
+        .await;
+    assert_eq!(mail.calls, 1, "a step after the budget makes its one call");
+    assert_eq!(
+        steps.outcome(),
+        ScheduledRunOutcome::Worked {
+            summary: format!(
+                "deleted {} audit log rows (the run's time budget is spent; the next run goes \
+                 on), deleted {batch} mail outbox rows (the run's time budget is spent; the next \
+                 run goes on)",
+                3 * batch
+            )
+        }
+    );
+
+    // The next run has a budget of its own and catches up.
+    let mut steps = UpkeepSteps::default();
+    steps
+        .drain("audit log rows", "audit", |limit| {
+            std::future::ready(Ok::<_, StepFailed>(audit.delete(limit)))
+        })
+        .await;
+    assert_eq!(audit.left, 0);
+}
+
+/// A call that fails ends its step: the run fails with the step's code, and the WARN carries the
+/// rows the step's earlier calls deleted.
+#[tokio::test(start_paused = true)]
+async fn a_failing_call_ends_its_step_and_keeps_what_was_deleted() {
+    let batch = u64::from(UPKEEP_BATCH.get());
+    let mut calls = 0_u32;
+    let mut steps = UpkeepSteps::default();
+    let logs = CapturedLogs::new();
+    logs.capture_future(steps.drain("audit log rows", "audit", |_limit| {
+        calls = calls.saturating_add(1);
+        std::future::ready(if calls == 1 {
+            Ok(batch)
+        } else {
+            Err(StepFailed("audit"))
+        })
+    }))
+    .await;
+    assert_eq!(calls, 2);
+    let warns: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.level == Level::Warn)
+        .collect();
+    assert_eq!(warns.len(), 1, "{}", logs.text());
+    assert_eq!(
+        warns[0].field("deleted"),
+        Some(batch.to_string().as_str()),
+        "{}",
+        logs.text()
+    );
+    assert_eq!(
+        steps.outcome(),
+        ScheduledRunOutcome::Failed {
+            code: "audit",
+            text: "the audit log rows step failed: the audit store did not answer".to_owned()
+        }
+    );
+}

@@ -20,8 +20,9 @@
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `ScheduledTaskDbStore::find`,
 //!   a catalogued task's state for product tests, `ScheduledTaskDbStore::record_run`, one run
 //!   recorded through the store's own writes, the scheduled catalog's claim protocol
-//!   (`ScheduledTaskStore`) for tests that drive it step by step, and `TaskWakeup::observe`, a `WakeObserver`
-//!   that tells a product test whether its code woke consumers.
+//!   (`ScheduledTaskStore`) for tests that drive it step by step, `TaskWakeup::observe`, a `WakeObserver`
+//!   that tells a product test whether its code woke consumers, and (with `runtime`)
+//!   `UPKEEP_BATCH`, one upkeep call's limit, for tests that build a larger backlog.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -122,8 +123,10 @@ pub use scheduled::store::{
     DOMAIN, ScheduledEvents, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskField,
     ScheduledTaskFieldProblem, ScheduledTaskStatus, ScheduledTaskStoreError,
 };
+#[cfg(all(feature = "runtime", feature = "test-support"))]
+pub use upkeep::UPKEEP_BATCH;
 #[cfg(feature = "runtime")]
 pub use upkeep::{
-    Retention, RetentionDays, RetentionDaysBounds, RetentionSetting, UPKEEP_BATCH, UpkeepInterval,
+    Retention, RetentionDays, RetentionDaysBounds, RetentionSetting, UpkeepInterval,
     UpkeepIntervalBounds, UpkeepSettings, UpkeepSteps,
 };
