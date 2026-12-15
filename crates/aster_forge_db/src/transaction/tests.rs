@@ -4,6 +4,7 @@ mod commit_outcome;
 mod effects;
 mod immediate;
 mod in_transaction;
+mod result_slots;
 pub(crate) mod rollback_failure;
 mod send;
 mod snapshot;

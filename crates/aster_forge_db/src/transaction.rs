@@ -688,21 +688,26 @@ impl<C: BeginTransaction> OpenBoundary<C> {
     }
 
     /// Commits after `Ok` and rolls back after `Err`, and reports how the boundary ended.
-    async fn end<T, E: From<DbError>>(
+    ///
+    /// The future holds `result` once, as it was passed, and hands it back untouched (#836): an
+    /// `async fn` keeps its argument and a moved copy of it on some toolchains, and binding the
+    /// `Ok` value would add a third slot beside the commit's future. Every future that nests a
+    /// transaction carries them.
+    fn end<T, E: From<DbError>>(
         self,
         result: std::result::Result<T, E>,
-    ) -> (std::result::Result<T, E>, TransactionOutcome) {
+    ) -> impl Future<Output = (std::result::Result<T, E>, TransactionOutcome)> {
         let Self {
             txn,
             mut observation,
         } = self;
-        match result {
-            Ok(value) => {
+        async move {
+            if result.is_ok() {
                 observation.phase("commit");
                 match commit(txn).await {
                     Ok(()) => {
                         observation.finish(BoundaryEnd::Committed);
-                        (Ok(value), TransactionOutcome::Committed)
+                        (result, TransactionOutcome::Committed)
                     }
                     Err(error) => {
                         let outcome = if error.kind() == crate::DbErrorKind::OutcomeUnknown {
@@ -715,8 +720,7 @@ impl<C: BeginTransaction> OpenBoundary<C> {
                         (Err(E::from(error)), outcome)
                     }
                 }
-            }
-            Err(error) => {
+            } else {
                 observation.phase("rollback");
                 match rollback(txn).await {
                     Ok(()) => observation.finish(BoundaryEnd::CallbackErrorRolledBack),
@@ -725,7 +729,7 @@ impl<C: BeginTransaction> OpenBoundary<C> {
                             .finish(BoundaryEnd::CallbackErrorRollbackFailed(&rollback_error));
                     }
                 }
-                (Err(error), TransactionOutcome::RolledBack)
+                (result, TransactionOutcome::RolledBack)
             }
         }
     }
