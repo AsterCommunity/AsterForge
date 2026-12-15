@@ -279,9 +279,9 @@ impl UpkeepSteps {
     /// The step calls again while a call deletes anything, and stops at a call that deletes
     /// nothing or once the run's draining steps have taken the run's time budget (60 seconds, the
     /// shortest upkeep interval). A call that comes back short of its limit is no sign of being
-    /// caught up (#824): every store selects the oldest rows and skips those another transaction
-    /// holds, so a held row at the head of the selection ends a call short while rows past it are
-    /// left, and the next call deletes them. Only a call that deletes nothing has nothing more to
+    /// caught up (#824): most stores select the oldest rows without a lock, then skip those
+    /// another transaction holds, so a held row at the head of the selection ends a call short
+    /// while rows past it are left, and the next call deletes them. Only a call that deletes nothing has nothing more to
     /// do; it costs one more selection a step once caught up. The first call always runs, so every
     /// step makes progress in every run; the budget is checked between calls. A failing call ends
     /// the step: the run fails with its `code`, and the WARN carries the rows the step deleted
