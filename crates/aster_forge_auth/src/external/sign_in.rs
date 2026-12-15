@@ -9,7 +9,10 @@
 //!    transaction open.
 //! 3. [`ExternalFlows::finish_callback`] decides with the profile the driver returned
 //!    ([`ExternalSignIn`]), in a transaction that locks the account, then the product's provider
-//!    row ([`ExternalHooks::lock_provider_in`], the `Provider` stage), then the identity.
+//!    row ([`ExternalHooks::lock_provider_in`], the `Provider` stage), then the identity. Signed
+//!    in, the answer carries the proof the session's cookies take
+//!    ([`SourceChecked`](crate::browser::SourceChecked)): the source check refuses the provider's
+//!    redirect, and the flow taken in step 2 proves the browser instead.
 //!
 //! An account is created only from an address the provider is authoritative for (proven) or
 //! reports verified (assumed); never from one it does not vouch for (the mail step, K8). A

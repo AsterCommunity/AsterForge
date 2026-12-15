@@ -886,6 +886,10 @@ async fn contract(backend: Backend) {
     Box::pin(a_linked_identity_is_judged(backend)).await;
     Box::pin(judged::a_linked_identity_of_an_unavailable_account_is_refused(backend)).await;
     Box::pin(callback::a_callback_is_taken_once_in_its_browser(backend)).await;
+    Box::pin(callback::a_signed_in_callback_sets_the_session_cookies(
+        backend,
+    ))
+    .await;
     Box::pin(judged::the_creation_judges_again(backend)).await;
     Box::pin(judged::a_taken_address_is_judged_again(backend)).await;
     Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;

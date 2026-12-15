@@ -2,6 +2,7 @@
 
 use crate::accounts::lifecycle::{Live, Reason, SessionOrigin};
 use crate::accounts::{AccountLock, sign_in_refusal};
+use crate::browser::SourceChecked;
 use crate::sign_in::FirstFactor;
 use crate::stage::{Holder, Identity, NoAccount, Open, Provider};
 use crate::{AuthConnection, AuthTxn};
@@ -90,12 +91,41 @@ pub enum ExternalRejection {
     LoginExpired,
 }
 
-/// What [`ExternalFlows::finish_callback`] decided.
+/// What [`ExternalFlows::finish_callback`] decided. Only [`Self::SignedIn`] carries the proof
+/// [`BrowserSessions::issue`](crate::browser::BrowserSessions::issue) takes; a pending sign-in or
+/// a refusal has none. Each `compile_fail` has the twin below, with the same imports, which
+/// compiles (on stable, rustdoc does not check the error code):
+///
+/// ```
+/// use aster_forge_auth::browser::BrowserSessions;
+/// use aster_forge_auth::external::sign_in::ExternalSignIn;
+/// use aster_forge_auth::sessions::IssuedSession;
+/// fn proof(answer: ExternalSignIn, browser: &BrowserSessions, issued: IssuedSession) {
+///     if let ExternalSignIn::SignedIn { checked, .. } = answer {
+///         let _ = browser.issue(checked, issued);
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0026
+/// use aster_forge_auth::external::sign_in::ExternalSignIn;
+/// fn proof(answer: ExternalSignIn) {
+///     if let ExternalSignIn::SignInToLink { checked, .. } = answer {}
+/// }
+/// ```
+///
+/// ```compile_fail,E0026
+/// use aster_forge_auth::external::sign_in::ExternalSignIn;
+/// fn proof(answer: ExternalSignIn) {
+///     if let ExternalSignIn::VerificationRequired { checked, .. } = answer {}
+/// }
+/// ```
 #[derive(Debug)]
 #[must_use]
 pub enum ExternalSignIn {
     /// Signed in: continue with the second factor as for any sign-in
-    /// (`AccountStore::lock_first_factor` with `first_factor`).
+    /// (`AccountStore::lock_first_factor` with `first_factor`), then set the session's cookies
+    /// with `checked`.
     SignedIn {
         /// The provider's factor, for the account as read under its lock.
         first_factor: FirstFactor,
@@ -103,6 +133,12 @@ pub enum ExternalSignIn {
         how: SignedInHow,
         /// Where the browser goes after.
         return_path: String,
+        /// The proof [`BrowserSessions::issue`](crate::browser::BrowserSessions::issue) takes for
+        /// this request, which the source check refuses (a browser sends the provider's redirect
+        /// with `Sec-Fetch-Site: cross-site`): this browser started the sign-in and brought back its `state`, once
+        /// ([`SourceChecked`]). Drop it when the sign-in waits for a second factor, whose own
+        /// step checks its source.
+        checked: SourceChecked,
     },
     /// An account has the address the provider vouches for: its owner signs in to link the
     /// identity (the link page, K8). Nothing is linked.
@@ -205,6 +241,10 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ///   authoritative for it, else assumed), else goes to the mail step. Creating locks the
     ///   provider again and re-checks it. Of two first callbacks at once, one creates the account
     ///   and the other asks to sign in and link.
+    ///
+    /// The callback is the provider's redirect, which the source check refuses: a
+    /// [`ExternalSignIn::SignedIn`] carries the proof the session's cookies take instead
+    /// (`checked`), as `callback` was taken in the browser that started the sign-in.
     ///
     /// # Errors
     ///
@@ -363,11 +403,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .prove_through_provider_in(&mut held, context)
                 .await?;
         }
-        Ok(ExternalSignIn::SignedIn {
-            first_factor: FirstFactor::established(held.account()),
-            how: SignedInHow::Linked,
-            return_path: flow.return_path().to_owned(),
-        })
+        Ok(signed_in(
+            flow,
+            FirstFactor::established(held.account()),
+            SignedInHow::Linked,
+        ))
     }
 
     /// A new identity, judged under the provider's lock: the address ([`vouched`]), then whether
@@ -511,6 +551,23 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Pending::Link => ExternalSignIn::SignInToLink { link, return_path },
             Pending::Verify => ExternalSignIn::VerificationRequired { link, return_path },
         })
+    }
+}
+
+/// The answer that signs the account of `first_factor` in through `flow`, the login flow
+/// [`ExternalFlows::begin_callback`] consumed in the browser that started it: the one place a
+/// callback makes a [`SourceChecked`]. Only the transaction that signs the account in answers it,
+/// and only once it committed; every refusal, pending flow and error answers without one.
+pub(super) fn signed_in(
+    flow: &LoginFlow,
+    first_factor: FirstFactor,
+    how: SignedInHow,
+) -> ExternalSignIn {
+    ExternalSignIn::SignedIn {
+        first_factor,
+        how,
+        return_path: flow.return_path().to_owned(),
+        checked: SourceChecked::of_external_callback(),
     }
 }
 
