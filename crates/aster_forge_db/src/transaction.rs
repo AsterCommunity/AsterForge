@@ -689,10 +689,10 @@ impl<C: BeginTransaction> OpenBoundary<C> {
 
     /// Commits after `Ok` and rolls back after `Err`, and reports how the boundary ended.
     ///
-    /// The future holds `result` once, as it was passed, and hands it back untouched (#836): an
-    /// `async fn` keeps its argument and a moved copy of it on some toolchains, and binding the
-    /// `Ok` value would add a third slot beside the commit's future. Every future that nests a
-    /// transaction carries them.
+    /// The future holds `result` once, as it was passed, and hands it back untouched, or the
+    /// commit's error in its place (#836): an `async fn` keeps its argument and a moved copy of it
+    /// on some toolchains, and binding the `Ok` value would add another copy beside the commit's
+    /// future. Every future that nests a transaction carries them.
     fn end<T, E: From<DbError>>(
         self,
         result: std::result::Result<T, E>,

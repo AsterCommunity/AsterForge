@@ -181,7 +181,7 @@ where
         cut.as_ref(),
     );
     let mut attempts = std::pin::pin!(attempts);
-    let (Some(deadline), Some(cut)) = (config.deadline, &cut) else {
+    let Some((deadline, cut)) = config.deadline.zip(cut.as_ref()) else {
         return attempts.await;
     };
     if let Ok(result) = tokio::time::timeout(deadline, &mut attempts).await {
