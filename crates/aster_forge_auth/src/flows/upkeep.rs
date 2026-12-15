@@ -1,18 +1,19 @@
 //! The account flows' upkeep (#706): one scheduled task deleting what the auth domain lets
 //! expire, so no product schedules these cleanups itself.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use aster_forge_tasks::{
-    ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UPKEEP_BATCH, UpkeepSettings,
-    UpkeepSteps,
+    ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UpkeepSettings, UpkeepSteps,
 };
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
 use super::AccountFlows;
+use super::error::FlowError;
 use super::hooks::AccountHooks;
-use crate::sessions::Sessions;
+use crate::sessions::{Sessions, Table};
 use crate::verification::expiry::ExpiredRows as _;
 
 /// The upkeep's name in the product's catalog.
@@ -20,9 +21,10 @@ const NAME: ScheduledTaskName = ScheduledTaskName::new("com.astercosm.forge.auth
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// The account flows' upkeep, one scheduled task for the product's leased group. Every run
-    /// deletes, up to [`UPKEEP_BATCH`] each:
+    /// deletes, each until it catches up or the run's time budget is spent
+    /// ([`UpkeepSteps::drain`]):
     ///
-    /// - `sessions`' ended sessions and expired pending sign-ins;
+    /// - `sessions`' ended sessions, and its expired pending sign-ins (a step each);
     /// - the verification links and codes that expired;
     /// - the allowance slots that are free again;
     /// - the registrations that were never activated within their window (the product's
@@ -49,30 +51,48 @@ impl<H: AccountHooks> AccountFlows<H> {
             let (flows, sessions) = (flows.clone(), sessions.clone());
             async move {
                 let mut steps = UpkeepSteps::default();
+                steps
+                    .drain("ended sessions", "sessions", |limit| {
+                        sessions.delete_expired_from(Table::Sessions, limit)
+                    })
+                    .await;
+                steps
+                    .drain("expired pending sign-ins", "pending_sign_ins", |limit| {
+                        sessions.delete_expired_from(Table::Pending, limit)
+                    })
+                    .await;
+                steps
+                    .drain(
+                        "expired verification links",
+                        "verification_tokens",
+                        |limit| flows.inner.tokens.delete_expired(limit),
+                    )
+                    .await;
+                steps
+                    .drain("free allowance slots", "allowance_slots", |limit| {
+                        flows.inner.cooldowns.delete_expired(limit)
+                    })
+                    .await;
+                // A call is full by the holds it freed, the count its limit bounds: a page of
+                // accounts the product keeps is not full, so each is asked about once a run.
+                // Placeholders (rows that hold nothing) are reported on their own.
+                let placeholders = AtomicU64::new(0);
+                let (counted, unactivated) = (&placeholders, &flows);
+                steps
+                    .drain(
+                        "unactivated registrations and their names",
+                        "unactivated",
+                        |limit| async move {
+                            let removed = unactivated.delete_unactivated(limit).await?;
+                            counted.fetch_add(removed.placeholders, Ordering::Relaxed);
+                            Ok::<_, FlowError<H::Error>>(removed.freed())
+                        },
+                    )
+                    .await;
                 steps.record(
-                    "ended sessions and pending sign-ins",
-                    "sessions",
-                    sessions.delete_expired(UPKEEP_BATCH).await,
-                );
-                steps.record(
-                    "expired verification links",
-                    "verification_tokens",
-                    flows.inner.tokens.delete_expired(UPKEEP_BATCH).await,
-                );
-                steps.record(
-                    "free allowance slots",
-                    "allowance_slots",
-                    flows.inner.cooldowns.delete_expired(UPKEEP_BATCH).await,
-                );
-                steps.record(
-                    "unactivated registrations and their names",
+                    "name placeholders",
                     "unactivated",
-                    flows.delete_unactivated(UPKEEP_BATCH).await.map(|removed| {
-                        removed
-                            .accounts
-                            .saturating_add(removed.holds)
-                            .saturating_add(removed.placeholders)
-                    }),
+                    Ok::<_, std::convert::Infallible>(placeholders.into_inner()),
                 );
                 // What it queued is logged; the summary counts deletions only.
                 steps.record(
