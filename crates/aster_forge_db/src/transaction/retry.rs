@@ -1,7 +1,7 @@
 //! The runners that repeat a transaction: [`with_transaction_retrying`] and
 //! [`with_transaction_effects_retrying`].
 
-use super::deadline::{self, CANCEL_GRACE, Cut};
+use super::deadline::{self, CANCEL_GRACE, CancelTask, Cut};
 use super::sealed::Sealed as _;
 use super::{
     BoundaryKind, OpenBoundary, RootConnection, TransactionEffects, TransactionOutcome,
@@ -200,13 +200,9 @@ where
         {
             grace_end += CANCEL_GRACE;
         }
-        let cancelled = tokio::time::timeout_at(grace_end, session.cancel(pool)).await;
-        let reason = match &cancelled {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(_) => Some("the cancel did not finish within the grace period".to_owned()),
-        };
-        if let Some(reason) = reason {
+        // In a task of its own (#844): this future holds its handle, not its connect future.
+        if let Err(error) = CancelTask::start(session, pool).within(grace_end).await {
+            let reason = error.to_string();
             aster_forge_logging::warn!(
                 reason = reason.as_str(),
                 "the cancel of a transaction past its deadline did not reach it; it is dropped \
