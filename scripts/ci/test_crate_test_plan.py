@@ -1162,3 +1162,26 @@ class TestWorkspace:
 def test_runner_tests_leave_no_target_dir_override_behind():
     # Runs after TestRunner (file order): its probe crate's CARGO_TARGET_DIR must not leak.
     assert os.environ.get("CARGO_TARGET_DIR") == TARGET_DIR_AT_IMPORT
+
+
+def test_a_run_without_set_names_lists_the_sets_this_host_skips(capsys):
+    # Declared sets default to linux: on another host a bare `--run P` must say what it left out.
+    package = pkg(
+        sets=[
+            {"name": "everywhere", "os": ["linux", "macos", "windows"], "checks": ["test"]},
+            {"name": "containers", "services": ["redis"], "checks": ["test"]},
+            {"name": "linux-only", "checks": ["test"]},
+        ]
+    )
+    with mock.patch.object(plan, "HOST", "macos"):
+        assert plan.run(package, [], ROOT, True) == 0
+        err = capsys.readouterr().err.splitlines()
+        assert err == [
+            "note: a/containers not run: its os is linux, this host is macos; name it to run it here",
+            "note: a/linux-only not run: its os is linux, this host is macos; name it to run it here",
+        ]
+        assert plan.run(package, ["linux-only"], ROOT, True) == 0
+        assert capsys.readouterr().err == "", "a named set is run, and nothing is listed"
+    with mock.patch.object(plan, "HOST", "linux"):
+        assert plan.run(package, [], ROOT, True) == 0
+        assert capsys.readouterr().err == "", "every set is this host's"
