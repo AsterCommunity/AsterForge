@@ -337,9 +337,11 @@ pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
 
 /// A browser sign-in and refresh hand the product the session's account and restriction (#821),
 /// the restriction being the one its access token carries, for each restriction: none, a password
-/// change due (both from the sign-in), and the access review a reset made due (a session the reset
-/// opened, set on its row: this store test has no flows; `tests/flows/access_review.rs` issues
-/// one by a reset). A refresh answers them on a rotation and within the grace window alike.
+/// change due (both from the sign-in), and the access review a reset made due (set on the session
+/// row only: this store test has no flows; `tests/flows/access_review.rs` issues one by a reset).
+/// A refresh answers them on a rotation and within the grace window alike, from the session row,
+/// never from the account: henry's account gets a password change due after the sign-in and his
+/// session stays unrestricted, julia's account has no review due and her session stays reviewed.
 pub(super) async fn the_browser_answers_carry_the_account_and_restriction(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let browser = browser_at(&db, T0).await;
@@ -351,18 +353,18 @@ pub(super) async fn the_browser_answers_carry_the_account_and_restriction(backen
         let account = create_with(&db, &store, username, &format!("{username}@example.com"))
             .await
             .account();
-        let set = |columns: &str| {
-            format!(
-                "UPDATE {TABLE} SET {columns} WHERE id = {}",
-                account.id().get()
-            )
-        };
+        let change_due = format!(
+            "UPDATE {TABLE} SET must_change_password = TRUE WHERE id = {}",
+            account.id().get()
+        );
         if restriction == Restriction::MustChangePassword {
-            execute(&db, &set("must_change_password = TRUE")).await;
+            execute(&db, &change_due).await;
         }
         let issued = issued_session(&db, &account, T0).await;
         if restriction == Restriction::ReviewAccess {
-            execute(&db, &set("access_review_due = TRUE")).await;
+            // Only a reset's sign-in opens a reviewed session (the flows' test issues one): this
+            // passkey sign-in issued an unrestricted one, so its answer is not julia's case; the
+            // review goes on the session row, and the refreshes answer it below.
             execute(
                 &db,
                 &format!(
@@ -373,8 +375,13 @@ pub(super) async fn the_browser_answers_carry_the_account_and_restriction(backen
             )
             .await;
         } else {
-            assert_eq!(issued.account().id(), account.id(), "{username}");
+            assert_eq!(issued.account(), account.id(), "{username}");
+            assert_eq!(issued.username(), username);
             assert_eq!(issued.restriction(), restriction, "{username}");
+        }
+        if restriction == Restriction::None {
+            // The account changes after the sign-in; the session keeps its own restriction.
+            execute(&db, &change_due).await;
         }
         let signed_in = browser.issue(issued).expect("cookies");
         if restriction != Restriction::ReviewAccess {
@@ -417,7 +424,8 @@ async fn carries(
     account: &Account,
     restriction: Restriction,
 ) {
-    assert_eq!(session.account().id(), account.id());
+    assert_eq!(session.account(), account.id());
+    assert_eq!(session.username(), account.username());
     assert_eq!(session.restriction(), restriction);
     let header = cookie_header(Scheme::Https, cookies);
     let live = sessions_at(db, T0)
@@ -467,11 +475,15 @@ async fn revoked(db: &DatabaseConnection) -> i64 {
 
 /// `answer` revoked a session of `account`, and names it (#821: the product's sign-out audit).
 fn revoked_for(answer: &SignOut, account: &Account) {
-    let SignOut::Revoked(revoked) = answer else {
+    let SignOut::Revoked {
+        account: revoked,
+        username,
+    } = answer
+    else {
         panic!("revoked: {answer:?}");
     };
-    assert_eq!(revoked.id(), account.id());
-    assert_eq!(revoked.username(), account.username());
+    assert_eq!(*revoked, account.id());
+    assert_eq!(username, account.username());
 }
 
 /// Sign-out once the access token expired revokes the session the refresh cookie names (#732),

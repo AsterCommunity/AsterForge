@@ -26,11 +26,6 @@ pub const REFRESH_REUSE_GRACE: Duration = Duration::from_secs(10);
 /// What [`Sessions::refresh`] did.
 #[derive(Debug)]
 #[must_use]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one answer per request, moved once to the caller: boxing the session (its account \
-              since #821) would allocate on every sign-in to shrink a refusal"
-)]
 pub enum Refresh {
     /// The session's tokens: a new pair, or within [`REFRESH_REUSE_GRACE`] of the rotation the
     /// same pair again.
@@ -183,13 +178,13 @@ impl Sessions {
                 return Ok(refused(RefreshRefusal::Reused));
             }
         };
-        // The session keeps its restriction: the one its new pair carries.
-        Ok(Refresh::Rotated(IssuedSession {
-            session: claims.sid.clone(),
-            account,
+        // The session keeps its restriction: the row's, which its new pair carries.
+        Ok(Refresh::Rotated(IssuedSession::new(
+            claims.sid.clone(),
+            &account,
             restriction,
             tokens,
-        }))
+        )))
     }
 
     /// Rotates: a new pair living `lifetimes`, the presented id becomes the previous one; the

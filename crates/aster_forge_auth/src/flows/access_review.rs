@@ -16,11 +16,6 @@ use crate::{AuthConnection, AuthTxn};
 /// The answer to [`AccountFlows::finish_access_review`].
 #[derive(Debug)]
 #[must_use]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one answer per request, moved once to the caller: boxing the session (its account \
-              since #821) would allocate on every sign-in to shrink a refusal"
-)]
 pub enum AccessReviewFinish {
     /// The review is finished: this session goes on at a new session version with this new pair
     /// (the old one no longer works, its refresh token included), restricted only by a password

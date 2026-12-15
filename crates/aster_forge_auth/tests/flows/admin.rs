@@ -20,15 +20,13 @@ use aster_forge_auth::flows::{AdminOutcome, FlowError};
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{RecoveryCodeCount, SecondFactorBudget};
 use aster_forge_auth::sessions::{
-    Actor, AdminLock, IssuedSession, PasswordChangeProof, Recency, SessionProof, SessionTokens,
-    Sessions,
+    Actor, AdminLock, PasswordChangeProof, Recency, SessionProof, SessionTokens, Sessions,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
 use aster_forge_auth::tokens::{
-    AuthTokenPair, JwtDomain, JwtKey, JwtLeeway, JwtVerifier, Restriction, TokenLifetime,
-    TokenLifetimes,
+    JwtDomain, JwtKey, JwtLeeway, JwtVerifier, Restriction, TokenLifetime, TokenLifetimes,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_cache::{GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy};
@@ -134,22 +132,6 @@ pub(super) async fn complete<'t>(
 }
 
 /// Signs `id` in with a passkey (both factors): its access token, and the restriction.
-/// The tokens of `issued`, which hands over account `id` with `restriction` (#821), the one its
-/// access token's live session reads too.
-pub(super) async fn handed_over(
-    sessions: &Sessions,
-    issued: IssuedSession,
-    id: i64,
-    restriction: Restriction,
-) -> AuthTokenPair {
-    assert_eq!(issued.account().id().get(), id);
-    assert_eq!(issued.restriction(), restriction);
-    let tokens = issued.into_tokens();
-    let live = sessions.live(&tokens.access_token).await.expect("live");
-    assert_eq!(live.map(|live| live.restriction()), Some(restriction));
-    tokens
-}
-
 pub(super) async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (String, Restriction) {
     let account = find_account(world, id).await;
     let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
