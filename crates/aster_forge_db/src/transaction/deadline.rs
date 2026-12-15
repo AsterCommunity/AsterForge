@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use aster_forge_logging::Instrument as _;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use crate::{DbError, DeadlineCut};
@@ -45,6 +46,13 @@ pub(super) enum CancelError {
     #[cfg(feature = "postgres")]
     #[error("the server did not signal the session")]
     NotSignalled,
+    /// The cancel did not finish within the grace period, and its task was stopped (or its
+    /// runtime shut down first).
+    #[error("the cancel did not finish within the grace period")]
+    Late,
+    /// The cancel's task panicked (the panic hook reports the panic itself).
+    #[error("the cancel task panicked")]
+    Panicked,
 }
 
 /// The first column of `sql`'s first row, inside `txn`.
@@ -196,6 +204,63 @@ impl Session {
     }
 }
 
+/// A cancel running as a task of its own (#844), so the runner's future holds this handle and
+/// not the cancel's connect future (about 2–4 KiB by toolchain and backends): every transaction
+/// future would otherwise carry that space for a path that runs only past a deadline.
+///
+/// The cancel is stopped when the grace period ends first ([`Self::within`] aborts the task and
+/// waits until it has stopped) and when the runner is dropped mid-grace (dropping this aborts the
+/// task without waiting: a poll in progress on another worker still ends). It is not left to
+/// finish: a late cancel could still free the attempt's locks, but the runner drops the attempt at
+/// the grace period's end, its connection goes back to the pool once its statement ends, and a
+/// `pg_cancel_backend` or `KILL QUERY` sent later would reach whichever transaction runs on that
+/// session next. So, as when the cancel was awaited in place, nothing is sent after the runner
+/// gives the attempt up.
+#[derive(Debug)]
+pub(super) struct CancelTask(tokio::task::JoinHandle<Result<(), CancelError>>);
+
+impl CancelTask {
+    /// Starts the cancel of `session` with `pool`'s connect options, in the caller's span.
+    pub(super) fn start(session: Session, pool: &DatabaseConnection) -> Self {
+        // A clone of the pool's handles (reference counts), for the task's `'static`.
+        let pool = pool.clone();
+        Self(tokio::spawn(
+            async move { session.cancel(&pool).await }
+                .in_current_span()
+                .with_current_dispatch(),
+        ))
+    }
+
+    /// The cancel's answer by `grace_end`: past it, the task is aborted and awaited, so it has
+    /// stopped before the runner drops the attempt (an abort takes effect at the task's next
+    /// await; a poll in progress on another worker ends first).
+    pub(super) async fn within(
+        mut self,
+        grace_end: tokio::time::Instant,
+    ) -> Result<(), CancelError> {
+        let joined = if let Ok(joined) = tokio::time::timeout_at(grace_end, &mut self.0).await {
+            joined
+        } else {
+            self.0.abort();
+            (&mut self.0).await
+        };
+        match joined {
+            // Also a cancel that finished between the grace period's end and the abort.
+            Ok(cancelled) => cancelled,
+            Err(error) if error.is_panic() => Err(CancelError::Panicked),
+            // Aborted at the grace period's end, or its runtime shut down.
+            Err(_) => Err(CancelError::Late),
+        }
+    }
+}
+
+impl Drop for CancelTask {
+    fn drop(&mut self) {
+        // A no-op for a finished task.
+        self.0.abort();
+    }
+}
+
 /// What the deadline knows of the attempt in flight, shared between the attempts and the
 /// deadline that may cut them. The attempts are not polled while the deadline cancels, so the
 /// session it reads is still the attempt's: a cancel never reaches a connection back in the pool.
@@ -266,3 +331,6 @@ impl Cut {
         }
     }
 }
+
+#[cfg(all(test, feature = "postgres"))]
+mod tests;
