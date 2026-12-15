@@ -6,6 +6,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_api::PageLimit;
 use aster_forge_tasks::ScheduledTaskSnapshot;
 
 use super::*;
@@ -269,7 +270,10 @@ pub(super) async fn record_run_matches_a_real_run(backend: Backend) {
             *real,
             "step {step}"
         );
-        let events = store.events(&NAMESPACE, 100, None).await.expect("events");
+        let events = store
+            .events(&NAMESPACE, PageLimit::new(100, u64::MAX), None)
+            .await
+            .expect("events");
         let of = |name: &str| {
             events
                 .items
@@ -280,7 +284,10 @@ pub(super) async fn record_run_matches_a_real_run(backend: Backend) {
         };
         assert_eq!(of("recorded"), of("real"), "step {step}");
     }
-    let events = store.events(&NAMESPACE, 100, None).await.expect("events");
+    let events = store
+        .events(&NAMESPACE, PageLimit::new(100, u64::MAX), None)
+        .await
+        .expect("events");
     assert_eq!(
         events.total, 6,
         "worked, degraded and recovered, for each task"

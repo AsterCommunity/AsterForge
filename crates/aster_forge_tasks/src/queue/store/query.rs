@@ -1,8 +1,8 @@
 //! Reads (one task, a page of tasks) and retention.
 
-use std::num::NonZeroU64;
 use std::time::Duration;
 
+use aster_forge_api::PageLimit;
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::retention;
 use aster_forge_db::transaction::{with_read_snapshot, with_transaction};
@@ -24,19 +24,18 @@ use crate::{TaskEvent, TaskStatus};
 /// The ceiling on one [`TaskStore::list`] page: an overflow guard, not a page size. A product
 /// pages with its own smaller limit (`AsterDrive`'s `task_list_max_limit` setting, at most 1000;
 /// `AsterYggdrasil`'s 100), and a larger `limit` is cut to this.
-pub(crate) const TASK_LIST_LIMIT_CEILING: NonZeroU64 = match NonZeroU64::new(1_000) {
-    Some(ceiling) => ceiling,
-    None => NonZeroU64::MIN,
-};
+pub(crate) const TASK_LIST_LIMIT_CEILING: u64 = 1_000;
 
 /// A page of tasks ([`TaskStore::list`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TaskListing {
     /// The page's tasks, newest first; a task that does not decode (written outside the store)
     /// in its place.
     pub(crate) entries: Vec<std::result::Result<StoredTask, UndecodableTask>>,
     /// How many tasks match the filter, whatever the cursor, read in the page's snapshot.
     pub(crate) total: u64,
+    /// The page size, cut to [`TASK_LIST_LIMIT_CEILING`].
+    pub(crate) limit: PageLimit,
     /// The `before` of the next page: the last id of this one, when another page follows.
     pub(crate) next_before: Option<i64>,
 }
@@ -114,9 +113,9 @@ impl TaskStore {
         namespace: &ReverseDns,
         filter: &TaskListFilter<'_>,
         before: Option<i64>,
-        limit: NonZeroU64,
+        limit: PageLimit,
     ) -> Result<TaskListing> {
-        let limit = limit.min(TASK_LIST_LIMIT_CEILING);
+        let limit = limit.at_most(TASK_LIST_LIMIT_CEILING);
         let statuses = (!filter.statuses.is_empty()).then_some(filter.statuses);
         let mut query = Entity::find().filter(filter.condition(namespace, statuses));
         let counted = query.clone();
@@ -125,7 +124,7 @@ impl TaskStore {
         }
         let page = query
             .order_by_desc(Column::Id)
-            .limit(limit.get().saturating_add(1))
+            .limit(limit.overfetch())
             .into_model::<ReadRow>();
         let (total, mut rows) = with_read_snapshot(&self.db, async |snapshot| {
             let total = counted.count(snapshot).await.map_err(database)?;
@@ -138,6 +137,7 @@ impl TaskStore {
         rows.truncate(keep);
         Ok(TaskListing {
             total,
+            limit,
             next_before: rows.last().map(ReadRow::id).filter(|_| more),
             entries: rows.into_iter().map(ReadRow::decode).collect(),
         })

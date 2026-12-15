@@ -297,8 +297,18 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .await
         .expect("cap");
     assert_eq!(capped.items.len(), 200, "the limit is capped at 200");
+    assert_eq!(capped.limit, 200);
     assert_eq!(capped.total, 211);
     assert!(capped.next_cursor.is_some());
+    let one_over = store
+        .find_with_filters_cursor(query(201))
+        .await
+        .expect("one over");
+    assert_eq!(
+        (one_over.limit, one_over.items.len()),
+        (200, 200),
+        "one over the cap is the cap"
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }

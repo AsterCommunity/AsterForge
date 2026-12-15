@@ -2268,6 +2268,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **One typed page size owns the clamp: `PageLimit` (breaking, `aster_forge_api`,
+  `aster_forge_audit`, `aster_forge_auth`, `aster_forge_config`, `aster_forge_tasks`, #818)** —
+  `aster_forge_api::PageLimit` is a cursor page's size, at least 1 and at most the endpoint's
+  maximum; `PageLimit::new(requested, max)` is its one constructor.
+  - `LimitQuery::limit_or(default, max)` and `LimitQuery::limit()` return `PageLimit` (were
+    `u64`); the default is now clamped too. The query still deserializes `limit` as an integer,
+    so the OpenAPI parameter is unchanged. A `max` of 0 counts as 1: `limit_or(d, 0)` with a
+    requested limit used to panic (`u64::clamp(1, 0)`) and now gives 1.
+  - `CursorPage::from_overfetch` takes `PageLimit` (was `NonZeroU64`). `PageLimit::overfetch()`
+    is the rows to read (one more than the page), and `at_most(max)` cuts it to a store's own
+    ceiling.
+  - The stores' cursor listings take `PageLimit` (were `u64`): `AuditLogQuery::limit`,
+    `AccountPageQuery::limit`, `AccountStore::page_deleted` and `invitation_page`,
+    `ExternalIdentityStore::list_for_account`, `SystemConfigStore::list_page`,
+    `ScheduledTaskDbStore::events` and `TaskQueue::list`. Each still cuts to its ceiling.
+    `SYSTEM_CONFIG_PAGE_MAX_LIMIT` is a `u64`. `TaskQueue::list` now reports the page size it
+    used, after the 1,000 ceiling (it reported the requested size).
+  - Product adoption: build the page size once at the handler, `query.limit_or(default, max)`,
+    and pass it down. A repository's `NonZeroU64::new(limit.clamp(1, max)).unwrap_or(..)` and
+    `limit.get().saturating_add(1)` become `limit` and `limit.overfetch()`. Offset pagination
+    (`LimitOffsetQuery`, `load_offset_page`) is unchanged.
+
 - **A failing scheduled task carries its severity (breaking, `aster_forge_tasks`, #817)** — a
   run that finds the system degraded returns the new `ScheduledRunOutcome::Degraded { code, text }`:
   it counts as a failure as `Failed` does, and `ScheduledHealth::Failing` now has a `severity`

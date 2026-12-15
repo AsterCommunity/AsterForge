@@ -132,26 +132,29 @@ let document = ApiDoc::openapi();
 
 - `LimitOffsetQuery`
 - `LimitQuery`
+- `PageLimit`
 - `OffsetPage<T>`
 - `CursorPage<T, C>`
+
+`PageLimit` 是游标页的页大小（#818）：至少 1、至多这个端点的上限，夹取只在这一个类型里做。唯一的构造是 `PageLimit::new(requested, max)`（`max` 为 0 时按 1 算）；请求里的 `?limit=` 由 `LimitQuery` 反序列化（`limit: Option<u64>`，OpenAPI 里仍是整数参数），`LimitQuery::limit_or(default, max)` 给出 `PageLimit`（默认值也会被夹）。store 用 `at_most(store 的上限)` 收紧到自己的上限，用 `overfetch()`（页大小加一）取行，再交给 `from_overfetch`。产品不再写 `NonZeroU64::new(limit.clamp(1, MAX)).unwrap_or(NonZeroU64::MIN)`。
 
 `CursorPage<T, C>` 是唯一的游标页类型：Forge 的 store（审计日志 `find_with_filters_cursor`、配置 `list_page`）返回它，产品映射 `items`（和需要时的 cursor）后直接序列化。`limit` 是 store 夹过的实际页大小，产品不用再夹一次。
 
 一个 store 的写法（#728）：在一个只读快照里先 count、再多取一条，然后交给 `from_overfetch`：
 
 ```rust
-// MAX: NonZeroU64，这个列表的上限。
-let limit = NonZeroU64::new(requested).map_or(NonZeroU64::MIN, |limit| limit.min(MAX));
+// limit: PageLimit，来自 `LimitQuery::limit_or(default, max)`；MAX: u64，这个列表自己的上限。
+let limit = limit.at_most(MAX);
 aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
     // 同一过滤条件下的总数，和这一页在同一个快照里，不是 `rows.len()`。
     let total = query.clone().count(snapshot).await?;
-    let rows = query.limit(limit.get().saturating_add(1)).all(snapshot).await?;
+    let rows = query.limit(limit.overfetch()).all(snapshot).await?;
     Ok(CursorPage::from_overfetch(rows, total, limit, |last| IdCursor { id: last.id }))
 })
 .await
 ```
 
-`CursorPage::from_overfetch(items, total, limit, cursor_of)` 不会失败：多于 `limit` 条时截到 `limit` 条，`next_cursor` 是 `cursor_of(最后一条)`；否则 `next_cursor` 为 `None`（最后一页）。`limit` 是 `NonZeroU64`：下一页从这一页最后一条之后开始，空页说不出下一页在哪。长度和 `limit` 的整数转换都是饱和的。
+`CursorPage::from_overfetch(items, total, limit, cursor_of)` 不会失败：多于 `limit` 条时截到 `limit` 条，`next_cursor` 是 `cursor_of(最后一条)`；否则 `next_cursor` 为 `None`（最后一页）。`limit` 是 `PageLimit`，至少 1：下一页从这一页最后一条之后开始，空页说不出下一页在哪。长度和 `limit` 的整数转换都是饱和的。
 
 产品侧仍然负责：
 

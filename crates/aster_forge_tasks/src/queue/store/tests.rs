@@ -94,8 +94,8 @@ fn at(secs: i64) -> DateTime<Utc> {
 }
 
 /// A page size, for listings.
-fn page(limit: u64) -> std::num::NonZeroU64 {
-    std::num::NonZeroU64::new(limit).expect("a page size")
+fn page(limit: u64) -> aster_forge_api::PageLimit {
+    aster_forge_api::PageLimit::new(limit, u64::MAX)
 }
 
 impl TaskStore {

@@ -1,10 +1,9 @@
 //! The product's task queue handle (#695): queue, ensure, cancel, retry, read and purge tasks of
 //! the product's namespace, typed by their kinds.
 
-use std::num::NonZeroU64;
 use std::time::Duration;
 
-use aster_forge_api::{CursorPage, IdCursor};
+use aster_forge_api::{CursorPage, IdCursor, PageLimit};
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -266,8 +265,8 @@ impl TaskQueue {
             .map(TaskView::new))
     }
 
-    /// Up to `limit` tasks matching `filter` (at least one; the store caps the page at 1,000, an
-    /// overflow guard below which the product keeps its own limit), newest first, after `cursor`
+    /// Up to `limit` tasks matching `filter` (the store caps the page at 1,000, an overflow guard
+    /// below which the product keeps its own limit), newest first, after `cursor`
     /// when it is set, with the total matching the filter read in the same snapshot. A task that
     /// does not decode is on the page in its place, as [`TaskEntry::Undecodable`].
     ///
@@ -277,10 +276,9 @@ impl TaskQueue {
     pub async fn list(
         &self,
         filter: &TaskFilter<'_>,
-        limit: u64,
+        limit: PageLimit,
         cursor: Option<&IdCursor>,
     ) -> Result<CursorPage<TaskEntry, IdCursor>, TaskStoreError> {
-        let limit = NonZeroU64::new(limit).unwrap_or(NonZeroU64::MIN);
         let listing = self
             .store
             .list(
@@ -301,7 +299,7 @@ impl TaskQueue {
         Ok(CursorPage::new(
             entries,
             listing.total,
-            limit.get(),
+            listing.limit.get(),
             listing.next_before.map(|id| IdCursor { id }),
         ))
     }

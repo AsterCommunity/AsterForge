@@ -177,7 +177,10 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
     for (index, (expected_len, expected_more)) in
         [(2, true), (2, true), (1, false)].into_iter().enumerate()
     {
-        let page = store.list_page(2, cursor.as_ref()).await.expect("page");
+        let page = store
+            .list_page(PageLimit::new(2, u64::MAX), cursor.as_ref())
+            .await
+            .expect("page");
         assert_eq!(page.total, 5);
         assert_eq!(
             (page.items.len(), page.next_cursor.is_some()),
@@ -214,7 +217,7 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
             .await
             .expect("row");
     }
-    assert_eq!(SYSTEM_CONFIG_PAGE_MAX_LIMIT.get(), 100);
+    assert_eq!(SYSTEM_CONFIG_PAGE_MAX_LIMIT, 100);
     for (limit, expected) in [
         (0, 1),
         (1, 1),
@@ -223,7 +226,10 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
         (101, 100),
         (u64::MAX, 100),
     ] {
-        let page = store.list_page(limit, None).await.expect("page");
+        let page = store
+            .list_page(PageLimit::new(limit, u64::MAX), None)
+            .await
+            .expect("page");
         assert_eq!(page.items.len(), expected, "limit {limit}");
         assert_eq!(
             page.limit,
@@ -233,9 +239,15 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
         assert_eq!(page.total, 102);
         assert!(page.next_cursor.is_some(), "limit {limit}");
     }
-    let first = store.list_page(u64::MAX, None).await.expect("first page");
+    let first = store
+        .list_page(PageLimit::new(u64::MAX, u64::MAX), None)
+        .await
+        .expect("first page");
     let rest = store
-        .list_page(u64::MAX, first.next_cursor.as_ref())
+        .list_page(
+            PageLimit::new(u64::MAX, u64::MAX),
+            first.next_cursor.as_ref(),
+        )
         .await
         .expect("rest");
     assert_eq!(rest.items.len(), 2);
@@ -562,7 +574,9 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     let scenario = Scenario::new();
     let after_count = scenario.arm("system_config_page.after_count").expect("arm");
     let reader = store.clone();
-    let page = scenario.spawn("page", async move { reader.list_page(100, None).await });
+    let page = scenario.spawn("page", async move {
+        reader.list_page(PageLimit::new(100, u64::MAX), None).await
+    });
     let paused = after_count.reached().await.expect("paused after the count");
 
     let writer = second_connection(&database).await;
@@ -585,7 +599,10 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
         page.next_cursor.is_none(),
         "the next cursor agrees with the total"
     );
-    let after = store.list_page(100, None).await.expect("after");
+    let after = store
+        .list_page(PageLimit::new(100, u64::MAX), None)
+        .await
+        .expect("after");
     assert_eq!(after.total, total + 1, "afterwards both see the row");
     assert_eq!(
         after.items.last().map(|entry| entry.id),

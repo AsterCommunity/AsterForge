@@ -7,6 +7,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_api::PageLimit;
 use aster_forge_db::ExecuteSql as _;
 use std::sync::Arc;
 
@@ -223,7 +224,10 @@ async fn link_and_sign_in_round_trip(backend: Backend) {
         find(&store, (ISSUER, "alice-sub")).await,
         Some(identity.clone())
     );
-    let page = store.list_for_account(ALICE, 10, None).await.expect("list");
+    let page = store
+        .list_for_account(ALICE, PageLimit::new(10, u64::MAX), None)
+        .await
+        .expect("list");
     assert_eq!(page.items, vec![identity.clone()]);
     assert_eq!((page.total, page.next_cursor), (1, None));
 

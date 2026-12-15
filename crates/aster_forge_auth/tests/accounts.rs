@@ -94,6 +94,7 @@ async fn contract(backend: Backend) {
     pages_follow_the_databases_order(backend).await;
     a_cursor_survives_its_accounts_deletion(backend).await;
     paging_passes_pages_of_unreadable_rows(backend).await;
+    pages_stop_at_their_ceiling(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -207,7 +208,8 @@ use lists::{
 use lists_edges::{
     a_cursor_survives_its_accounts_deletion, an_unreadable_row_is_set_aside,
     more_ids_than_one_statement_takes, pages_follow_the_databases_order,
-    paging_passes_pages_of_unreadable_rows, search_terms_match_what_they_spell,
+    pages_stop_at_their_ceiling, paging_passes_pages_of_unreadable_rows,
+    search_terms_match_what_they_spell,
 };
 use locks::{
     a_first_factor_counts_only_at_its_version, a_lock_finds_live_accounts_only,

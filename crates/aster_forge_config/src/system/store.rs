@@ -1,8 +1,6 @@
 //! Database-backed system configuration store (feature `store`).
 
-use std::num::NonZeroU64;
-
-use aster_forge_api::{CursorPage, IdCursor};
+use aster_forge_api::{CursorPage, IdCursor, PageLimit};
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Inserted, KeyOrdered, Locked, LockedOne, StampError};
@@ -40,10 +38,7 @@ use rows::{custom_row, seed_row, system_row};
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.config");
 
 /// The most rows one [`SystemConfigStore::list_page`] returns.
-pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: NonZeroU64 = match NonZeroU64::new(100) {
-    Some(limit) => limit,
-    None => NonZeroU64::MIN,
-};
+pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
 
 /// The longest value a config row stores, in bytes: what a `MySQL` `text` holds (`PostgreSQL` and
 /// `SQLite` hold more, and every backend refuses past it alike). A longer value is refused with
@@ -372,7 +367,7 @@ impl SystemConfigStore {
     }
 
     /// One page by ascending id, after `cursor` (`None` for the first page): at most `limit`
-    /// rows, clamped to `1..=`[`SYSTEM_CONFIG_PAGE_MAX_LIMIT`]. Pass the previous page's
+    /// rows, and at most [`SYSTEM_CONFIG_PAGE_MAX_LIMIT`]. Pass the previous page's
     /// `next_cursor`; it is `None` on the last page.
     ///
     /// The total and the page are read in one read-only snapshot
@@ -384,17 +379,15 @@ impl SystemConfigStore {
     /// [`SystemConfigStoreError::Database`] when a query fails.
     pub async fn list_page(
         &self,
-        limit: u64,
+        limit: PageLimit,
         cursor: Option<&IdCursor>,
     ) -> Result<CursorPage<SystemConfigEntry, IdCursor>> {
-        let limit = NonZeroU64::new(limit).map_or(NonZeroU64::MIN, |limit| {
-            limit.min(SYSTEM_CONFIG_PAGE_MAX_LIMIT)
-        });
+        let limit = limit.at_most(SYSTEM_CONFIG_PAGE_MAX_LIMIT);
         let mut page = Entity::find().order_by_asc(Column::Id);
         if let Some(cursor) = cursor {
             page = page.filter(Column::Id.gt(cursor.id));
         }
-        let page = page.limit(limit.get().saturating_add(1));
+        let page = page.limit(limit.overfetch());
         transaction::with_read_snapshot(&self.db, async |snapshot| {
             let total = Entity::find().count(snapshot).await.map_err(database)?;
             // Test hook: a write committed here must not reach the page read below.
