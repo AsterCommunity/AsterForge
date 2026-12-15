@@ -216,14 +216,14 @@ fn a_value_deserializes_only_inside_its_range() {
 /// A duration widens into a duration setting whose range holds its own, unchanged.
 #[test]
 fn a_duration_widens_into_a_wider_range() {
-    enum Day {}
-    impl Bounds for Day {
+    enum Fortnight {}
+    impl Bounds for Fortnight {
         const MIN: u64 = 0;
-        const MAX: u64 = 86_400;
-        const NAME: &'static str = "test day (seconds)";
+        const MAX: u64 = 14 * 86_400;
+        const NAME: &'static str = "test fortnight (seconds)";
     }
-    impl DurationBounds for Day {}
+    impl DurationBounds for Fortnight {}
     let seconds: Bounded<Seconds> = "7".parse().expect("seconds");
-    let wider: Bounded<Day> = seconds.widen();
+    let wider: Bounded<Fortnight> = seconds.widen();
     assert_eq!(wider.as_secs(), 7);
 }
