@@ -2279,6 +2279,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `SYSTEM_UNHEALTHY` go), and a reader matches `ScheduledHealth::Failing { severity, .. }` instead
   of comparing `last_error_code`; matches on `ScheduledHealth::Failing { since, consecutive }`
   add `..`, and matches on `ScheduledRunOutcome` / `ScheduledRunEvent` add the `Degraded` arm.
+  Code that builds a `ScheduledHealth::Failing { .. }` directly (in practice, tests) now supplies
+  `severity`.
 
 - **The client-address middleware supports TCP listeners only, and says so** — a Unix-socket
   listener gives no connection peer, so every request is refused with a 500 (unchanged); the
