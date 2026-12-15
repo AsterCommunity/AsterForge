@@ -168,19 +168,9 @@ where
     E: From<DbError>,
     P: Fn(&E) -> bool,
 {
-    let Some(deadline) = config.deadline else {
-        return attempts(
-            db,
-            config,
-            make_effects,
-            pending_effects,
-            operation,
-            should_retry,
-            None,
-        )
-        .await;
-    };
-    let cut = Cut::new(deadline);
+    // One attempts future for both paths: a future of its own for the path without a deadline
+    // would take a second slot as large as this one, results and all (#836).
+    let cut = config.deadline.map(Cut::new);
     let attempts = attempts(
         db,
         config,
@@ -188,9 +178,12 @@ where
         pending_effects,
         operation,
         should_retry,
-        Some(&cut),
+        cut.as_ref(),
     );
     let mut attempts = std::pin::pin!(attempts);
+    let Some((deadline, cut)) = config.deadline.zip(cut.as_ref()) else {
+        return attempts.await;
+    };
     if let Ok(result) = tokio::time::timeout(deadline, &mut attempts).await {
         return result;
     }
@@ -250,72 +243,86 @@ where
 {
     let mut attempt = 1;
     loop {
-        let mut effects = make_effects();
-        let mut pending = pending_effects();
-        let (result, outcome) = match OpenBoundary::begin(db.connection(), attempt).await {
-            Ok(boundary) => {
-                let watched = match cut {
-                    Some(cut) => deadline::Session::of(&boundary.txn)
-                        .await
-                        .map(|session| cut.attempt_on(session)),
-                    None => Ok(()),
-                };
-                let result = match watched {
-                    Ok(()) => {
-                        operation(Attempt {
-                            txn: boundary.open::<S>(),
-                            effects: &mut effects,
-                            env: PhantomData,
-                        })
-                        .await
+        // Each await holds only what it needs (#836). A local that was borrowed or partly moved
+        // keeps its slot until its scope ends, and a local held across two awaits takes space of
+        // its own beside every await: so the attempt ends in this block, before the backoff, and
+        // its boundary and result in the inner one, before the commit.
+        let delay = {
+            let mut effects = make_effects();
+            let mut pending = pending_effects();
+            let (result, outcome) = 'ended: {
+                let ending = {
+                    let boundary = match OpenBoundary::begin(db.connection(), attempt).await {
+                        Ok(boundary) => boundary,
+                        Err(error) => {
+                            break 'ended (Err(E::from(error)), TransactionOutcome::RolledBack);
+                        }
+                    };
+                    let watched = match cut {
+                        Some(cut) => deadline::Session::of(&boundary.txn)
+                            .await
+                            .map(|session| cut.attempt_on(session)),
+                        None => Ok(()),
+                    };
+                    let result = match watched {
+                        Ok(()) => {
+                            operation(Attempt {
+                                txn: boundary.open::<S>(),
+                                effects: &mut effects,
+                                env: PhantomData,
+                            })
+                            .await
+                        }
+                        Err(error) => Err(E::from(error)),
+                    };
+                    // Past the deadline, never commit: whatever the callback made of the cancel
+                    // (a swallowed error, a wait off the database), the attempt rolls back.
+                    let result = match (cut, result) {
+                        (Some(cut), Ok(_)) if cut.fired() => Err(E::from(cut.past_rolled_back())),
+                        (_, result) => result,
+                    };
+                    if let Some(cut) = cut
+                        && result.is_ok()
+                    {
+                        cut.at(DeadlineCut::Commit);
                     }
-                    Err(error) => Err(E::from(error)),
+                    boundary.end(result)
                 };
-                // Past the deadline, never commit: whatever the callback made of the cancel (a
-                // swallowed error, a wait off the database), the attempt rolls back.
-                let result = match (cut, result) {
-                    (Some(cut), Ok(_)) if cut.fired() => Err(E::from(cut.past_rolled_back())),
-                    (_, result) => result,
-                };
-                if let Some(cut) = cut
-                    && result.is_ok()
-                {
-                    cut.at(DeadlineCut::Commit);
-                }
-                let ended = boundary.end(result).await;
+                let ended = ending.await;
                 if let Some(cut) = cut {
                     cut.attempt_on(None);
                     cut.at(DeadlineCut::Statement);
                 }
                 ended
+            };
+            pending.applying(outcome);
+            effects.finish(outcome).await;
+            pending.done();
+            match result {
+                Ok(value) => return Ok(value),
+                // The deadline cancelled the statement: whatever the callback made of it, the
+                // transaction is past its deadline, and not retried.
+                Err(_) if cut.is_some_and(Cut::fired) => {
+                    return Err(E::from(DbError::PastDeadline {
+                        deadline: config.deadline.unwrap_or_default(),
+                        cut: if outcome == TransactionOutcome::CommitOutcomeUnknown {
+                            DeadlineCut::Commit
+                        } else {
+                            DeadlineCut::Statement
+                        },
+                    }));
+                }
+                Err(error) => {
+                    let Some(delay) =
+                        retry_decision(config, attempt, outcome, || should_retry(&error))
+                    else {
+                        return Err(error);
+                    };
+                    delay
+                }
             }
-            Err(error) => (Err(E::from(error)), TransactionOutcome::RolledBack),
         };
-        pending.applying(outcome);
-        effects.finish(outcome).await;
-        pending.done();
-        match result {
-            Ok(value) => return Ok(value),
-            // The deadline cancelled the statement: whatever the callback made of it, the
-            // transaction is past its deadline, and not retried.
-            Err(_) if cut.is_some_and(Cut::fired) => {
-                return Err(E::from(DbError::PastDeadline {
-                    deadline: config.deadline.unwrap_or_default(),
-                    cut: if outcome == TransactionOutcome::CommitOutcomeUnknown {
-                        DeadlineCut::Commit
-                    } else {
-                        DeadlineCut::Statement
-                    },
-                }));
-            }
-            Err(error) => {
-                let Some(delay) = retry_decision(config, attempt, outcome, || should_retry(&error))
-                else {
-                    return Err(error);
-                };
-                tokio::time::sleep(delay).await;
-                attempt = attempt.saturating_add(1);
-            }
-        }
+        tokio::time::sleep(delay).await;
+        attempt = attempt.saturating_add(1);
     }
 }
