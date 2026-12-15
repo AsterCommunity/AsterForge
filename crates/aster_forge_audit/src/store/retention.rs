@@ -17,7 +17,7 @@ use super::{AuditLogStore, AuditLogStoreError, Result};
 pub trait AuditLogRetention {
     /// Deletes up to `limit` of the rows older than `retention` by the store's clock (created
     /// before its reading minus `retention`), oldest first, and returns how many it deleted.
-    /// `limit` bounds one call: the upkeep calls again while a call comes back full
+    /// `limit` bounds one call: the upkeep calls again while a call deletes anything
     /// (`UpkeepSteps::drain`, #820).
     ///
     /// The rows go through `aster_forge_db::retention::delete_in_batches`: at most 256 per

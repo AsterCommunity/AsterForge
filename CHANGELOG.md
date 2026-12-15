@@ -2282,19 +2282,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 - **An upkeep run catches up instead of stopping at one batch (breaking, `aster_forge_tasks`,
   `aster_forge_audit`, `aster_forge_mail`, `aster_forge_auth`, #820)** — every domain's
-  deleting upkeep step goes through the new `UpkeepSteps::drain`: it calls again while a call
-  comes back full (10,000 rows), and stops at a short call or once the run's draining steps have
-  taken the run's time budget (60 seconds, the shortest upkeep interval). A short call caught
-  up, or found what is left held by another transaction (`SKIP LOCKED` still leaves it for the
-  next run; a held head of the selection ends a call short too). The budget is checked between
+  deleting upkeep step goes through the new `UpkeepSteps::drain`: it calls again (at most
+  10,000 rows a call) while a call deletes anything, and stops at a call that deletes nothing or
+  once the run's draining steps have taken the run's time budget (60 seconds, the shortest
+  upkeep interval). A call short of its limit is no sign of being caught up: the stores skip
+  rows another transaction holds (`SKIP LOCKED`, left for a later run), and one held at the head
+  of a selection ends a call short while rows past it are left. Once caught up, a step costs one
+  empty selection a run. The budget is checked between
   calls and every step makes its first call, so a run takes at most the budget, the call that
   overshoots it and one call of each later step. A step the budget ended says so in the run's
   summary, and the next run goes on; a failing call's WARN carries the rows its step deleted
   before it. Before, each step deleted at most 10,000 rows a run, so a site writing more than
   that an interval never caught up. Each table drains on its own: ended sessions and expired
   pending sign-ins are two steps, and unactivated registrations count only the names they
-  freed (their placeholders are reported apart), so a registration the product keeps is asked
-  about once a run. `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
+  freed (their placeholders are reported apart). `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
   `UPKEEP_BATCH` is exported only with `test-support` (no product names it).
 - **A scheduled task's body stops with its runtime (`aster_forge_tasks`, #820)** — on a shutdown
   or a lost lease, the runner drops the running body at its next await and releases the claim,
@@ -8215,6 +8216,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **A held row no longer ends an upkeep step early (`aster_forge_tasks`, #820)** — the first
+  `UpkeepSteps::drain` (#824) stopped a step at a call that came back short of its limit. A store
+  that selects the oldest rows and skips the held ones (the audit log, the mail outbox, sessions,
+  verification links, allowance slots, scheduled task events, external flows) ends a call short
+  whenever a row at the head of its selection is held, so one held row stopped every run at its
+  first call (9,999 of 10,299 rows in the audit catch-up test on PostgreSQL and MySQL). A step now
+  goes on while a call deletes anything and stops at a call that deletes nothing, or at the time
+  budget.
 - **`MissingRequestOrigin` names both client-address middlewares (`aster_forge_middleware`,
   #826)** — its message named only Actix's `ClientAddressMiddleware`; it now names Axum's
   `client_address` too.
