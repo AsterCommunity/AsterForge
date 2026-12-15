@@ -88,6 +88,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`aster_forge_middleware::browser::BrowserHeaders` (feature `browser-session`, #826)** — reads
+  the request `aster_forge_auth`'s browser session transport takes from an Actix `HttpRequest`
+  (`BrowserHeaders::from_actix`) or an Axum request's `Parts` (`BrowserHeaders::from_axum`): the
+  method, every `Cookie` header in order, the `RequestOrigin` the client-address middleware
+  stored, and the `Origin`, `Referer`, `Sec-Fetch-Site`, `X-CSRF-Token` and `Authorization`
+  headers (missing ones `None`, a value that is not UTF-8 as `"\u{fffd}"`). `request()` lends the
+  `BrowserRequest`. Without the client-address middleware it answers `MissingRequestOrigin`
+  (a wiring bug: `500`). The feature brings `aster_forge_auth/accounts`; enable `actix` or
+  `axum` with it. Product adoption: AsterYggdrasil's `services/auth/request.rs` `BrowserHeaders`
+  goes (its `bearer_token` and refusal mapping stay); AsterDrive calls it where it adopts the
+  browser transport.
+
 - **`ScheduledTaskDbStore::record_run(entry, outcome)` (feature `test-support`, #819)** — records
   one finished run of a scheduled task through the store's own ensure, claim and completion, so
   `statuses()` and `events()` read what a real run leaves; `FencedWrite::Fenced`, with nothing
@@ -8219,6 +8231,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **`MissingRequestOrigin` names both client-address middlewares (`aster_forge_middleware`,
+  #826)** — its message named only Actix's `ClientAddressMiddleware`; it now names Axum's
+  `client_address` too.
+
 - **On `SQLite` an idle task claim takes no writer lock (`aster_forge_tasks`, #809)** — a write
   transaction on `SQLite` begins `IMMEDIATE`, so every idle poll of a lane and of the
   cancellations took the database's writer lock and held back the writers of every other
@@ -8632,6 +8648,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   AsterYggdrasil needs no wiring.
 
 ### Security
+
+- **ecdsa 0.17.1 (RUSTSEC-2026-0675).** The lock moves `ecdsa` from 0.17.0 to the patched 0.17.1.
+  It reaches Forge only through `openidconnect`'s P-256 and P-384 (`aster_forge_external_auth`,
+  feature `oidc`). Forge has no P-521 signing path, so it was not affected.
 
 - **cookie 0.16 and h2 0.3 leave Forge's dependency graph.** The workspace `actix-web` dependency
   enables no default features, and each crate names what it uses. `aster_forge_middleware`'s

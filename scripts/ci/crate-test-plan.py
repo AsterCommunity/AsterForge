@@ -27,7 +27,8 @@ docs/src/content/docs/rfcs/0002-crate-test-plans.md and .github/CI.md. The guard
     crate-test-plan.py --list [--packages P...]       print the CI matrix as JSON
                       [--full]                        (Full Validation: feature-tests sets)
     crate-test-plan.py --run-batch JSON [--dry-run]   run a batched job's (package, set) pairs
-    crate-test-plan.py --run P [SET...] [--dry-run]   run sets (default: all for this OS)
+    crate-test-plan.py --run P [SET...] [--dry-run]   run sets (default: all for this OS; the
+                                                      others are listed on stderr)
     crate-test-plan.py --coverage-features            print the workspace coverage run's
                                                       `--features` value
 """
@@ -714,8 +715,17 @@ def run(package: dict, names: list[str], root: Path, dry_run: bool) -> int:
     if errors or (unknown := [n for n in names if n not in IMPLICIT and n not in by_name]):
         print("\n".join(errors or [f"{package['name']}: no test set named {', '.join(unknown)}"]), file=sys.stderr)
         return 1
-    implicit_sets = [GENERIC, *([FEATURE_BUILDS] if feature_configs(package, False) else [])]
-    names = names or [*implicit_sets, *(p["name"] for p in sets if HOST in p["os"])]
+    if not names:
+        implicit_sets = [GENERIC, *([FEATURE_BUILDS] if feature_configs(package, False) else [])]
+        names = [*implicit_sets, *(p["name"] for p in sets if HOST in p["os"])]
+        # A run without set names covers this host's sets only; say which declared sets it left
+        # out, so a local run is never read as the whole plan. Naming a set runs it here.
+        for skipped in (p for p in sets if HOST not in p["os"]):
+            print(
+                f"note: {package['name']}/{skipped['name']} not run: its os is "
+                f"{', '.join(skipped['os'])}, this host is {HOST}; name it to run it here",
+                file=sys.stderr,
+            )
     for name in names:
         if name in (FEATURE_BUILDS, FEATURE_TESTS):
             if code := run_feature_set(package, name == FEATURE_TESTS, root, dry_run):
