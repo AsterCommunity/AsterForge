@@ -27,12 +27,15 @@
 //! functions take a `DateTime`. A trait a product implements is handed durations, never a
 //! reading, and its implementation reads its own [`Clock`] after its locks.
 //!
-//! **A function that takes a lock takes `&TxnClock`**, the narrower handle: it has the two
-//! readings after a lock and not [`Clock::now_unlocked`], so a reading there needs the lock's
-//! witness, and a helper that drops the witness ([`Locked::into_row`](crate::lock::Locked::into_row))
-//! before the reading no longer compiles. State and stores hold a [`Clock`] and pass `&Clock`,
-//! which derefs to `&TxnClock`. A function keeps `&Clock` only for a reading no lock precedes,
-//! with a comment saying why it is correct there.
+//! **A function that takes a lock and is handed a clock takes `&TxnClock`**, the narrower
+//! handle: it has the two readings after a lock and not [`Clock::now_unlocked`], so a reading
+//! there needs the lock's witness, and a helper that drops the witness
+//! ([`Locked::into_row`](crate::lock::Locked::into_row)) before the reading no longer compiles.
+//! State and stores hold a [`Clock`] and pass `&Clock`, which derefs to `&TxnClock`. A clock
+//! parameter stays `&Clock` only where no witness can be passed (a reading before the lock, or a
+//! lock taken by a raw statement, #622), with a comment saying why. Types don't reach a method
+//! that locks and reads its own store's [`Clock`] (`self.clock`): there `now_unlocked` still
+//! compiles, and the shared CI guard (aster-automation #48) covers it.
 //!
 //! ```
 //! use aster_forge_db::clock::{Clock, TxnClock};
@@ -71,12 +74,12 @@
 //!
 //! ```compile_fail,E0599
 //! use aster_forge_db::clock::{TxnClock, WaitBound};
-//! fn after_dropping_the_witness(clock: &TxnClock) {
+//! fn unlocked_reading(clock: &TxnClock) {
 //!     let _ = clock.now_unlocked(WaitBound::NoLock);
 //! }
 //! ```
 //!
-//! there is no way back to the source inside either handle:
+//! there is no way back to the source inside it:
 //!
 //! ```compile_fail,E0616
 //! use aster_forge_db::clock::TxnClock;
@@ -85,14 +88,7 @@
 //! }
 //! ```
 //!
-//! ```compile_fail,E0616
-//! use aster_forge_db::clock::Clock;
-//! fn inner(clock: &Clock) {
-//!     let _ = &clock.0;
-//! }
-//! ```
-//!
-//! and a [`TxnClock`] is only ever the one inside a [`Clock`] (built with [`Clock::new`]):
+//! and a [`TxnClock`] is built only by [`Clock::new`]:
 //!
 //! ```compile_fail,E0423
 //! use std::sync::Arc;

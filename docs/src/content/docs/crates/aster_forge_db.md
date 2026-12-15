@@ -962,7 +962,7 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 插入和未改值的匹配影响行数都是 1。给定主键的表在 MySQL 上冲突时留下 InnoDB 的**共享**锁，之后不要再对那一行加锁，
 并发调用方会各自等待升级而死锁。
 
-`Inserted::stamp(&txn_clock, [(列, 偏移); N])`（传 `&Clock` 也行，deref 成 `&TxnClock`） 在插入之后读一次时钟，把每列设为读数加偏移（`TimeDelta::zero()`
+`Inserted::stamp(&txn_clock, [(列, 偏移); N])`（传 `&Clock` 也行，deref 成 `&TxnClock`）在插入之后读一次时钟，把每列设为读数加偏移（`TimeDelta::zero()`
 是读数本身，有效期是过期时间），一条 `UPDATE`，返回写入的值。`Inserted` 持有插入它的那个事务，`UPDATE` 就在那里执行：
 调用方没有事务可选，别的事务或别的数据库里同键的行不会被改写（传另一个事务的写法不能编译）。失败是它自己的 `StampError`
 （`Clock(TimestampProblem)`、`Database(DbError)`、`RowGone`：事务在插入和 stamp 之间删掉了这行或改了它的键）：
@@ -1041,10 +1041,11 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
   自己的时钟错误。
 - 直接读 `TimeSource` 由共享 clippy 契约拒绝（`aster_forge_utils::time::TimeSource::now`），产品没有豁免；
   Forge 内只有五处写明理由的豁免（见 `aster_forge_utils` 文档的 time 一节）。
-- **加锁的函数接收 `&TxnClock`**（#849）：它只有锁之后的两种读法（`now(&held)`、`Inserted::stamp`），没有
+- **加锁且收到时钟参数的函数接收 `&TxnClock`**（#849）：它只有锁之后的两种读法（`now(&held)`、`Inserted::stamp`），没有
   `now_unlocked`，所以在那里读时钟必须拿着锁的见证，丢掉见证（`Locked::into_row`）再读的 helper 编译不过。状态和
-  store 持有 `Clock`、照旧传 `&Clock`，它 deref 成 `&TxnClock`，调用点不用改。只有锁之前没有锁的读取（`SKIP LOCKED`
-  claim、审计批量插入前的读数）才接收 `&Clock`，并在代码里写明原因。只有纯函数接收 `DateTime` 参数。产品实现的
+  store 持有 `Clock`、照旧传 `&Clock`，它 deref 成 `&TxnClock`，调用点不用改。时钟参数只在传不出见证时保留 `&Clock`
+  （审计批量插入前的读数；旧账号导入修复用裸语句加锁、没有见证，#622），并在代码里写明原因。store 方法加锁后读
+  自己的 `self.clock` 不在类型能管到的范围内（那里仍能调 `now_unlocked`），由共享 CI 守卫（aster-automation #48）覆盖。只有纯函数接收 `DateTime` 参数。产品实现的
   Forge trait 只收到时长，在自己的锁之后读自己的 `Clock`。
 - 见证证明的是“在某个锁之后”，不是“在最后一个锁之后”：传最后一次加锁的见证（Forge 的 store 同样如此）。
 
