@@ -2477,6 +2477,22 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
     `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
 
+- **A browser sign-in, refresh and sign-out hand the product the session's account (breaking,
+  `aster_forge_auth`, #821)** — `IssuedSession` gains `account()` (the `AccountId`), `username()`
+  and `restriction()`, as the lock that issued the session read them. The restriction is the one
+  the access token carries: on a sign-in or a carry-over it is decided from the account, and on a
+  refresh (a rotation or within the grace window) it is the session row's own.
+  `BrowserSessions::issue` answers `Answered<BrowserSession>` (was `Answered<SessionId>`), and
+  `BrowserRefresh::Rotated` carries a `BrowserSession` (was a `SessionId`), with `session()`,
+  `account()`, `username()` and `restriction()`. The product tells the client where to go next
+  and writes its audit from them, with no token and no restriction rule of its own.
+  `SignOut::Revoked { account, username }` (was `Revoked`) names the account whose session it
+  revoked, as the lock that revoked it read it, whichever cookie named the session (the access
+  cookie, or the refresh cookie once the access token expired): the product's sign-out audit.
+  - Adoption: read `answer.session()` where the `SessionId` was used; replace any
+    `Sessions::live(&access_token)` made only to learn a new pair's account or restriction with
+    `IssuedSession`'s or `BrowserSession`'s `account()`, `username()` and `restriction()`.
+
 - **Registration, the owner's email change, the email-code and provider proofs and a wrong
   activation password decide in the account lifecycle (breaking, `aster_forge_auth`, #676 part
   2)** — `accounts::lifecycle::next` now decides every account flow; the flows keep no checks of

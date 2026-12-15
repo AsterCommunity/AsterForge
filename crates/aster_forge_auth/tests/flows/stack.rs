@@ -32,10 +32,15 @@ const DELETE: usize = 4750;
 const RELEASE: usize = 2300;
 /// `create_account_in`: 4728 bytes reached on 1.95.0 (7704 before #759).
 const CREATE: usize = 4800;
-/// `finish_access_review` (#689): 3992 bytes reached on 1.95.0 (stable 1.100: 3504). It runs its
+/// `finish_access_review` (#689): 4192 bytes reached on 1.95.0 (stable 1.100: 3664). It runs its
 /// own transaction, each attempt boxed (as `change_password`), so this is what a product's
-/// handler nests; #759 does not change it.
-const FINISH_REVIEW: usize = 4060;
+/// handler nests; #759 does not change it. #821 adds the session's `AccountId`, username and
+/// `Restriction` to its answer (40 bytes; the attempt's result is 160), which `aster_forge_db`'s
+/// retry loop holds in several slots at once while the transaction commits: its own `result`
+/// beside `OpenBoundary::end`'s future, which holds it as its argument, its `result` and its
+/// `value` (`-Zprint-type-sizes`). The future grew by five times 40 on 1.95.0 (3992 before) and
+/// four on stable (3504 before).
+const FINISH_REVIEW: usize = 4320;
 /// `MfaStore::second_factor_in` (#704): 4544 bytes reached on 1.95.0. A plain `fn` that moves
 /// the pending sign-in to the `Mfa` stage before building its future: as an `async fn` it would
 /// keep the sign-in twice.

@@ -68,6 +68,7 @@ async fn contract(backend: Backend) {
     browser::the_session_cookies_are_forges_on_both_transports(backend).await;
     browser::a_cookie_request_needs_its_source_and_token(backend).await;
     browser::a_refresh_reads_only_the_cookie(backend).await;
+    browser::the_browser_answers_carry_the_account_and_restriction(backend).await;
     browser::sign_out_revokes_with_an_expired_access_token(backend).await;
     browser::sign_out_revokes_the_live_access_cookies_session(backend).await;
     browser::a_sign_out_needs_the_sessions_own_subject_and_a_database(backend).await;

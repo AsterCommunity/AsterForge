@@ -12,7 +12,7 @@ use super::entity::{self as session, Column};
 use super::{IssuedSession, SessionCredential, Sessions, after, rows, whole_seconds};
 use crate::accounts::{AccountStoreError, CorruptValue, Result};
 use crate::tokens::PairClaims;
-use crate::tokens::{AuthTokenType, TokenClaims, TokenLifetimes};
+use crate::tokens::{AuthTokenPair, AuthTokenType, TokenClaims, TokenLifetimes};
 use crate::{AccountId, AuthConnection, RefreshJti};
 
 /// How long after a rotation a refresh with the token it replaced gets the same new pair: two
@@ -147,10 +147,10 @@ impl Sessions {
             restriction,
         };
         // Judge reuse and grace, then rotate, sign again or revoke.
-        match judge(&row, &current, presented, now) {
+        let tokens = match judge(&row, &current, presented, now) {
             Step::Rotate => {
                 self.rotate(txn, &row, &current, &pair, now, lifetimes)
-                    .await
+                    .await?
             }
             Step::Again => {
                 let tokens = self
@@ -164,10 +164,7 @@ impl Sessions {
                     ))
                     .map_err(AccountStoreError::Signing)?;
                 aster_forge_logging::debug!(decision = "grace", "session refreshed");
-                Ok(Refresh::Rotated(IssuedSession {
-                    session: claims.sid.clone(),
-                    tokens,
-                }))
+                tokens
             }
             Step::Reused => {
                 rows::update_locked(&row.id)
@@ -178,12 +175,20 @@ impl Sessions {
                     decision = "reused",
                     "a replaced refresh token was presented: the session is revoked"
                 );
-                Ok(refused(RefreshRefusal::Reused))
+                return Ok(refused(RefreshRefusal::Reused));
             }
-        }
+        };
+        // The session keeps its restriction: the row's, which its new pair carries.
+        Ok(Refresh::Rotated(IssuedSession::new(
+            claims.sid.clone(),
+            &account,
+            restriction,
+            tokens,
+        )))
     }
 
-    /// Rotates: a new pair living `lifetimes`, the presented id becomes the previous one.
+    /// Rotates: a new pair living `lifetimes`, the presented id becomes the previous one; the
+    /// pair.
     async fn rotate(
         &self,
         txn: &impl InTransaction,
@@ -192,7 +197,7 @@ impl Sessions {
         pair: &PairOf<'_>,
         now: DateTime<Utc>,
         lifetimes: TokenLifetimes,
-    ) -> Result<Refresh> {
+    ) -> Result<AuthTokenPair> {
         let issued_at = whole_seconds(now)?;
         let next = self
             .tokens()
@@ -219,10 +224,7 @@ impl Sessions {
             .exec(txn)
             .await?;
         aster_forge_logging::debug!(decision = "rotated", "session refreshed");
-        Ok(Refresh::Rotated(IssuedSession {
-            session: pair.session.clone(),
-            tokens,
-        }))
+        Ok(tokens)
     }
 }
 
