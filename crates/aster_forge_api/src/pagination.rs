@@ -66,8 +66,9 @@ impl PageLimit {
         self.0.get()
     }
 
-    /// The rows a store reads for this page: one more than it holds, so the page knows whether
-    /// another follows ([`CursorPage::from_overfetch`](crate::CursorPage::from_overfetch)).
+    /// The rows a store reads for this page: one more than it holds (saturating at `u64::MAX`),
+    /// so the page knows whether another follows
+    /// ([`CursorPage::from_overfetch`](crate::CursorPage::from_overfetch)).
     #[must_use]
     pub const fn overfetch(self) -> u64 {
         self.0.get().saturating_add(1)

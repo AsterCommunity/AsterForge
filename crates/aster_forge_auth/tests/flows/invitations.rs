@@ -528,6 +528,19 @@ async fn the_list_pages_newest_first(backend: Backend) {
         ids[2..]
     );
     assert!(second.next_cursor.is_none());
+    let one_over = world
+        .accounts
+        .invitation_page(
+            PageLimit::new(aster_forge_auth::accounts::PAGE_LIMIT_MAX + 1, u64::MAX),
+            None,
+        )
+        .await
+        .expect("page");
+    assert_eq!(
+        one_over.limit,
+        aster_forge_auth::accounts::PAGE_LIMIT_MAX,
+        "one over the ceiling is the ceiling"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

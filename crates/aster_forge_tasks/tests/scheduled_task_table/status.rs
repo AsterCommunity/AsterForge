@@ -240,6 +240,15 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
             .total,
         0
     );
+    assert_eq!(
+        store
+            .events(&other, PageLimit::new(1_001, u64::MAX), None)
+            .await
+            .expect("events")
+            .limit,
+        1_000,
+        "one over the ceiling is the ceiling"
+    );
 }
 
 /// The stored severity of a failing task reads back as `Degraded` only when it says so: a missing

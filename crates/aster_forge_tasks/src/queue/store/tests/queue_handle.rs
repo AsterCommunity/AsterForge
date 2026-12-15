@@ -27,6 +27,7 @@ pub(super) async fn contract(backend: Backend) {
     cancellation_outcomes(backend).await;
     retry_outcomes(backend).await;
     pages_carry_their_total_and_cursor(backend).await;
+    a_page_reports_the_size_it_used(backend).await;
     purges_take_the_list_filter(backend).await;
 }
 
@@ -362,6 +363,23 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
         matches!(error, Err(TaskStoreError::CorruptRow { .. })),
         "{error:?}"
     );
+    tasks.close().await;
+}
+
+/// A page asked for more than the 1,000-task ceiling reports the size it used, not the size asked
+/// for.
+async fn a_page_reports_the_size_it_used(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let queue = queue(&tasks);
+    let page = queue
+        .list(
+            &TaskFilter::default(),
+            PageLimit::new(1_001, u64::MAX),
+            None,
+        )
+        .await
+        .expect("list");
+    assert_eq!(page.limit, 1_000);
     tasks.close().await;
 }
 

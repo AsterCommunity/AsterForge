@@ -2274,7 +2274,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   maximum; `PageLimit::new(requested, max)` is its one constructor.
   - `LimitQuery::limit_or(default, max)` and `LimitQuery::limit()` return `PageLimit` (were
     `u64`); the default is now clamped too. The query still deserializes `limit` as an integer,
-    so the OpenAPI parameter is unchanged.
+    so the OpenAPI parameter is unchanged. A `max` of 0 counts as 1: `limit_or(d, 0)` with a
+    requested limit used to panic (`u64::clamp(1, 0)`) and now gives 1.
   - `CursorPage::from_overfetch` takes `PageLimit` (was `NonZeroU64`). `PageLimit::overfetch()`
     is the rows to read (one more than the page), and `at_most(max)` cuts it to a store's own
     ceiling.
