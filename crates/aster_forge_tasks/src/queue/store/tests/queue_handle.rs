@@ -564,7 +564,7 @@ async fn tasks_in_every_status(tasks: &Tasks) {
             token,
             class,
             max_attempts: NonZeroU32::new(2).expect("two"),
-            retry_delay: Duration::from_secs(3_600),
+            retry_delay: Duration::from_hours(1),
             failure: FailureWrite {
                 code: "boom",
                 message: "it broke",
