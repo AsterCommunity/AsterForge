@@ -147,8 +147,9 @@ impl BrowserSession {
 ///   [`BrowserSessions::refresh`] makes;
 /// - an external sign-in's callback that signs the account in: the `checked` of
 ///   `ExternalSignIn::SignedIn` (feature `external`). The callback is the provider's redirect, a
-///   top-level navigation from another site (`Sec-Fetch-Site: cross-site`, no `Origin`), which the
-///   source check refuses in every mode. Its flow is the proof instead: `begin_callback` takes the
+///   top-level navigation from another site, which a browser sends with
+///   `Sec-Fetch-Site: cross-site` and no `Origin`, and the source check refuses that in every
+///   mode. Its flow is the proof instead: `begin_callback` takes the
 ///   callback only in the browser that started this sign-in (its `__Host-` binding cookie) with
 ///   the `state` that only this start's redirect carried, and consumes the flow, once. Another
 ///   site can neither read that `state` nor set that cookie, so it cannot sign a browser in
@@ -188,8 +189,9 @@ pub struct SourceChecked(());
 
 impl SourceChecked {
     /// The proof of an external sign-in's callback that signed the account in, the second maker
-    /// (see the type): only `ExternalSignIn::SignedIn` carries it, made after `begin_callback`
-    /// consumed the flow in the browser that started it.
+    /// (see the type). Crate-private, with one caller: the callback's `signed_in`, which answers
+    /// `ExternalSignIn::SignedIn` from the login flow `begin_callback` consumed in the browser
+    /// that started it, in the transaction that signs the account in.
     #[cfg(feature = "external")]
     pub(crate) const fn of_external_callback() -> Self {
         Self(())
@@ -308,7 +310,8 @@ impl BrowserSessions {
     }
 
     /// Whether `request` comes from a trusted source: the proof [`Self::issue`] takes. Every
-    /// route that sets a session's cookies checks it first, in one of two modes:
+    /// route that sets a session's cookies checks it first, but an external sign-in's callback
+    /// (below), in one of two modes:
     /// [`RequestSourceMode::OptionalWhenPresent`] for every step that has no session yet (the
     /// password and passkey sign-in, the second-factor step, the first setup, a registration, an
     /// invitation's acceptance) and for a cookie session's own new pair (a password change, the
@@ -342,7 +345,7 @@ impl BrowserSessions {
     /// [`AccountStoreError::Clock`].
     #[expect(
         clippy::needless_pass_by_value,
-        reason = "the proof is consumed: one source check answers one issue"
+        reason = "the proof is consumed: one proof answers one issue"
     )]
     pub fn issue(
         &self,

@@ -2519,7 +2519,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   (breaking, `aster_forge_auth`, #829)** — `BrowserSessions::check_source` answers
   `Result<SourceChecked, BrowserRefusal>` (was `Result<(), BrowserRefusal>`), and
   `BrowserSessions::issue(checked, issued)` takes that `SourceChecked`. Only the source check makes
-  one; it is neither `Clone` nor `Copy`, and `issue` consumes it, so the cookies are set only on a
+  one (and, since #845, an external sign-in's callback that signs the account in); it is neither `Clone` nor `Copy`, and `issue` consumes it, so the cookies are set only on a
   request whose source passed. `refresh` checks its request itself, as before. `authenticate`
   hands out no proof: a cookie session's route that sets new cookies (a password change, the
   access review's finish) calls `check_source` too. The proof says only that the source passed,
@@ -2531,17 +2531,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     invitation's acceptance) and for a cookie session's own new pair; `Required` only for a step
     of the external sign-in started from a page. A browser's cross-site `POST` names its source
     and is refused; a request that names none is not a browser's.
-  - Adoption: on each route that sets a session's cookies, `let checked =
-    browser.check_source(&request, mode)?;` (`403` on the refusal), then
+  - Adoption: on each route that sets a session's cookies but an external sign-in's callback
+    (#845), `let checked = browser.check_source(&request, mode)?;` (`403` on the refusal), then
     `browser.issue(checked, issued)`.
 
 - **An external sign-in's callback hands over the source proof (breaking, `aster_forge_auth`,
   #845)** — `ExternalSignIn::SignedIn` gains `checked: SourceChecked`, the proof
   `BrowserSessions::issue` takes. The callback is the provider's redirect, a top-level navigation
-  from another site (`Sec-Fetch-Site: cross-site`, no `Origin`), which `check_source` refuses in
-  every mode, so since #829 a product could not set the session's cookies after an external
+  from another site (a browser sends `Sec-Fetch-Site: cross-site` and no `Origin`), which
+  `check_source` refuses in every mode, so since #829 a product could not set the session's cookies after an external
   sign-in. The callback's flow is the proof instead: `begin_callback` takes it only in the browser
-  that started the sign-in (its `__Host-` binding cookie) with the `state` of that start, once.
+  that started the sign-in (its `__Host-` binding cookie; on plain HTTP the cookie has no prefix,
+  the deployment's choice) with the `state` of that start, once.
   Only `SignedIn` carries the proof, made once the transaction that signs the account in has
   committed; `SignInToLink`, `VerificationRequired`, `Rejected` and errors carry none.
   `SourceChecked` has exactly these two makers, and still no public constructor.

@@ -6,7 +6,7 @@
 //!
 //! What only the kernel may do stays crate-private: a provider's first factor, an account created
 //! or proven through a provider, the mail step's and the link page's mail, the unlocked look-up by
-//! address. Each `compile_fail` below has a twin with the same imports and receiver calling a
+//! address, the source proof of a callback that signs the account in. Each `compile_fail` below has a twin with the same imports and receiver calling a
 //! public item, which compiles: the pair shows that only the private call fails (on stable,
 //! rustdoc does not check the error code).
 //!
@@ -45,6 +45,22 @@
 //!     email: &aster_forge_validation::email::NormalizedEmail,
 //! ) {
 //!     let _ = (accounts.find_in(db, todo!()).await, email);
+//! }
+//! ```
+//!
+//! ```compile_fail,E0624
+//! use aster_forge_auth::browser::{BrowserRequest, BrowserSessions, RequestSourceMode, SourceChecked};
+//!
+//! fn mint(_browser: &BrowserSessions, _request: &BrowserRequest<'_>) -> SourceChecked {
+//!     SourceChecked::of_external_callback()
+//! }
+//! ```
+//!
+//! ```
+//! use aster_forge_auth::browser::{BrowserRequest, BrowserSessions, RequestSourceMode, SourceChecked};
+//!
+//! fn mint(browser: &BrowserSessions, request: &BrowserRequest<'_>) -> SourceChecked {
+//!     browser.check_source(request, RequestSourceMode::Required).expect("a trusted source")
 //! }
 //! ```
 //!

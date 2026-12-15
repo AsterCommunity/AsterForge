@@ -25,7 +25,8 @@ pub enum RequestSourceMode {
     OptionalWhenPresent,
     /// The request must name a trusted source: only a step of the external sign-in started from
     /// a page of the product (a request that names no source does not start one). Never the
-    /// sign-in's callback: the provider's redirect names another site, which every mode refuses;
+    /// sign-in's callback: a browser sends the provider's redirect with
+    /// `Sec-Fetch-Site: cross-site`, which every mode refuses;
     /// the callback that signs the account in hands over its own proof
     /// ([`SourceChecked`](super::SourceChecked)).
     Required,

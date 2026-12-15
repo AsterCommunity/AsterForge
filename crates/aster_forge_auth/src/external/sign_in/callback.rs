@@ -93,7 +93,19 @@ pub enum ExternalRejection {
 
 /// What [`ExternalFlows::finish_callback`] decided. Only [`Self::SignedIn`] carries the proof
 /// [`BrowserSessions::issue`](crate::browser::BrowserSessions::issue) takes; a pending sign-in or
-/// a refusal has none:
+/// a refusal has none. Each `compile_fail` has the twin below, with the same imports, which
+/// compiles (on stable, rustdoc does not check the error code):
+///
+/// ```
+/// use aster_forge_auth::browser::BrowserSessions;
+/// use aster_forge_auth::external::sign_in::ExternalSignIn;
+/// use aster_forge_auth::sessions::IssuedSession;
+/// fn proof(answer: ExternalSignIn, browser: &BrowserSessions, issued: IssuedSession) {
+///     if let ExternalSignIn::SignedIn { checked, .. } = answer {
+///         let _ = browser.issue(checked, issued);
+///     }
+/// }
+/// ```
 ///
 /// ```compile_fail,E0026
 /// use aster_forge_auth::external::sign_in::ExternalSignIn;
@@ -122,8 +134,8 @@ pub enum ExternalSignIn {
         /// Where the browser goes after.
         return_path: String,
         /// The proof [`BrowserSessions::issue`](crate::browser::BrowserSessions::issue) takes for
-        /// this request, which the source check refuses (the provider's redirect names another
-        /// site): this browser started the sign-in and brought back its `state`, once
+        /// this request, which the source check refuses (a browser sends the provider's redirect
+        /// with `Sec-Fetch-Site: cross-site`): this browser started the sign-in and brought back its `state`, once
         /// ([`SourceChecked`]). Drop it when the sign-in waits for a second factor, whose own
         /// step checks its source.
         checked: SourceChecked,
