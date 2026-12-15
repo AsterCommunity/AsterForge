@@ -34,10 +34,13 @@ trait Ended: EntityTrait<PrimaryKey: PrimaryKeyTrait<ValueType = String>> {
     fn ended(now: DateTime<Utc>) -> Condition;
 }
 
-/// The tables the cleanup deletes from.
+/// The tables the cleanup deletes from: the upkeep drains each on its own, so a full call of one
+/// is judged by that table's limit alone.
 #[derive(Clone, Copy)]
-enum Table {
+pub(crate) enum Table {
+    /// Ended sessions (revoked, or past their refresh expiry).
     Sessions,
+    /// Expired pending sign-ins.
     Pending,
 }
 
@@ -78,19 +81,20 @@ impl Ended for pending::Entity {
     }
 }
 
-/// Deletes up to `limit` ended sessions, then up to `limit` expired pending sign-ins; returns how
-/// many rows in all.
+/// Deletes up to `limit` ended rows of `table`; returns how many.
 pub(super) async fn delete_expired(
     db: &DatabaseConnection,
     clock: &Clock,
+    table: Table,
     limit: NonZeroU32,
 ) -> Result<u64> {
     let now = clock
         .now_unlocked(WaitBound::NoLock)
         .map_err(AccountStoreError::Clock)?;
-    let sessions = delete_ended::<session::Entity>(db, now, limit).await?;
-    let pending = delete_ended::<pending::Entity>(db, now, limit).await?;
-    Ok(sessions.saturating_add(pending))
+    match table {
+        Table::Sessions => delete_ended::<session::Entity>(db, now, limit).await,
+        Table::Pending => delete_ended::<pending::Entity>(db, now, limit).await,
+    }
 }
 
 /// Deletes up to `limit` ended rows of `E` in id order, in batches.

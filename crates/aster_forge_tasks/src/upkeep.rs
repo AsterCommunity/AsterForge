@@ -1,7 +1,7 @@
 //! What Forge domains share to ship their upkeep as one scheduled task each (#706): the settings
 //! a product declares for them ([`UpkeepInterval`], [`RetentionDays`]), read on every run from the
-//! product's live configuration ([`UpkeepSettings`]), and the outcome of a run of several cleanup
-//! steps ([`UpkeepSteps`]).
+//! product's live configuration ([`UpkeepSettings`]), and a run of several cleanup steps
+//! ([`UpkeepSteps`]), each catching up within the run's time budget (#820).
 //!
 //! A domain builds its task (`AuditLogStore::upkeep`, `MailOutboxStore::upkeep`,
 //! `AccountFlows::upkeep`, ...); the product registers it in its leased group like one of its own:
@@ -20,15 +20,27 @@ use aster_forge_config::system::{ConfigKey, SyncRuntimeConfig};
 use aster_forge_logging::{FailureEdge, FailureRun, Recovery};
 use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, DurationBounds};
 use futures::future::BoxFuture;
+use tokio::time::Instant;
 
 use crate::{ScheduledRunOutcome, ScheduledTask, ScheduledTaskName};
 
-/// How many rows one step of an upkeep run deletes at most; a backlog larger than that is caught
-/// up over the following runs.
+/// How many rows one call of a draining step ([`UpkeepSteps::drain`]) deletes at most. A call
+/// that comes back with this many may have left more, so the step calls again. Public for tests
+/// only (feature `test-support`), which build a backlog larger than one call.
 pub const UPKEEP_BATCH: NonZeroU32 = match NonZeroU32::new(10_000) {
     Some(batch) => batch,
     None => NonZeroU32::MIN,
 };
+
+/// How long the draining steps of one upkeep run go on calling while they are behind: the
+/// shortest upkeep interval ([`UpkeepIntervalBounds`]). The budget is checked between calls, so
+/// a run takes at most the budget, plus the call that overshoots it, plus one call of each step
+/// after it (every step makes its first call). A step still behind when it is spent stops, and
+/// the next run goes on from what is left. A run that long keeps its firing: the scheduled task's
+/// claim (two minutes by default) is renewed every third of its TTL while the body runs, and the
+/// group's runtime lease by its own supervisor; a shutdown or a lost lease stops the body at its
+/// next await.
+pub(crate) const UPKEEP_RUN_BUDGET: Duration = Duration::from_secs(UpkeepIntervalBounds::MIN);
 
 /// The jitter cap of every upkeep task: runs of several instances' groups spread a little.
 const UPKEEP_JITTER_CAP: Duration = Duration::from_secs(30);
@@ -230,17 +242,75 @@ impl<R: Send + Sync + 'static> RetentionSetting<R> {
     }
 }
 
-/// The outcome of one upkeep run of several steps (start one with `UpkeepSteps::default()`). Every step runs, whatever the earlier ones
-/// did: the run is [`ScheduledRunOutcome::Failed`] with the first failing step's code when one
-/// failed, [`ScheduledRunOutcome::Worked`] with what each step deleted when any deleted a row,
-/// and [`ScheduledRunOutcome::Idle`] otherwise.
+/// One upkeep run of several steps (start one with `UpkeepSteps::default()`), and its outcome.
+/// Every step runs, whatever the earlier ones did: the run is [`ScheduledRunOutcome::Failed`]
+/// with the first failing step's code when one failed, [`ScheduledRunOutcome::Worked`] with what
+/// each step deleted when any deleted a row, and [`ScheduledRunOutcome::Idle`] otherwise.
 #[derive(Debug, Default)]
 pub struct UpkeepSteps {
-    deleted: Vec<(&'static str, u64)>,
+    deleted: Vec<Deleted>,
     failure: Option<(&'static str, String)>,
+    /// When the run's first draining step began: the run's time budget runs from it.
+    started: Option<Instant>,
+}
+
+/// What one step deleted.
+#[derive(Debug)]
+struct Deleted {
+    what: &'static str,
+    rows: u64,
+    left: Left,
+}
+
+/// Whether a step left expired rows for the next run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// The step's last call came back short: it caught up, or the rows left (all of them, or the
+    /// head of its selection) are held by another transaction.
+    None,
+    /// The run's time budget was spent while the step was still behind.
+    ForTheNextRun,
 }
 
 impl UpkeepSteps {
+    /// Runs a step that deletes in calls of at most 10,000 rows (`call` gets the limit and returns
+    /// how many of the rows that limit bounds it deleted), and records it as [`Self::record`]
+    /// does.
+    ///
+    /// The step calls again while a call comes back full (as many as the limit: it may have left
+    /// more), and stops at a call that comes back short or once the run's draining steps have
+    /// taken the run's time budget (60 seconds, the shortest upkeep interval). A short call has
+    /// caught up, or found the rows left held by another transaction (they wait for the next
+    /// run): a call that meets a held head of its selection ends short even when rows past it are
+    /// left. The first call always runs, so every step makes progress in every run; the budget is
+    /// checked between calls. A failing call ends the step: the run fails with its `code`, and
+    /// the WARN carries the rows the step deleted before it.
+    pub async fn drain<E, F, Fut>(&mut self, what: &'static str, code: &'static str, mut call: F)
+    where
+        E: std::error::Error + 'static,
+        F: FnMut(NonZeroU32) -> Fut,
+        Fut: Future<Output = Result<u64, E>>,
+    {
+        let started = *self.started.get_or_insert_with(Instant::now);
+        let mut rows = 0_u64;
+        let left = loop {
+            let deleted = match call(UPKEEP_BATCH).await {
+                Ok(deleted) => deleted,
+                Err(error) => return self.fail(what, code, &error, rows),
+            };
+            rows = rows.saturating_add(deleted);
+            if deleted < u64::from(UPKEEP_BATCH.get()) {
+                break Left::None;
+            }
+            if started.elapsed() >= UPKEEP_RUN_BUDGET {
+                break Left::ForTheNextRun;
+            }
+        };
+        if rows > 0 {
+            self.deleted.push(Deleted { what, rows, left });
+        }
+    }
+
     /// Records a step: `what` it works on ("expired sessions"), the stable `code` of its failure
     /// and its `result`, how many rows it deleted (0 for a step that deletes nothing, such as the
     /// quarantine recheck). A failure is logged at WARN, and its text is "the {what} step failed:
@@ -253,17 +323,32 @@ impl UpkeepSteps {
     ) {
         match result {
             Ok(0) => {}
-            Ok(deleted) => self.deleted.push((what, deleted)),
-            Err(error) => {
-                aster_forge_logging::warn!(
-                    step = what,
-                    error = &error as &dyn std::error::Error,
-                    "an upkeep step failed; the run goes on"
-                );
-                if self.failure.is_none() {
-                    self.failure = Some((code, format!("the {what} step failed: {error}")));
-                }
-            }
+            Ok(rows) => self.deleted.push(Deleted {
+                what,
+                rows,
+                left: Left::None,
+            }),
+            Err(error) => self.fail(what, code, &error, 0),
+        }
+    }
+
+    /// Logs a failed step at WARN, with the rows it `deleted` before it failed, and keeps the
+    /// first failure.
+    fn fail<E: std::error::Error + 'static>(
+        &mut self,
+        what: &'static str,
+        code: &'static str,
+        error: &E,
+        deleted: u64,
+    ) {
+        aster_forge_logging::warn!(
+            step = what,
+            deleted,
+            error = error as &dyn std::error::Error,
+            "an upkeep step failed; the run goes on"
+        );
+        if self.failure.is_none() {
+            self.failure = Some((code, format!("the {what} step failed: {error}")));
         }
     }
 
@@ -279,7 +364,13 @@ impl UpkeepSteps {
         let summary = self
             .deleted
             .iter()
-            .map(|(what, deleted)| format!("deleted {deleted} {what}"))
+            .map(|deleted| match deleted.left {
+                Left::None => format!("deleted {} {}", deleted.rows, deleted.what),
+                Left::ForTheNextRun => format!(
+                    "deleted {} {} (the run's time budget is spent; the next run goes on)",
+                    deleted.rows, deleted.what
+                ),
+            })
             .collect::<Vec<_>>()
             .join(", ");
         ScheduledRunOutcome::Worked { summary }

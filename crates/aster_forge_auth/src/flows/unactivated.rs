@@ -45,7 +45,7 @@ pub struct Removed {
 
 impl Removed {
     /// The holds the run released, with or without an account: the count `limit` bounds.
-    const fn freed(&self) -> u64 {
+    pub(crate) const fn freed(&self) -> u64 {
         self.holds.saturating_add(self.accounts)
     }
 }
