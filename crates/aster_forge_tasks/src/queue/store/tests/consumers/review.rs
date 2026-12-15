@@ -27,7 +27,7 @@ pub(super) async fn contract(backend: Backend) {
 async fn a_conflict_in_the_hook_is_retried_in_place(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer(&tasks, 1, &seen);
+    let (queue, consumers) = consumer::<1>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Return(5)).await;
     inject(&seen.hook_conflicts, 1);
     assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
@@ -44,7 +44,7 @@ async fn a_conflict_in_the_hook_is_retried_in_place(backend: Backend) {
 async fn a_commit_conflict_is_retried_in_place() {
     let tasks = Tasks::open(Backend::Postgres).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer(&tasks, 1, &seen);
+    let (queue, consumers) = consumer::<1>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Return(6)).await;
     inject(&seen.commit_conflicts, 1);
     assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
@@ -65,7 +65,7 @@ async fn a_handler_that_ignores_its_stop_keeps_its_lease(backend: Backend) {
         heartbeat: Duration::from_millis(100),
         ..run_config()
     };
-    let (queue, consumers) = consumer_with(&tasks, 1, &seen, config, Settings(4), None);
+    let (queue, consumers) = consumer_with::<1>(&tasks, &seen, config, Settings(4), None);
     let id = enqueue(&tasks, &queue, Script::BadStateThenWait).await;
     tasks.at(at(1));
     let task = consumers.lanes[0]
@@ -108,7 +108,7 @@ async fn a_handler_that_ignores_its_stop_keeps_its_lease(backend: Backend) {
 async fn a_retry_of_a_task_not_set_aside_is_refused(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer(&tasks, 3, &seen);
+    let (queue, consumers) = consumer::<3>(&tasks, &seen);
     let retrying = enqueue(&tasks, &queue, Script::Fail).await;
     assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
     assert_eq!(tasks.row(retrying).await.status, "retry");
@@ -134,7 +134,7 @@ async fn a_retry_of_a_task_not_set_aside_is_refused(backend: Backend) {
 async fn in_place_retries_run_out(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer(&tasks, 3, &seen);
+    let (queue, consumers) = consumer::<3>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Return(4)).await;
     inject(&seen.hook_conflicts, u32::MAX);
     assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
@@ -160,7 +160,7 @@ async fn in_place_retries_run_out(backend: Backend) {
 async fn an_operator_readmits_a_task_set_aside(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer(&tasks, 2, &seen);
+    let (queue, consumers) = consumer::<2>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Return(8)).await;
     inject(&seen.hook_failures, 2);
     assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
@@ -185,7 +185,7 @@ async fn an_operator_readmits_a_task_set_aside(backend: Backend) {
 async fn a_panicking_hook_counts_as_a_failed_finish(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer(&tasks, 2, &seen);
+    let (queue, consumers) = consumer::<2>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Return(9)).await;
     inject(&seen.hook_panics, 1);
     assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
@@ -220,9 +220,8 @@ async fn a_takeover_is_measured(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
     let recorded = Arc::new(Recorded::default());
-    let (queue, consumers) = consumer_with(
+    let (queue, consumers) = consumer_with::<1>(
         &tasks,
-        1,
         &seen,
         run_config(),
         Settings(4),
@@ -254,7 +253,7 @@ async fn a_takeover_is_measured(backend: Backend) {
 async fn forge_wakes_the_consumers_after_its_own_requeue(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer(&tasks, 3, &seen);
+    let (queue, consumers) = consumer::<3>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Fail).await;
     let mut woken = queue.wakeup.observe();
     assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
@@ -268,7 +267,7 @@ async fn forge_wakes_the_consumers_after_its_own_requeue(backend: Backend) {
 async fn a_paused_lane_still_finishes_cancellations(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumers) = consumer_with(&tasks, 1, &seen, run_config(), Settings(0), None);
+    let (queue, consumers) = consumer_with::<1>(&tasks, &seen, run_config(), Settings(0), None);
     let id = enqueue(&tasks, &queue, Script::Return(3)).await;
     tasks.at(at(1));
     let requested = with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, id).await)

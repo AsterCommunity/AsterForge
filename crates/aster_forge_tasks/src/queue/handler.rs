@@ -29,6 +29,11 @@ pub trait TaskHandler: TaskKind {
     /// The lane whose consumers run this kind.
     const LANE: TaskLaneName;
 
+    /// How many attempts count before a failure of an automatic class is final: by default one.
+    /// A failed finish ([`Self::on_finished_in`]) counts as an attempt too. A constant, so a
+    /// product that shows "attempt 2 of 3" next to a stored task reads it without a handler.
+    const MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::MIN;
+
     /// The handler's error. A [`TaskStop`] converts into it, so `ctx.ensure_active()?` stops the
     /// handler. Its text is the task's operator-facing error ([`Self::failure`]).
     type Error: std::error::Error + From<TaskStop> + Send + Sync + 'static;
@@ -44,12 +49,6 @@ pub trait TaskHandler: TaskKind {
     /// code `failed` and the error's text.
     fn failure(&self, error: &Self::Error) -> TaskFailure {
         TaskFailure::new(TaskRetryClass::Manual, "failed", error)
-    }
-
-    /// How many attempts count before a failure of an automatic class is final: by default one.
-    /// A failed finish ([`Self::on_finished_in`]) counts as an attempt too.
-    fn max_attempts(&self) -> NonZeroU32 {
-        NonZeroU32::MIN
     }
 
     /// Runs in the transaction that writes the task's end, before it commits: the product's own

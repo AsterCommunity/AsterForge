@@ -255,7 +255,7 @@ impl<H: TaskHandler> Finisher<'_, H> {
         let change = TaskChange::Fail {
             token: self.token(),
             class: failure.class(),
-            max_attempts: self.handler.max_attempts(),
+            max_attempts: H::MAX_ATTEMPTS,
             retry_delay: self.retry_delay(),
             failure: FailureWrite {
                 code: failure.code(),
@@ -382,7 +382,7 @@ impl<H: TaskHandler> Finisher<'_, H> {
         let queue = &self.run.queue;
         let change = TaskChange::FinishFailed {
             token: self.token(),
-            max_attempts: self.handler.max_attempts(),
+            max_attempts: H::MAX_ATTEMPTS,
             retry_delay: self.retry_delay(),
             failure: FailureWrite {
                 code: failure.code(),

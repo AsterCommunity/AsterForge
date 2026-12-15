@@ -135,17 +135,17 @@ impl TaskKind for TexturePreview {
 
 impl TaskHandler for TexturePreview {
     const LANE: TaskLaneName = FALLBACK;
+    const MAX_ATTEMPTS: NonZeroU32 = THREE;
     type Error = AsterError; // From<TaskStop>
     async fn run(&self, task: TaskRun<'_, PreviewPayload>, ctx: &TaskContext) -> Result<PreviewOutput, AsterError> {
         ctx.ensure_active()?;
         generate(&self.state, task.payload()).await
     }
     fn failure(&self, error: &AsterError) -> TaskFailure { /* 重试类别、稳定 code、运维文本 */ }
-    fn max_attempts(&self) -> NonZeroU32 { THREE }
 }
 ```
 
-`TaskKind` 只描述存储（wire 名、steps、payload、output），入队和解码用它；`TaskHandler` 描述怎么跑：必填 `run`，`failure`（默认 `Manual`、code `failed`）、`max_attempts`（默认 1）、`on_finished_in`（默认什么都不做）有默认实现。handler 是持有产品状态的值。Forge 在 `run` 之前解码 payload（解码失败：永久失败，code `payload`），`Ok` 时写 output，`run` panic 时按 `Manual` 失败（code `panic`）。
+`TaskKind` 只描述存储（wire 名、steps、payload、output），入队和解码用它；`TaskHandler` 描述怎么跑：必填 `LANE` 和 `run`，`MAX_ATTEMPTS`（关联常量，默认 1，#830：管理页显示“第 2 次，共 3 次”时按类型读 `K::MAX_ATTEMPTS`，不需要 handler 实例，也不用另存一份）、`failure`（默认 `Manual`、code `failed`）、`on_finished_in`（默认什么都不做）有默认值。handler 是持有产品状态的值。Forge 在 `run` 之前解码 payload（解码失败：永久失败，code `payload`），`Ok` 时写 output，`run` panic 时按 `Manual` 失败（code `panic`）。
 
 **至少执行一次，不是恰好一次**：lease 丢失、结束 hook 失败、结果提交前崩溃都会让同一个任务的 handler 再跑一次。副作用要幂等，或者放进 `on_finished_in` 和结果一起提交。
 
@@ -159,13 +159,14 @@ tasks.cancel_in(txn, id).await?;   // CancelOutcome::{Requested, AlreadyRequeste
 tasks.retry_in(txn, id).await?;    // RetryOutcome::{Requeued, NotFailed, NotRetryable, NotFound}
 tasks.find(id).await?;             // Option<TaskView>
 tasks.list(&filter, limit, cursor.as_ref()).await?;     // limit: PageLimit; CursorPage<TaskEntry, IdCursor>
+tasks.count(&filter).await?;                            // u64
 tasks.purge_finished(&filter, retention, limit).await?; // 删除数
 tasks.wake();
 ```
 
 - `*_in` 在产品事务里运行：产品的检查和旁表写入（归属、作用域锁）与任务一起提交或回滚。
 - **唤醒**：`enqueue_in`、`retry_in`、`cancel_in` 不知道产品事务何时提交，产品在提交后调用 `tasks.wake()`：提交后直接调，或者在产品自己的 `TransactionEffects` 里 Committed 或 Unknown 时调（多唤醒一次无害）。`ensure` 自己提交、自己唤醒；Forge 自己提交的转移（重新排队、release）按生命周期的 `TaskNotify` 唤醒。`wake()` 只唤醒本进程的消费者，其他实例在下一次轮询时发现任务；漏掉唤醒最多多出空闲轮询间隔（`PollIntervals::idle_max`）的延迟，不影响正确性。
-- **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，`limit` 是 `aster_forge_api::PageLimit`（超过 1000 时截到 1000，页的 `limit` 报的是截过的值），总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。
+- **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，`limit` 是 `aster_forge_api::PageLimit`（超过 1000 时截到 1000，页的 `limit` 报的是截过的值），总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。`count(&filter)` 是同一个筛选、同一个 namespace 的一条 `COUNT(*)`，给概览页的计数（排队几个、运行几个），不用为了总数读一页（#831）。
 - **清理**：`purge_finished` 用同一个 `TaskFilter`（状态与已结束状态取交集，不写状态时就是全部已结束状态），只删除，给运维的清理用；定期清理和隔离行的重查由队列 upkeep（`TaskQueue::upkeep`）负责。
 - **取消**：只有一条结束路径。排队中的任务也只是写成 cancel-requested（`Canceling`），由每个队列一个的取消消费者认领后，不跑 handler，直接在写 `Canceled` 的事务里跑 `on_finished_in(TaskEnd::Canceled)`；它不占任何 lane 的配额，暂停或占满的 lane 不会让任务一直停在 `Canceling`。运行中的任务在下一次写入或心跳时停下，同样结束。代价：UI 会短暂显示 cancel requested。
 - **重新放回**：被搁置的任务（结束失败用完 attempt）由运维的 `retry_in` 放回（`TaskEvent::ManualRetry` 读到 `TaskState::set_aside`：清掉标记，attempts 归零，立刻可认领）；没被搁置的排队或取消中任务的 `retry_in` 什么都不改。

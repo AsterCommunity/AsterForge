@@ -19,12 +19,6 @@ use super::hooks::AccountHooks;
 use crate::accounts::{AccountStoreError, DeletedLock};
 use crate::{AccountId, AuthConnection};
 
-/// The attempts an automatic failure of a purge counts before it is final.
-const MAX_ATTEMPTS: NonZeroU32 = match NonZeroU32::new(5) {
-    Some(attempts) => attempts,
-    None => NonZeroU32::MIN,
-};
-
 /// The deleted accounts one reconcile looks at, at most.
 const RECONCILE_BATCH: u64 = 64;
 
@@ -123,6 +117,11 @@ impl<H: AccountHooks> AccountPurge<H> {
 
 impl<H: AccountHooks> TaskHandler for AccountPurge<H> {
     const LANE: TaskLaneName = TaskLaneName::MAINTENANCE;
+    /// The attempts an automatic failure of a purge counts before it is final.
+    const MAX_ATTEMPTS: NonZeroU32 = match NonZeroU32::new(5) {
+        Some(attempts) => attempts,
+        None => NonZeroU32::MIN,
+    };
     type Error = AccountPurgeError<H::Error>;
 
     async fn run(
@@ -186,10 +185,6 @@ impl<H: AccountHooks> TaskHandler for AccountPurge<H> {
             TaskRetryClass::Manual
         };
         TaskFailure::new(class, "account_purge", ErrorChain(error))
-    }
-
-    fn max_attempts(&self) -> NonZeroU32 {
-        MAX_ATTEMPTS
     }
 }
 

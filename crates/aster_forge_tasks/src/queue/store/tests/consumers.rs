@@ -29,6 +29,7 @@ use crate::{
 pub(super) async fn contract(backend: Backend) {
     a_success_commits_with_its_hook(backend).await;
     a_failed_hook_retries_then_sets_the_task_aside(backend).await;
+    max_attempts_bound_the_automatic_retries(backend).await;
     cancellations_finish_through_the_consumer(backend).await;
     a_refused_state_fails_the_attempt(backend).await;
     an_undecodable_payload_fails_for_good(backend).await;
@@ -105,19 +106,23 @@ fn inject(left: &Mutex<u32>, count: u32) {
     *left.lock().unwrap_or_else(PoisonError::into_inner) = count;
 }
 
-struct Scripted {
+/// The scripted kind, counting `ATTEMPTS` attempts before an automatic failure is final.
+struct Scripted<const ATTEMPTS: u32> {
     seen: Arc<Seen>,
-    attempts: NonZeroU32,
 }
 
-impl TaskKind for Scripted {
+impl<const ATTEMPTS: u32> TaskKind for Scripted<ATTEMPTS> {
     const KIND: TaskKindName = TaskKindName::new("scripted");
     type Payload = Script;
     type Output = u64;
 }
 
-impl TaskHandler for Scripted {
+impl<const ATTEMPTS: u32> TaskHandler for Scripted<ATTEMPTS> {
     const LANE: TaskLaneName = WORK;
+    const MAX_ATTEMPTS: NonZeroU32 = match NonZeroU32::new(ATTEMPTS) {
+        Some(attempts) => attempts,
+        None => panic!("a scripted kind makes at least one attempt"),
+    };
     type Error = ScriptError;
 
     async fn run(&self, task: TaskRun<'_, Script>, ctx: &TaskContext) -> Result<u64, ScriptError> {
@@ -160,10 +165,6 @@ impl TaskHandler for Scripted {
                 TaskFailure::new(TaskRetryClass::Manual, "script", error)
             }
         }
-    }
-
-    fn max_attempts(&self) -> NonZeroU32 {
-        self.attempts
     }
 
     async fn on_finished_in(
@@ -213,6 +214,35 @@ impl TaskHandler for Scripted {
     }
 }
 
+/// A kind that keeps the default attempt count and fails every run, automatically retryable.
+struct AlwaysFails {
+    seen: Arc<Seen>,
+}
+
+impl TaskKind for AlwaysFails {
+    const KIND: TaskKindName = TaskKindName::new("fails_once");
+    type Payload = ();
+    type Output = ();
+}
+
+impl TaskHandler for AlwaysFails {
+    const LANE: TaskLaneName = WORK;
+    type Error = ScriptError;
+
+    fn run(
+        &self,
+        _: TaskRun<'_, ()>,
+        _: &TaskContext,
+    ) -> impl Future<Output = Result<(), ScriptError>> + Send {
+        self.seen.runs.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Err(ScriptError::Failed))
+    }
+
+    fn failure(&self, error: &ScriptError) -> TaskFailure {
+        TaskFailure::new(TaskRetryClass::Auto, "script", error)
+    }
+}
+
 /// The lane's local limit (zero pauses it).
 struct Settings(u32);
 
@@ -242,37 +272,38 @@ fn run_config() -> TaskRunConfig {
 }
 
 /// The queue over `tasks`' store, and its consumers running `Scripted` on one lane.
-fn consumer(tasks: &Tasks, attempts: u32, seen: &Arc<Seen>) -> (TaskQueue, Built) {
-    consumer_with(tasks, attempts, seen, run_config(), Settings(4), None)
+fn consumer<const ATTEMPTS: u32>(tasks: &Tasks, seen: &Arc<Seen>) -> (TaskQueue, Built) {
+    consumer_with::<ATTEMPTS>(tasks, seen, run_config(), Settings(4), None)
 }
 
-fn consumer_with(
+fn consumer_with<const ATTEMPTS: u32>(
     tasks: &Tasks,
-    attempts: u32,
     seen: &Arc<Seen>,
     config: TaskRunConfig,
     settings: Settings,
     metrics: Option<Arc<dyn crate::TaskMetricsRecorder>>,
 ) -> (TaskQueue, Built) {
     let queue = TaskQueue::new(tasks.store.clone(), NAMESPACE);
-    let mut consumers = queue
-        .consumers(config, settings)
-        .lane(WORK)
-        .handler(Scripted {
-            seen: Arc::clone(seen),
-            attempts: NonZeroU32::new(attempts).expect("attempts"),
-        });
+    let mut consumers =
+        queue
+            .consumers(config, settings)
+            .lane(WORK)
+            .handler(Scripted::<ATTEMPTS> {
+                seen: Arc::clone(seen),
+            });
     if let Some(metrics) = metrics {
         consumers = consumers.metrics(metrics);
     }
     (queue, consumers.build().expect("consumers"))
 }
 
+/// Queues `script` as the scripted kind: every `Scripted<N>` has the same kind and payload, so
+/// any consumer of them runs it.
 async fn enqueue(tasks: &Tasks, queue: &TaskQueue, script: Script) -> i64 {
     tasks.at(at(0));
     let enqueued = with_transaction(&tasks.db, async |txn| {
         queue
-            .enqueue_in(txn, NewTask::<Scripted>::new("Scripted", script))
+            .enqueue_in(txn, NewTask::<Scripted<1>>::new("Scripted", script))
             .await
     })
     .await
@@ -310,7 +341,7 @@ fn hooks(seen: &Seen) -> Vec<String> {
 async fn a_success_commits_with_its_hook(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumer) = consumer(&tasks, 2, &seen);
+    let (queue, consumer) = consumer::<2>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Return(7)).await;
     assert_eq!(run_due(&tasks, &consumer, at(1)).await, 1);
     let row = tasks.row(id).await;
@@ -354,7 +385,7 @@ async fn a_success_commits_with_its_hook(backend: Backend) {
 async fn a_failed_hook_retries_then_sets_the_task_aside(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumer) = consumer(&tasks, 2, &seen);
+    let (queue, consumer) = consumer::<2>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::Return(3)).await;
     *seen
         .hook_failures
@@ -408,7 +439,7 @@ async fn a_failed_hook_retries_then_sets_the_task_aside(backend: Backend) {
 async fn cancellations_finish_through_the_consumer(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumer) = consumer(&tasks, 1, &seen);
+    let (queue, consumer) = consumer::<1>(&tasks, &seen);
     let queued = enqueue(&tasks, &queue, Script::Return(1)).await;
     let cancel = async |id: i64| {
         with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, id).await)
@@ -442,7 +473,7 @@ async fn cancellations_finish_through_the_consumer(backend: Backend) {
 async fn a_refused_state_fails_the_attempt(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (queue, consumer) = consumer(&tasks, 1, &seen);
+    let (queue, consumer) = consumer::<1>(&tasks, &seen);
     let id = enqueue(&tasks, &queue, Script::BadState).await;
     assert_eq!(run_due(&tasks, &consumer, at(1)).await, 1);
     let row = tasks.row(id).await;
@@ -461,7 +492,7 @@ async fn a_refused_state_fails_the_attempt(backend: Backend) {
 async fn an_undecodable_payload_fails_for_good(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
-    let (_, consumer) = consumer(&tasks, 3, &seen);
+    let (_, consumer) = consumer::<3>(&tasks, &seen);
     let id = tasks
         .enqueue(
             at(0),
@@ -489,9 +520,8 @@ async fn wiring_mistakes_refuse_to_start(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queue = TaskQueue::new(tasks.store.clone(), NAMESPACE);
     let seen = Arc::new(Seen::default());
-    let handler = || Scripted {
+    let handler = || Scripted::<1> {
         seen: Arc::clone(&seen),
-        attempts: NonZeroU32::MIN,
     };
     let component = || BackgroundTaskComponent::new("tasks-test");
     let refused = |result: Result<BackgroundTaskComponent, TaskCoreError>| match result {
@@ -628,9 +658,8 @@ async fn run_due_runs_every_due_task(backend: Backend) {
     let ran = queue
         .consumers(run_config(), Settings(4))
         .lane(WORK)
-        .handler(Scripted {
+        .handler(Scripted::<3> {
             seen: Arc::clone(&seen),
-            attempts: NonZeroU32::new(3).expect("attempts"),
         })
         .run_due()
         .await
@@ -638,5 +667,52 @@ async fn run_due_runs_every_due_task(backend: Backend) {
     assert_eq!(ran, 2);
     assert_eq!(tasks.row(done).await.status, "succeeded");
     assert_eq!(tasks.row(retried).await.status, "retry");
+    tasks.close().await;
+}
+
+/// A kind's `MAX_ATTEMPTS` bounds its automatic retries, read from the type without a handler
+/// (#830): one that sets three runs three times and then fails for good; one that keeps the
+/// default fails after its first run.
+async fn max_attempts_bound_the_automatic_retries(backend: Backend) {
+    assert_eq!(<Scripted<3> as TaskHandler>::MAX_ATTEMPTS.get(), 3);
+    assert_eq!(<AlwaysFails as TaskHandler>::MAX_ATTEMPTS, NonZeroU32::MIN);
+
+    let tasks = Tasks::open(backend).await;
+    let seen = Arc::new(Seen::default());
+    let (queue, consumer) = consumer::<3>(&tasks, &seen);
+    let id = enqueue(&tasks, &queue, Script::Fail).await;
+    for (run, now) in [(1, at(1)), (2, at(100_000)), (3, at(1_000_000))] {
+        assert_eq!(run_due(&tasks, &consumer, now).await, 1, "run {run}");
+        let status = tasks.row(id).await.status;
+        let expected = if run < 3 { "retry" } else { "failed" };
+        assert_eq!(status, expected, "after run {run}");
+    }
+    assert_eq!(run_due(&tasks, &consumer, at(10_000_000)).await, 0);
+    assert_eq!(seen.runs.load(Ordering::SeqCst), 3, "exactly three runs");
+
+    let seen = Arc::new(Seen::default());
+    let consumers = queue
+        .consumers(run_config(), Settings(4))
+        .lane(WORK)
+        .handler(AlwaysFails {
+            seen: Arc::clone(&seen),
+        })
+        .build()
+        .expect("consumers");
+    tasks.at(at(10_000_001));
+    let once = with_transaction(&tasks.db, async |txn| {
+        queue
+            .enqueue_in(txn, NewTask::<AlwaysFails>::new("Always fails", ()))
+            .await
+    })
+    .await
+    .expect("enqueue");
+    let crate::Enqueued::Created(once) = once else {
+        panic!("{once:?}");
+    };
+    assert_eq!(run_due(&tasks, &consumers, at(10_000_002)).await, 1);
+    assert_eq!(tasks.row(once.id()).await.status, "failed", "one attempt");
+    assert_eq!(run_due(&tasks, &consumers, at(20_000_000)).await, 0);
+    assert_eq!(seen.runs.load(Ordering::SeqCst), 1);
     tasks.close().await;
 }

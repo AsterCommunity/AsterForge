@@ -81,7 +81,8 @@ pub enum RetryOutcome {
     NotFound,
 }
 
-/// Which tasks [`TaskQueue::list`] returns: all of the namespace by default.
+/// Which tasks [`TaskQueue::list`] returns and [`TaskQueue::count`] counts: all of the
+/// namespace by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TaskFilter<'a> {
     /// Only this kind.
@@ -302,6 +303,18 @@ impl TaskQueue {
             listing.limit.get(),
             listing.next_before.map(|id| IdCursor { id }),
         ))
+    }
+
+    /// How many tasks match `filter`: one `COUNT(*)` with [`Self::list`]'s filter, for an
+    /// overview's counts (how many are queued, how many are running) without reading a page.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`].
+    pub async fn count(&self, filter: &TaskFilter<'_>) -> Result<u64, TaskStoreError> {
+        self.store
+            .count(&self.namespace, &filter.store_filter())
+            .await
     }
 
     /// Deletes up to `limit` finished tasks matching `filter` (its statuses narrowed to the
