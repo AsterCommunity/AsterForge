@@ -205,16 +205,17 @@ impl Session {
 }
 
 /// A cancel running as a task of its own (#844), so the runner's future holds this handle and
-/// not the cancel's connect future (2–4 KiB): every transaction future would otherwise carry that
-/// space for a path that runs only past a deadline.
+/// not the cancel's connect future (about 2–4 KiB by toolchain and backends): every transaction
+/// future would otherwise carry that space for a path that runs only past a deadline.
 ///
-/// The cancel never outlives the grace period: [`Self::within`] stops it when the grace period
-/// ends first, and dropping it (a caller that drops the runner mid-grace) aborts it. Left to
-/// finish, a late cancel could still free the attempt's locks, but the runner drops the attempt at
-/// the grace period's end, its connection goes back to the pool, and the late `pg_cancel_backend`
-/// or `KILL QUERY` would then reach whichever transaction runs on that session next; the cancel
-/// reaches only the attempt it was sent for while the runner still holds its connection, as it
-/// did when the cancel was awaited in place.
+/// The cancel is stopped when the grace period ends first ([`Self::within`] aborts the task and
+/// waits until it has stopped) and when the runner is dropped mid-grace (dropping this aborts the
+/// task without waiting: a poll in progress on another worker still ends). It is not left to
+/// finish: a late cancel could still free the attempt's locks, but the runner drops the attempt at
+/// the grace period's end, its connection goes back to the pool once its statement ends, and a
+/// `pg_cancel_backend` or `KILL QUERY` sent later would reach whichever transaction runs on that
+/// session next. So, as when the cancel was awaited in place, nothing is sent after the runner
+/// gives the attempt up.
 #[derive(Debug)]
 pub(super) struct CancelTask(tokio::task::JoinHandle<Result<(), CancelError>>);
 
@@ -330,3 +331,6 @@ impl Cut {
         }
     }
 }
+
+#[cfg(all(test, feature = "postgres"))]
+mod tests;

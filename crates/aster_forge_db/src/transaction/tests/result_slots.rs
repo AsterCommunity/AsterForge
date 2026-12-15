@@ -15,9 +15,8 @@ use crate::retry::RetryConfig;
 use sea_orm::DatabaseConnection;
 
 /// Both results are larger than `DbError`, so their `Result`s differ by exactly the payloads'
-/// difference, and several times larger than the runners' largest await that holds no result
-/// (until #844 the deadline's cancel, 2–4 KiB with the network backends): a second copy of a
-/// smaller result could hide in that await's space.
+/// difference, and several times larger than any runner await that holds no result: a second
+/// copy of a smaller result could hide in that await's space.
 const SMALL: usize = 16 * 1024;
 const LARGE: usize = 32 * 1024;
 
@@ -82,8 +81,9 @@ async fn a_larger_result_grows_each_runner_by_its_own_growth() {
 }
 
 /// The deadline's cancel runs in a task of its own (#844): a retry runner's future holds the
-/// task's handle, not the cancel's future, which opens a connection (2–4 KiB by backend and TLS
-/// backend) and so would size every transaction future for a path that runs only past a deadline.
+/// task's handle, not the cancel's future, which opens a connection (about 2–4 KiB by toolchain
+/// and backends) and so would size every transaction future for a path that runs only past a
+/// deadline.
 /// Awaited in place, the cancel's future would sit beside the attempts future, which stays pinned
 /// across it and holds the result: the runner's future would be at least one result plus the
 /// cancel's future. Without a network backend there is no cancel to hold.
