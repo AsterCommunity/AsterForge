@@ -33,8 +33,8 @@ aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `accounts` | 账号内核：账号表与 `AccountStore`、会话与登录（`sessions`、`sign_in`）、JWT（`tokens`）、本地密码入口与登录退避（`credentials`）、一次性验证 token 与冷却（`verification`）、账号流程（`flows`），以及锁序见证 | AsterYggdrasil 的面板和启动器；AsterDrive 接入时 |
 | `mfa`（含 `accounts`） | TOTP、恢复码、邮件验证码、第二因子尝试额度 | AsterDrive（自己的 TOTP）；AsterYggdrasil 不用，走 `NoSecondFactors` |
 | `external`（含 `accounts`） | 外部登录内核和它的表（`external`） | AsterYggdrasil（GitHub、Google、Microsoft、QQ） |
-| `invitations`（含 `accounts`） | 邀请流程（#683）：`FlowMail::Invitation`、`AdminRequest::Invite`、`AdminAction::Invite` 和它们的审计；邀请表无论开不开都属于账号 domain（每个 domain 一份 schema） | AsterDrive；AsterYggdrasil 不用 |
-| `migrations` | 已启用能力的 Forge 迁移集合和账号导入（`accounts::import`） | 产品的迁移 crate，和服务端开同样的能力再加 `migrations`（AsterYggdrasil 的迁移 crate 开 `accounts`、`external`、`migrations`，否则外部登录的表不会迁移）；服务端二进制不需要 |
+| `invitations`（含 `accounts`） | 邀请流程（#683）：`FlowMail::Invitation`、`AdminRequest::Invite`、`AdminAction::Invite` 和它们的审计；邀请表无论开不开都属于账号 domain（每个 domain 一份 schema） | AsterDrive、AsterYggdrasil（#828） |
+| `migrations` | 已启用能力的 Forge 迁移集合和账号导入（`accounts::import`） | 产品的迁移 crate，和服务端开同样的能力再加 `migrations`（AsterYggdrasil 的迁移 crate 开 `accounts`、`external`、`invitations`、`migrations`；不开 `external` 外部登录的表不会迁移）；服务端二进制不需要 |
 | `test-support`、`database-container-tests`、`login-backoff-redis-tests` | 只给测试：store 的测试读取、容器上的 PostgreSQL/MySQL 测试、Redis 上的退避测试 | Forge 和产品的测试（只放在 `[dev-dependencies]`） |
 
 原来的 `tokens`、`credentials`、`verification`、`flows` 并入 `accounts`（#692，breaking）：没有哪个产品只开其中一个，单独开时也找不到调用方。产品把 `features` 里这四个换成 `accounts`。
@@ -670,7 +670,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 | `+ external` | `account_created_in`（只有外部登录建号时调用） | `ExternalHooks::lock_provider_in` | `ExternalMailStep`、`SignInMethodAdded` |
 | `+ invitations` | （`may_administer_in` 多一个 `AdminRequest::Invite` 分支） | | `Invitation` |
 
-AsterYggdrasil（`accounts` + `external`）实现 12 个方法和 `ExternalHooks`，`flow_mail` 处理 7 个变体；它原来为 `mfa` 的两封信和邀请的信件、请求写的恒返回错误的分支都不再需要。AsterDrive（`accounts` + `mfa` + `invitations`）实现 12 个方法，处理 8 个变体。`account_recovered_in` 仍然必须实现、没有默认值：重置之后产品要不要清掉自己的待定改动只有产品知道（47 2026-12-12）。
+AsterYggdrasil（`accounts` + `external` + `invitations`，#828）实现 12 个方法和 `ExternalHooks`，`flow_mail` 处理 8 个变体（含 `Invitation`）；它原来为 `mfa` 的两封信写的恒返回错误的分支不再需要，邀请的信件和 `AdminRequest::Invite` 要真正处理。AsterDrive（`accounts` + `mfa` + `invitations`）实现 12 个方法，处理 8 个变体。`account_recovered_in` 仍然必须实现、没有默认值：重置之后产品要不要清掉自己的待定改动只有产品知道（47 2026-12-12）。
 
 ### 注册与激活（`flows`）
 
@@ -1722,13 +1722,13 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
-python3 scripts/ci/crate-test-plan.py --run aster_forge_auth password accounts mfa external server-external server-mfa-invitations
+python3 scripts/ci/crate-test-plan.py --run aster_forge_auth password accounts mfa external server-external-invitations server-mfa-invitations
 python3 scripts/ci/crate-test-plan.py --run aster_forge_auth containers login-backoff-redis   # 需要 Docker
 cargo clippy -p aster_forge_auth --all-targets --all-features -- -D warnings
 bash scripts/test-auth-features.sh
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 上执行，每个测试集对应产品选择的一种 feature 组合（#692）：`password`（Linux/macOS/Windows，tests、doctests、Clippy、rustdoc）；`accounts` + `migrations` + `test-support`（Linux/macOS/Windows，账号、会话、锁序见证和登录退避的 tests、example、doctests、Clippy、rustdoc）；`mfa` + `invitations` + `migrations` + `test-support`（Linux/macOS/Windows，MFA、冷却、决策事件、账号导入和账号流程，verification store 的单元测试连同验证码部分在 `lib` 里）；`external` + `migrations` + `test-support`（外部登录 kernel 和不带第二因子的账号流程）；`server-external`（`external`）和 `server-mfa-invitations`（`mfa` + `invitations`）是两个产品服务端构建的组合，不带迁移和测试支持，只做 Clippy 和 rustdoc；`login-backoff-redis` 在 Redis 上跑登录退避；`containers` 在 PostgreSQL 和 MySQL 上跑账号、会话、MFA、verification（`lib`）、冷却、账号导入、账号流程和外部登录；`runtime-isolation` 检查 `accounts` 单独和带 `mfa` 时不编译迁移 crate；`feature-consumers` 用隔离的 consumer 分别构建 `password` 和 `accounts` 并检查依赖树；隐式的 `feature-builds` 单独检查每个 feature。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `accounts` + `mfa` + `external` + `invitations` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 上执行，每个测试集对应产品选择的一种 feature 组合（#692）：`password`（Linux/macOS/Windows，tests、doctests、Clippy、rustdoc）；`accounts` + `migrations` + `test-support`（Linux/macOS/Windows，账号、会话、锁序见证和登录退避的 tests、example、doctests、Clippy、rustdoc）；`mfa` + `invitations` + `migrations` + `test-support`（Linux/macOS/Windows，MFA、冷却、决策事件、账号导入和账号流程，verification store 的单元测试连同验证码部分在 `lib` 里）；`external` + `invitations` + `migrations` + `test-support`（AsterYggdrasil 的组合：外部登录 kernel 和不带第二因子的账号流程，含邀请流程，#828）；`server-external-invitations`（`external` + `invitations`）和 `server-mfa-invitations`（`mfa` + `invitations`）是两个产品服务端构建的组合，不带迁移和测试支持，只做 Clippy 和 rustdoc；`login-backoff-redis` 在 Redis 上跑登录退避；`containers` 在 PostgreSQL 和 MySQL 上跑账号、会话、MFA、verification（`lib`）、冷却、账号导入、账号流程和外部登录；`runtime-isolation` 检查 `accounts` 单独和带 `mfa` 时不编译迁移 crate；`feature-consumers` 用隔离的 consumer 分别构建 `password` 和 `accounts` 并检查依赖树；隐式的 `feature-builds` 单独检查每个 feature。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `accounts` + `mfa` + `external` + `invitations` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 

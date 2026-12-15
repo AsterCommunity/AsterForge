@@ -53,25 +53,26 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# With external sign-in and no second factors (as AsterYggdrasil builds it): the kernel, its
-# tables and their migrations on SQLite (#230), and the account flows without second factors
-# (the `NoSecondFactors` arms).
+# With external sign-in and invitations, and no second factors (as AsterYggdrasil builds it,
+# #828): the kernel, its tables and their migrations on SQLite (#230), and the account flows
+# without second factors (the `NoSecondFactors` arms), the invitation flow's among them.
 [[package.metadata.aster-forge.test]]
 name = "external"
 no-default-features = true
-features = ["external", "migrations", "test-support"]
+features = ["external", "invitations", "migrations", "test-support"]
 tests = ["lib", "flows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
 # What each product's server builds, without the migration crate or the test support, linted
 # and documented (rustdoc with `-D warnings` catches links to items that exist only with another
-# feature or with `migrations`): AsterYggdrasil's `accounts` + `external`, AsterDrive's
-# `accounts` + `mfa` + `invitations`. The implicit `feature-builds` set checks each feature alone.
+# feature or with `migrations`): AsterYggdrasil's `accounts` + `external` + `invitations`,
+# AsterDrive's `accounts` + `mfa` + `invitations`. The implicit `feature-builds` set checks each
+# feature alone.
 [[package.metadata.aster-forge.test]]
-name = "server-external"
+name = "server-external-invitations"
 no-default-features = true
-features = ["external"]
+features = ["external", "invitations"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
@@ -187,9 +188,10 @@ mfa = ["accounts", "aster_forge_crypto/secret-envelope", "dep:percent-encoding"]
 # `external::store::migrations()` with `migrations`). Builds no provider driver: the product
 # enables the ones it uses on `aster_forge_external_auth`.
 external = ["accounts", "dep:aster_forge_external_auth"]
-# Invitations as a Forge flow (AsterDrive's invitations, #683): an administrator issues one, the
-# link goes only by mail, and accepting it creates the account with the address proven. The
-# flow, `FlowMail::Invitation`, `AdminRequest::Invite`, `AdminAction::Invite` and their audits.
+# Invitations as a Forge flow (AsterDrive's and AsterYggdrasil's invitations, #683, #828): an
+# administrator issues one, the link goes only by mail, and accepting it creates the account with
+# the address proven. The flow, `FlowMail::Invitation`, `AdminRequest::Invite`,
+# `AdminAction::Invite` and their audits.
 # The invitation table stays in the accounts domain without it (one schema per domain).
 invitations = ["accounts"]
 # The Forge migration sets of the enabled capabilities and the account import
