@@ -596,3 +596,62 @@ async fn scheduled_periodic_task_renews_claim_while_task_body_runs() {
         "renewal loop must stop before the claim is completed"
     );
 }
+
+/// A body still working when its runtime is cancelled (a shutdown, a lost lease) stops at its
+/// next await: an upkeep draining a backlog finishes no call after the cancellation, the firing
+/// is released rather than completed, and the claim's renewal stops. The clock is paused; each
+/// call takes a second of it.
+#[cfg(feature = "runtime")]
+#[tokio::test(start_paused = true)]
+async fn a_body_stops_with_its_runtime_within_one_call() {
+    let shutdown = CancellationToken::new();
+    let store = memory_store();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (body_calls, body_shutdown) = (Arc::clone(&calls), shutdown.clone());
+
+    run_scheduled_periodic_task(task(
+        store.clone(),
+        &shutdown,
+        Duration::from_secs(30),
+        move || {
+            let (calls, shutdown) = (Arc::clone(&body_calls), body_shutdown.clone());
+            async move {
+                let mut steps = crate::UpkeepSteps::default();
+                steps
+                    .drain("audit log rows", "audit", |limit| {
+                        let (calls, shutdown) = (Arc::clone(&calls), shutdown.clone());
+                        async move {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            // The third call commits, then the runtime is cancelled.
+                            if calls.fetch_add(1, Ordering::SeqCst) == 2 {
+                                shutdown.cancel();
+                            }
+                            Ok::<_, std::io::Error>(u64::from(limit.get()))
+                        }
+                    })
+                    .await;
+                steps.outcome()
+            }
+        },
+    ))
+    .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "no call finishes after the cancellation"
+    );
+    assert!(
+        store.completed().is_empty(),
+        "the stopped run is not recorded"
+    );
+    assert_eq!(
+        store
+            .released_claims
+            .lock()
+            .expect("released claims should lock")
+            .len(),
+        1,
+        "its firing is given back"
+    );
+}

@@ -351,8 +351,8 @@ async fn the_time_budget_ends_a_run_that_is_still_behind() {
     assert_eq!(audit.left, 0);
 }
 
-/// A call that fails ends its step: the rows the earlier calls deleted are reported, and the run
-/// fails with the step's code.
+/// A call that fails ends its step: the run fails with the step's code, and the WARN carries the
+/// rows the step's earlier calls deleted.
 #[tokio::test(start_paused = true)]
 async fn a_failing_call_ends_its_step_and_keeps_what_was_deleted() {
     let batch = u64::from(UPKEEP_BATCH.get());
@@ -369,8 +369,15 @@ async fn a_failing_call_ends_its_step_and_keeps_what_was_deleted() {
     }))
     .await;
     assert_eq!(calls, 2);
-    assert!(
-        logs.text().contains("an upkeep step failed"),
+    let warns: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.level == Level::Warn)
+        .collect();
+    assert_eq!(warns.len(), 1, "{}", logs.text());
+    assert_eq!(
+        warns[0].field("deleted"),
+        Some(batch.to_string().as_str()),
         "{}",
         logs.text()
     );

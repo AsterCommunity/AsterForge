@@ -25,19 +25,22 @@ use tokio::time::Instant;
 use crate::{ScheduledRunOutcome, ScheduledTask, ScheduledTaskName};
 
 /// How many rows one call of a draining step ([`UpkeepSteps::drain`]) deletes at most. A call
-/// that comes back with this many may have left more, so the step calls again.
+/// that comes back with this many may have left more, so the step calls again. Public for tests
+/// only (feature `test-support`), which build a backlog larger than one call.
 pub const UPKEEP_BATCH: NonZeroU32 = match NonZeroU32::new(10_000) {
     Some(batch) => batch,
     None => NonZeroU32::MIN,
 };
 
 /// How long the draining steps of one upkeep run go on calling while they are behind: the
-/// shortest upkeep interval ([`UpkeepIntervalBounds`]), so a run never outlasts the shortest
-/// interval by more than one call. A step that is still behind when it is spent stops after its
-/// call in flight, and the next run goes on from what is left. A run that long keeps its firing:
-/// the scheduled task's claim (two minutes by default) is renewed every third of its TTL while
-/// the body runs, and the group's runtime lease by its own supervisor, whatever the body does.
-pub const UPKEEP_RUN_BUDGET: Duration = Duration::from_secs(UpkeepIntervalBounds::MIN);
+/// shortest upkeep interval ([`UpkeepIntervalBounds`]). The budget is checked between calls, so
+/// a run takes at most the budget, plus the call that overshoots it, plus one call of each step
+/// after it (every step makes its first call). A step still behind when it is spent stops, and
+/// the next run goes on from what is left. A run that long keeps its firing: the scheduled task's
+/// claim (two minutes by default) is renewed every third of its TTL while the body runs, and the
+/// group's runtime lease by its own supervisor; a shutdown or a lost lease stops the body at its
+/// next await.
+pub(crate) const UPKEEP_RUN_BUDGET: Duration = Duration::from_secs(UpkeepIntervalBounds::MIN);
 
 /// The jitter cap of every upkeep task: runs of several instances' groups spread a little.
 const UPKEEP_JITTER_CAP: Duration = Duration::from_secs(30);
@@ -247,7 +250,7 @@ impl<R: Send + Sync + 'static> RetentionSetting<R> {
 pub struct UpkeepSteps {
     deleted: Vec<Deleted>,
     failure: Option<(&'static str, String)>,
-    /// When the run's first draining step began: [`UPKEEP_RUN_BUDGET`] runs from it.
+    /// When the run's first draining step began: the run's time budget runs from it.
     started: Option<Instant>,
 }
 
@@ -262,22 +265,26 @@ struct Deleted {
 /// Whether a step left expired rows for the next run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Left {
-    /// The step came back short: it caught up, or met only rows another transaction holds.
+    /// The step's last call came back short: it caught up, or the rows left (all of them, or the
+    /// head of its selection) are held by another transaction.
     None,
     /// The run's time budget was spent while the step was still behind.
     ForTheNextRun,
 }
 
 impl UpkeepSteps {
-    /// Runs a step that deletes in calls of at most [`UPKEEP_BATCH`] rows (`call` gets the
-    /// limit and returns how many rows it deleted), and records it as [`Self::record`] does.
+    /// Runs a step that deletes in calls of at most 10,000 rows (`call` gets the limit and returns
+    /// how many of the rows that limit bounds it deleted), and records it as [`Self::record`]
+    /// does.
     ///
-    /// The step calls again while a call comes back full (as many rows as the limit: it may have
-    /// left more), and stops at a call that comes back short (it caught up, or what is left is
-    /// held by another transaction and waits for the next run) or once the run's draining steps
-    /// have taken [`UPKEEP_RUN_BUDGET`]. The first call always runs, so every step makes progress
-    /// in every run; the budget is checked between calls, so a run ends at most one call past
-    /// it. A failing call ends the step, and the run fails with its `code`.
+    /// The step calls again while a call comes back full (as many as the limit: it may have left
+    /// more), and stops at a call that comes back short or once the run's draining steps have
+    /// taken the run's time budget (60 seconds, the shortest upkeep interval). A short call has
+    /// caught up, or found the rows left held by another transaction (they wait for the next
+    /// run): a call that meets a held head of its selection ends short even when rows past it are
+    /// left. The first call always runs, so every step makes progress in every run; the budget is
+    /// checked between calls. A failing call ends the step: the run fails with its `code`, and
+    /// the WARN carries the rows the step deleted before it.
     pub async fn drain<E, F, Fut>(&mut self, what: &'static str, code: &'static str, mut call: F)
     where
         E: std::error::Error + 'static,
@@ -289,7 +296,7 @@ impl UpkeepSteps {
         let left = loop {
             let deleted = match call(UPKEEP_BATCH).await {
                 Ok(deleted) => deleted,
-                Err(error) => return self.fail(what, code, &error),
+                Err(error) => return self.fail(what, code, &error, rows),
             };
             rows = rows.saturating_add(deleted);
             if deleted < u64::from(UPKEEP_BATCH.get()) {
@@ -321,19 +328,22 @@ impl UpkeepSteps {
                 rows,
                 left: Left::None,
             }),
-            Err(error) => self.fail(what, code, &error),
+            Err(error) => self.fail(what, code, &error, 0),
         }
     }
 
-    /// Logs a failed step at WARN and keeps the first failure.
+    /// Logs a failed step at WARN, with the rows it `deleted` before it failed, and keeps the
+    /// first failure.
     fn fail<E: std::error::Error + 'static>(
         &mut self,
         what: &'static str,
         code: &'static str,
         error: &E,
+        deleted: u64,
     ) {
         aster_forge_logging::warn!(
             step = what,
+            deleted,
             error = error as &dyn std::error::Error,
             "an upkeep step failed; the run goes on"
         );

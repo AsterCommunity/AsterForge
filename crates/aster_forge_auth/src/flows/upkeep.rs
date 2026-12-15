@@ -1,6 +1,7 @@
 //! The account flows' upkeep (#706): one scheduled task deleting what the auth domain lets
 //! expire, so no product schedules these cleanups itself.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use aster_forge_tasks::{
@@ -10,8 +11,9 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
 use super::AccountFlows;
+use super::error::FlowError;
 use super::hooks::AccountHooks;
-use crate::sessions::Sessions;
+use crate::sessions::{Sessions, Table};
 use crate::verification::expiry::ExpiredRows as _;
 
 /// The upkeep's name in the product's catalog.
@@ -22,7 +24,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// deletes, each until it catches up or the run's time budget is spent
     /// ([`UpkeepSteps::drain`]):
     ///
-    /// - `sessions`' ended sessions and expired pending sign-ins;
+    /// - `sessions`' ended sessions, and its expired pending sign-ins (a step each);
     /// - the verification links and codes that expired;
     /// - the allowance slots that are free again;
     /// - the registrations that were never activated within their window (the product's
@@ -50,8 +52,13 @@ impl<H: AccountHooks> AccountFlows<H> {
             async move {
                 let mut steps = UpkeepSteps::default();
                 steps
-                    .drain("ended sessions and pending sign-ins", "sessions", |limit| {
-                        sessions.delete_expired(limit)
+                    .drain("ended sessions", "sessions", |limit| {
+                        sessions.delete_expired_from(Table::Sessions, limit)
+                    })
+                    .await;
+                steps
+                    .drain("expired pending sign-ins", "pending_sign_ins", |limit| {
+                        sessions.delete_expired_from(Table::Pending, limit)
                     })
                     .await;
                 steps
@@ -66,22 +73,26 @@ impl<H: AccountHooks> AccountFlows<H> {
                         flows.inner.cooldowns.delete_expired(limit)
                     })
                     .await;
+                // A call is full by the holds it freed, the count its limit bounds: a page of
+                // accounts the product keeps is not full, so each is asked about once a run.
+                // Placeholders (rows that hold nothing) are reported on their own.
+                let placeholders = AtomicU64::new(0);
                 steps
                     .drain(
                         "unactivated registrations and their names",
                         "unactivated",
-                        |limit| {
-                            flows.delete_unactivated(limit).map(|removed| {
-                                removed.map(|removed| {
-                                    removed
-                                        .accounts
-                                        .saturating_add(removed.holds)
-                                        .saturating_add(removed.placeholders)
-                                })
-                            })
+                        |limit| async {
+                            let removed = flows.delete_unactivated(limit).await?;
+                            placeholders.fetch_add(removed.placeholders, Ordering::Relaxed);
+                            Ok::<_, FlowError<H::Error>>(removed.freed())
                         },
                     )
                     .await;
+                steps.record(
+                    "name placeholders",
+                    "unactivated",
+                    Ok::<_, std::convert::Infallible>(placeholders.into_inner()),
+                );
                 // What it queued is logged; the summary counts deletions only.
                 steps.record(
                     "account purges",

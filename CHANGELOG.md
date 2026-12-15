@@ -188,8 +188,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   outside the product's check, which the type's parse refuses) keeps every row, with one WARN,
   never the default; a bad interval WARNs once for every domain that reads it. Every step of a
   run runs; the run is `Failed` with the first failing step's code, `Worked` with what each step
-  deleted, or `Idle` (`UpkeepSteps`). Each step deletes at most `UPKEEP_BATCH` (10,000) rows per
-  run, at most 256 per transaction: `aster_forge_db::retention` has the one cutoff (`cutoff`,
+  deleted, or `Idle` (`UpkeepSteps`). A step deletes in calls of at most 10,000 rows, and a run calls
+  again while it is behind (#820), at most 256 rows per transaction: `aster_forge_db::retention` has the one cutoff (`cutoff`,
   `None` on overflow or at or before the Unix epoch) and the one batched delete
   (`delete_in_batches`) the events, audit and mail outbox retentions use; the task purge shares
   the cutoff and the batch size. `TaskLaneName::MAINTENANCE` stays for the account
@@ -2271,15 +2271,24 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **An upkeep run catches up instead of stopping at one batch (`aster_forge_tasks`,
   `aster_forge_audit`, `aster_forge_mail`, `aster_forge_auth`, #820)** — every domain's
   deleting upkeep step goes through the new `UpkeepSteps::drain`: it calls again while a call
-  comes back full (`UPKEEP_BATCH`, 10,000 rows), and stops at a short call (caught up, or only
-  rows another transaction holds are left; `SKIP LOCKED` still leaves them for the next run) or
-  once the run's draining steps have taken `UPKEEP_RUN_BUDGET` (60 seconds, the shortest upkeep
-  interval; checked between calls, and every step makes its first call). A step the budget ended
-  says so in the run's summary, and the next run goes on. Before, each step deleted at most
-  10,000 rows a run, so a site writing more than that an interval never caught up. The audit
-  log, the mail outbox, sessions and pending sign-ins, verification links, allowance slots,
-  unactivated registrations, external sign-in flows, finished tasks and scheduled task events
-  all drain; `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
+  comes back full (10,000 rows), and stops at a short call or once the run's draining steps have
+  taken the run's time budget (60 seconds, the shortest upkeep interval). A short call caught
+  up, or found what is left held by another transaction (`SKIP LOCKED` still leaves it for the
+  next run; a held head of the selection ends a call short too). The budget is checked between
+  calls and every step makes its first call, so a run takes at most the budget, the call that
+  overshoots it and one call of each later step. A step the budget ended says so in the run's
+  summary, and the next run goes on; a failing call's WARN carries the rows its step deleted
+  before it. Before, each step deleted at most 10,000 rows a run, so a site writing more than
+  that an interval never caught up. Each table drains on its own: ended sessions and expired
+  pending sign-ins are two steps, and unactivated registrations count only the names they
+  freed (their placeholders are reported apart), so a registration the product keeps is asked
+  about once a run. `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
+  `UPKEEP_BATCH` is exported only with `test-support`.
+- **A scheduled task's body stops with its runtime (`aster_forge_tasks`, #820)** — on a shutdown
+  or a lost lease, the runner drops the running body at its next await and releases the claim,
+  so the next leader runs the firing again; what the body committed stays, and the stopped run
+  is not recorded. Before, the body ran on until it finished, past the shutdown grace for a long
+  one, and beside the next leader after a lost lease.
 - **A failing scheduled task carries its severity (breaking, `aster_forge_tasks`, #817)** — a
   run that finds the system degraded returns the new `ScheduledRunOutcome::Degraded { code, text }`:
   it counts as a failure as `Failed` does, and `ScheduledHealth::Failing` now has a `severity`

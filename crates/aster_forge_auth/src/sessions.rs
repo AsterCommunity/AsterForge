@@ -54,6 +54,7 @@ mod bearer;
 mod carry_over;
 mod catalog;
 mod cleanup;
+pub(crate) use cleanup::Table;
 mod lock;
 pub(crate) mod pending;
 pub(crate) mod proof;
@@ -644,7 +645,15 @@ impl Sessions {
     /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`]; batches deleted before
     /// an error stay deleted.
     pub async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
-        cleanup::delete_expired(&self.db, &self.clock, limit).await
+        let sessions = self.delete_expired_from(Table::Sessions, limit).await?;
+        let pending = self.delete_expired_from(Table::Pending, limit).await?;
+        Ok(sessions.saturating_add(pending))
+    }
+
+    /// [`Self::delete_expired`]'s part for one table: up to `limit` ended rows of `table`. The
+    /// upkeep drains each table on its own.
+    pub(crate) async fn delete_expired_from(&self, table: Table, limit: NonZeroU32) -> Result<u64> {
+        cleanup::delete_expired(&self.db, &self.clock, table, limit).await
     }
 
     /// The pending sign-in the request's cookies carry (the second request of a sign-in: the

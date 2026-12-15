@@ -75,7 +75,9 @@ impl<Store, Interval: Fn() -> Duration, Run> ScheduledPeriodicTask<Store, Interv
 /// While the task body runs, a renewal loop extends the claim at
 /// [`scheduled_claim_renew_interval`] ticks, so a task that outlives `claim_ttl` is not reclaimed
 /// and executed twice by another runtime. Renewal failures never abort the task body: a lost
-/// claim only stops the renewal loop, and completion still guards on ownership.
+/// claim only stops the renewal loop, and completion still guards on ownership. The runtime's
+/// cancellation (a shutdown, a lost lease) does: the body is dropped at its next await and the
+/// claim released, so the firing runs again on the next leader.
 pub(crate) async fn run_scheduled_periodic_task<Store, Interval, Run, RunFut>(
     task: ScheduledPeriodicTask<Store, Interval, Run>,
 ) where
@@ -217,18 +219,7 @@ where
     // firing back so the next leader can claim it without waiting for the
     // claim to expire.
     if task.shutdown_token.is_cancelled() {
-        match task.store.release_scheduled_task_claim(&claim).await {
-            Ok(FencedWrite::Applied) => aster_forge_logging::debug!(
-                "scheduled task claimed after its runtime was cancelled; claim released"
-            ),
-            Ok(FencedWrite::Fenced) => aster_forge_logging::warn!(
-                "scheduled task claim was not released because ownership changed"
-            ),
-            Err(error) => aster_forge_logging::warn!(
-                error = &error as &dyn std::error::Error,
-                "failed to release a scheduled task claim; it expires after its TTL"
-            ),
-        }
+        release_claim(task, &claim, "claimed after its runtime was cancelled").await;
         return task.interval_now();
     }
 
@@ -242,17 +233,33 @@ where
     ));
 
     let started = Instant::now();
-    let outcome = match std::panic::AssertUnwindSafe((task.run)())
-        .catch_unwind()
-        .await
-    {
-        Ok(outcome) => outcome,
-        Err(_payload) => {
-            aster_forge_logging::error!(error_kind = "panic", "scheduled task panicked");
-            ScheduledRunOutcome::Failed {
-                code: PANIC_CODE,
-                text: PANIC_TEXT.to_owned(),
+    // The body stops with its runtime (a shutdown, a lost lease): it is dropped at its next
+    // await, so a long body (an upkeep catching up) neither outlasts the shutdown grace nor works
+    // beside the next leader. What it committed stays; its firing is given back, unrecorded, for
+    // the next leader to run again. A body that has finished wins over a cancellation.
+    let body = std::panic::AssertUnwindSafe((task.run)()).catch_unwind();
+    let outcome = tokio::select! {
+        biased;
+        outcome = body => match outcome {
+            Ok(outcome) => outcome,
+            Err(_payload) => {
+                aster_forge_logging::error!(error_kind = "panic", "scheduled task panicked");
+                ScheduledRunOutcome::Failed {
+                    code: PANIC_CODE,
+                    text: PANIC_TEXT.to_owned(),
+                }
             }
+        },
+        () = task.shutdown_token.cancelled() => {
+            renewal_stop.cancel();
+            if let Err(error) = renewal_handle.await {
+                aster_forge_logging::warn!(
+                    error = &error as &dyn std::error::Error,
+                    "scheduled task claim renewal worker stopped unexpectedly"
+                );
+            }
+            release_claim(task, &claim, "stopped with its runtime").await;
+            return task.interval_now();
         }
     };
     let elapsed = started.elapsed();
@@ -305,6 +312,31 @@ where
         }
     }
     interval
+}
+
+/// Gives `claim`'s firing back (its body never ran, or stopped with its runtime: `why`), so the
+/// next leader claims it without waiting for the claim to expire.
+async fn release_claim<Store, Interval, Run>(
+    task: &ScheduledPeriodicTask<Store, Interval, Run>,
+    claim: &ScheduledTaskClaim,
+    why: &'static str,
+) where
+    Store: ScheduledTaskStore,
+{
+    match task.store.release_scheduled_task_claim(claim).await {
+        Ok(FencedWrite::Applied) => {
+            aster_forge_logging::debug!(why, "scheduled task claim released");
+        }
+        Ok(FencedWrite::Fenced) => aster_forge_logging::warn!(
+            why,
+            "scheduled task claim was not released because ownership changed"
+        ),
+        Err(error) => aster_forge_logging::warn!(
+            why,
+            error = &error as &dyn std::error::Error,
+            "failed to release a scheduled task claim; it expires after its TTL"
+        ),
+    }
 }
 
 /// When a body that ran for `elapsed` and finished at `finished_at` started: in whole
