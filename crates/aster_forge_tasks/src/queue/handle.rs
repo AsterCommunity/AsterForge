@@ -304,6 +304,18 @@ impl TaskQueue {
         ))
     }
 
+    /// How many tasks match `filter`: one `COUNT(*)` with [`Self::list`]'s filter, for an
+    /// overview's counts (how many are queued, how many are running) without reading a page.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`].
+    pub async fn count(&self, filter: &TaskFilter<'_>) -> Result<u64, TaskStoreError> {
+        self.store
+            .count(&self.namespace, &filter.store_filter())
+            .await
+    }
+
     /// Deletes up to `limit` finished tasks matching `filter` (its statuses narrowed to the
     /// finished ones; all of them when it names none) that finished more than `retention` ago,
     /// oldest first, and returns how many it deleted: an operator's cleanup, with a narrower

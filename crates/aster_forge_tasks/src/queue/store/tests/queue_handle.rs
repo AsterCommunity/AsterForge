@@ -29,6 +29,7 @@ pub(super) async fn contract(backend: Backend) {
     pages_carry_their_total_and_cursor(backend).await;
     a_page_reports_the_size_it_used(backend).await;
     purges_take_the_list_filter(backend).await;
+    counts_match_the_list_totals(backend).await;
 }
 
 /// A page's tasks by id: `Ok` for a task, `Err` for one that does not decode.
@@ -469,5 +470,130 @@ async fn purges_take_the_list_filter(backend: Backend) {
     assert_eq!(left().await, [Ok(live), Ok(ids[2]), Ok(ids[1])]);
     assert_eq!(purge(TaskFilter::default()).await, 2);
     assert_eq!(left().await, [Ok(live)], "a live task is never purged");
+    tasks.close().await;
+}
+
+/// `count` (#831) is the total `list` reports for the same filter: for every task, each status,
+/// each kind and a status with a kind, over tasks in every status; another namespace's tasks are
+/// not counted.
+async fn counts_match_the_list_totals(backend: Backend) {
+    use crate::queue::store::apply::ProgressWrite;
+
+    let tasks = Tasks::open(backend).await;
+    let queue = queue(&tasks);
+    // One render task in each held or finished status but `Canceled`, each claimed before the
+    // next is queued (an automatic failure waits an hour, so no later claim takes it).
+    let progress = ProgressWrite::default();
+    for (step, status) in [
+        TaskStatus::Processing,
+        TaskStatus::Succeeded,
+        TaskStatus::Retry,
+        TaskStatus::Failed,
+        TaskStatus::Canceling,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = at(i64::try_from(step).expect("step") * 10);
+        tasks.enqueue(now, task("render")).await;
+        let claimed = claim_one(&tasks, now, "render").await;
+        let token = claimed.state.token;
+        let fail = |class| TaskChange::Fail {
+            token,
+            class,
+            max_attempts: NonZeroU32::new(2).expect("two"),
+            retry_delay: Duration::from_secs(3_600),
+            failure: FailureWrite {
+                code: "boom",
+                message: "it broke",
+                steps_json: None,
+            },
+        };
+        let change = match status {
+            TaskStatus::Succeeded => TaskChange::Succeed {
+                token,
+                output_json: "null",
+                progress: &progress,
+            },
+            TaskStatus::Retry => fail(TaskRetryClass::Auto),
+            TaskStatus::Failed => fail(TaskRetryClass::Manual),
+            TaskStatus::Canceling => TaskChange::RequestCancel,
+            TaskStatus::Processing | TaskStatus::Pending | TaskStatus::Canceled => continue,
+        };
+        tasks
+            .at(now)
+            .apply(&NAMESPACE, claimed.row.id, &change)
+            .await
+            .expect("change");
+    }
+    let canceled = tasks.enqueue(at(60), task("render")).await.row.id;
+    tasks
+        .at(at(60))
+        .cancel(&NAMESPACE, canceled)
+        .await
+        .expect("cancel");
+    tasks.enqueue(at(60), task("render")).await;
+    tasks.enqueue(at(60), task("thumbnail")).await;
+    tasks.at(at(60));
+    with_transaction(&tasks.db, async |txn| {
+        tasks
+            .store
+            .enqueue_in(txn, &OTHER_NAMESPACE, task("render"))
+            .await
+    })
+    .await
+    .expect("another namespace's task");
+
+    let both = |filter: TaskFilter<'_>, expected: u64| {
+        let queue = queue.clone();
+        async move {
+            let counted = queue.count(&filter).await.expect("count");
+            let listed = queue
+                .list(&filter, PageLimit::new(1, u64::MAX), None)
+                .await
+                .expect("list")
+                .total;
+            assert_eq!((counted, listed), (expected, expected), "{filter:?}");
+        }
+    };
+    both(TaskFilter::default(), 9).await;
+    for status in TaskStatus::ALL {
+        let expected = if status == TaskStatus::Pending { 2 } else { 1 };
+        both(
+            TaskFilter {
+                statuses: &[status],
+                ..TaskFilter::default()
+            },
+            expected,
+        )
+        .await;
+    }
+    both(
+        TaskFilter {
+            kind: Some(Compress::KIND),
+            ..TaskFilter::default()
+        },
+        8,
+    )
+    .await;
+    both(
+        TaskFilter {
+            kind: Some(Thumbnail::KIND),
+            ..TaskFilter::default()
+        },
+        1,
+    )
+    .await;
+    both(
+        TaskFilter {
+            kind: Some(Compress::KIND),
+            statuses: &[TaskStatus::Pending, TaskStatus::Processing],
+            subject: None,
+        },
+        2,
+    )
+    .await;
+    let other = TaskQueue::new(tasks.store.clone(), OTHER_NAMESPACE);
+    assert_eq!(other.count(&TaskFilter::default()).await.expect("count"), 1);
     tasks.close().await;
 }

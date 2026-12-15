@@ -88,6 +88,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`TaskQueue::count(&TaskFilter)` (`aster_forge_tasks`, #831)** — how many of the queue's
+  tasks match a filter, one `COUNT(*)` with `list`'s filter, for an overview's counts (queued,
+  running) without reading a page. Product adoption: replace `list(&filter, 1, None).await?.total`.
+
 - **`ScheduledTaskDbStore::record_run(entry, outcome)` (feature `test-support`, #819)** — records
   one finished run of a scheduled task through the store's own ensure, claim and completion, so
   `statuses()` and `events()` read what a real run leaves; `FencedWrite::Fenced`, with nothing
@@ -2267,6 +2271,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **A task kind's attempt count is an associated constant (breaking, `aster_forge_tasks`,
+  #830)** — `TaskHandler::max_attempts(&self)` is replaced by `const MAX_ATTEMPTS: NonZeroU32`
+  (default one), next to `LANE`, so a product that shows "attempt 2 of 3" beside a stored task
+  reads `K::MAX_ATTEMPTS` without a handler and keeps no second copy of the number. Product
+  adoption: move each `fn max_attempts(&self) -> NonZeroU32 { N }` to
+  `const MAX_ATTEMPTS: NonZeroU32 = N;` and read the constant where the count is shown
+  (Yggdrasil's `texture_preview::MAX_ATTEMPTS` copy goes).
 
 - **An upkeep run catches up instead of stopping at one batch (breaking, `aster_forge_tasks`,
   `aster_forge_audit`, `aster_forge_mail`, `aster_forge_auth`, #820)** — every domain's

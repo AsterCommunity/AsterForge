@@ -143,6 +143,25 @@ impl TaskStore {
         })
     }
 
+    /// How many tasks of `namespace` match `filter`: one `COUNT(*)`, as [`Self::list`] counts
+    /// its total.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`].
+    pub(crate) async fn count(
+        &self,
+        namespace: &ReverseDns,
+        filter: &TaskListFilter<'_>,
+    ) -> Result<u64> {
+        let statuses = (!filter.statuses.is_empty()).then_some(filter.statuses);
+        Entity::find()
+            .filter(filter.condition(namespace, statuses))
+            .count(&self.db)
+            .await
+            .map_err(database)
+    }
+
     /// Deletes up to `limit` tasks of `namespace` matching `filter` (its statuses narrowed to the
     /// finished ones; all finished ones when it names none) that finished more than `retention`
     /// ago, oldest first: each through the lifecycle's `Purge`, under its row lock taken with
