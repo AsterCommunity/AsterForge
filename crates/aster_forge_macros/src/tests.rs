@@ -1,4 +1,5 @@
-//! Wire representation and macro hygiene boundary tests; `str_enum!` in `tests/str_enum.rs`.
+//! Wire representation and macro hygiene boundary tests; `as_str` and `Display` of `wire_enum!`
+//! in `tests/wire_enum.rs`, `str_enum!` in `tests/str_enum.rs`.
 
 wire_enum! {
     /// Test-only product state.
@@ -14,7 +15,7 @@ wire_enum! {
 fn known_values_roundtrip_as_strings() {
     for (wire, expected) in [("ready", State::Ready), ("in-progress", State::InProgress)] {
         assert_eq!(State::from(wire.to_owned()), expected);
-        assert_eq!(std::string::String::from(expected.clone()), wire);
+        assert_eq!(expected.as_str(), wire);
         assert_eq!(
             serde_json::from_value::<State>(serde_json::json!(wire)).unwrap(),
             expected
@@ -44,11 +45,11 @@ fn unknown_strings_remain_exact_and_case_sensitive() {
         let parsed: State = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, expected);
         assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
-        assert_eq!(std::string::String::from(parsed), wire);
+        assert_eq!(parsed.as_str(), wire);
     }
     let long = "x".repeat(65_536);
     let state: State = serde_json::from_value(serde_json::json!(long)).unwrap();
-    assert_eq!(std::string::String::from(state), long);
+    assert_eq!(state.as_str(), long);
 }
 
 #[test]
@@ -81,3 +82,4 @@ mod shadowed {
 mod str_enum;
 mod str_enum_schema;
 mod str_enum_value_type;
+mod wire_enum;

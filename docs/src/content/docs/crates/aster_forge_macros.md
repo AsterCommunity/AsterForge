@@ -12,7 +12,7 @@ title: "aster_forge_macros"
 | --- | --- | --- |
 | 集合 | 开放：协议值，未来版本会加新值 | 封闭：设置、存储列、CLI 参数 |
 | 未知字符串 | 保留为 `Unknown(String)`，原样写回 | 拒绝，`StrEnumError` 列出允许的值，不含输入 |
-| 生成 | Debug、Clone、PartialEq、Eq、Hash、Serde、两个方向的 `String` 转换 | Debug、Clone、Copy、PartialEq、Eq、Hash、`as_str`、`Display`、`FromStr`、`ALL`、Serde（`Serialize` derive，每个变体 `#[serde(rename = 值)]`；`Deserialize` 只收字符串，经 `FromStr`） |
+| 生成 | Debug、Clone、PartialEq、Eq、Hash、借用的 `as_str(&self) -> &str`、`Display`、`From<String>`、Serde（`Serialize` 写 `as_str`；`Deserialize` 只收字符串，经 `From<String>`） | Debug、Clone、Copy、PartialEq、Eq、Hash、`as_str`、`Display`、`FromStr`、`ALL`、Serde（`Serialize` derive，每个变体 `#[serde(rename = 值)]`；`Deserialize` 只收字符串，经 `FromStr`） |
 
 不包含 ACME、HTTP、数据库或产品业务状态机，也不需要 runtime component 注册。遇到未知值必须拒绝的地方（一个设置要在启动时拒绝非法存储值，#478；一个 CLI 参数要拒绝拼写错误）用 `str_enum!`，不要用 `wire_enum!` 再手动把 `Unknown` 当错误。
 
@@ -50,9 +50,11 @@ wire_enum! {
 
 assert_eq!(Status::from("ready".to_owned()), Status::Ready);
 assert_eq!(Status::from("future".to_owned()), Status::Unknown("future".into()));
+assert_eq!(Status::Ready.as_str(), "ready");
+assert_eq!(Status::Unknown("future".into()).to_string(), "future");
 ```
 
-生成 Debug、Clone、PartialEq、Eq、Hash、Serialize、Deserialize，以及两个方向的 `From<String>` / `From<Enum> for String`。匹配严格区分大小写，不 trim、不改写未知字符串。非字符串输入返回 Serde 类型错误，不接受 enum 外部标签对象表示。
+生成 Debug、Clone、PartialEq、Eq、Hash、`as_str(&self) -> &str`、`Display`、`From<String>`、Serialize、Deserialize（#867）。`as_str` 借用：已知变体返回它的值，`Unknown` 返回原样保存的字符串；可见性与 enum 相同；因为要借用 `Unknown` 里的字符串，它不是 `const`，签名也和 `str_enum!` 的 `as_str(self) -> &'static str`（类型是 `Copy`）不同。`Display` 写 `as_str`，`Serialize` 直接写 `as_str`（不再像 serde 的 `into` 那样先克隆）。没有 `From<Enum> for String`：只读用 `as_str()`，要拥有的字符串用 `to_string()`，原来的 `String::from(x.clone())` 改成 `x.as_str()`。匹配严格区分大小写，不 trim、不改写未知字符串。非字符串输入返回 Serde 类型错误，不接受 enum 外部标签对象表示。
 
 封闭集合：
 
@@ -111,7 +113,8 @@ aster_forge_macros::str_enum! {
 
 - 已知值及未知值的 String/JSON 往返；大小写、空值、Unicode、控制字符及长字符串。
 - 拒绝 null、数字、布尔、对象和数组；不静默转换类型。
-- 调用方遮蔽 String/From（`wire_enum!`）或 String/FromStr/Display/Result、提供同名 `as_str(&self)` trait 方法、或在 `#[no_implicit_prelude]` 模块里调用（`str_enum!`）时依然可展开且行为不变。
+- 调用方遮蔽 String/From（`wire_enum!`）或 String/FromStr/Display/Result（`str_enum!`）、提供同名 `as_str(&self)` trait 方法、或在 `#[no_implicit_prelude]` 模块里调用（两个宏都有）时依然可展开且行为不变。
+- `wire_enum!`：已知值和未知字符串的 `as_str`、`Display` 与 wire 字符串相同，Serde 写出的也是它并读回同一个值；`as_str` 在声明模块外按 enum 的可见性可用。
 - 重复 wire 值、保留名称和空声明的 compile-fail 测试；`str_enum!` 另有空值的 compile-fail 测试。
 - `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串）和 serde 的 map 形式都被拒绝且错误不含输入，非字符串 JSON 也被拒绝；调用方的 `#[serde(..)]` 编译失败；`as_str` 和 `ALL` 在声明模块外按 enum 的可见性可用；用作设置时通过 `aster_forge_config::testing::assert_setting_round_trips`。
 - 存储列与 schema 两种写法：`DeriveValueType` 每个值经 `Value` 往返且与 `DeriveActiveEnum` 写法一致、拒绝未知字符串；调用方写的 utoipa derive 得到的 schema `enum` 等于声明的值（sea-orm、utoipa 是 dev-dependency）。

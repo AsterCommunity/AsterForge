@@ -21,9 +21,16 @@
 
 /// Declare a string-valued protocol enum with lossless unknown-value handling.
 ///
-/// Generates `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash`, Serde serialization,
-/// deserialization, and owned `String` conversions. Consumers must directly depend
-/// on `serde` with its `derive` feature. Known values are exact and case-sensitive;
+/// Generates `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash`, and:
+///
+/// - `as_str(&self) -> &str` and `Display`, which write the wire string: a known variant's
+///   value, or the `Unknown` string as it came. `as_str` takes the enum's visibility; it borrows,
+///   so it is not `const` (unlike `str_enum!`'s, whose types are `Copy`);
+/// - `From<String>`, which keeps an unknown string as `Unknown`;
+/// - Serde `Serialize`, writing `as_str`, and `Deserialize` from a string through `From<String>`.
+///
+/// There is no `From<Enum> for String`: borrow with `as_str`, or own with `to_string()`.
+/// Consumers must directly depend on `serde` with its `derive` feature. Known values are exact and case-sensitive;
 /// unknown strings are retained, including empty strings. Only string inputs deserialize.
 /// `Unknown` is reserved, at least one known variant is required, and wire values must
 /// be unique. This macro does not decide whether a value is executable or successful.
@@ -39,6 +46,8 @@
 /// }
 /// assert_eq!(Status::from(String::from("ready")), Status::Ready);
 /// assert_eq!(Status::from(String::from("future")), Status::Unknown("future".into()));
+/// assert_eq!(Status::Ready.as_str(), "ready");
+/// assert_eq!(Status::Unknown("future".into()).to_string(), "future");
 /// assert_eq!(serde_json::to_string(&Status::Ready)?, "\"ready\"");
 /// # Ok::<(), serde_json::Error>(())
 /// ```
@@ -78,10 +87,9 @@ macro_rules! wire_enum {
             ::core::cmp::PartialEq,
             ::core::cmp::Eq,
             ::core::hash::Hash,
-            ::serde::Serialize,
             ::serde::Deserialize,
         )]
-        #[serde(from = "::std::string::String", into = "::std::string::String")]
+        #[serde(from = "::std::string::String")]
         $visibility enum $name {
             $($(#[$variant_meta])* $variant,)+
             /// Unrecognized wire string, retained verbatim.
@@ -98,12 +106,30 @@ macro_rules! wire_enum {
             }
         }
 
-        impl ::core::convert::From<$name> for ::std::string::String {
-            fn from(value: $name) -> Self {
-                match value {
-                    $($name::$variant => ::std::string::String::from($wire),)+
-                    $name::Unknown(value) => value,
+        impl $name {
+            /// The wire string: a known variant's value, or the unknown string as it came.
+            #[must_use]
+            $visibility fn as_str(&self) -> &::core::primitive::str {
+                match self {
+                    $(Self::$variant => $wire,)+
+                    Self::Unknown(value) => ::std::string::String::as_str(value),
                 }
+            }
+        }
+
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                formatter.write_str(Self::as_str(self))
+            }
+        }
+
+        // Written from the borrowed string: serde's `into` would clone the value first.
+        impl ::serde::Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: ::serde::Serializer,
+            {
+                serializer.serialize_str(Self::as_str(self))
             }
         }
     };
