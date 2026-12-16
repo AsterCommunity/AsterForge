@@ -326,7 +326,7 @@ impl ExternalAuthFlowStore {
 
     /// [`Self::consume_login_in`] with the store's clock as a [`TxnClock`]: it reads only after
     /// the row's lock, with its witness (#852).
-    async fn consume_login_row<H: crate::stage::Holder>(
+    pub(super) async fn consume_login_row<H: crate::stage::Holder>(
         txn: &AuthTxn<'_, Flow, H>,
         clock: &TxnClock,
         state: &StateHash,

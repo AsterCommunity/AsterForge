@@ -7,13 +7,29 @@ use aster_forge_db::DbError;
 use aster_forge_validation::email::NormalizedEmail;
 use sea_orm::{ConnectOptions, Database};
 
+use aster_forge_db::clock::TxnClock;
+use sea_orm::DatabaseTransaction;
+
 use super::{
     Allowance, AllowanceCount, AllowanceWindow, COOLDOWN_KEY_LABEL, CooldownField, CooldownKey,
     CooldownPeriod, CooldownStoreError, CooldownSubject,
 };
-use crate::verification::{VerificationFieldProblem, VerificationSubject};
+use super::{CooldownStore, SlotKey};
+use crate::verification::{VerificationFieldProblem, VerificationPurpose, VerificationSubject};
 use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
+
+/// Pins the clock of the store's lock-taking work to [`TxnClock`] (#852): each call fails to
+/// compile if its function goes back to `&Clock` or `&self`, where `now_unlocked` compiles.
+#[expect(dead_code, reason = "a compile-time pin; it never runs")]
+fn lock_taking_work_reads_a_txn_clock<'a>(
+    txn: &'a DatabaseTransaction,
+    clock: &'a TxnClock,
+    purpose: &'a VerificationPurpose,
+    keys: &'a [SlotKey<'a>],
+) -> impl Sized + 'a {
+    CooldownStore::lock_slots(txn, clock, purpose, keys)
+}
 
 fn master() -> MasterKey {
     MasterKey::new("k".repeat(16) + &"0123456789abcdef".repeat(2)).expect("master key")

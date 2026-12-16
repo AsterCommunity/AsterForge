@@ -28,10 +28,17 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 #[cfg(feature = "mfa")]
+use super::super::secret::CodeHashKey;
+use super::super::secret::LinkKey;
+#[cfg(feature = "mfa")]
 use super::{CodeVerdict, IssuedCode};
+use super::{FoundLink, LinkPlan};
 use super::{IssuedLink, LINK, Mailing, VerificationRecord, VerificationTokenStore, live, token};
+use crate::AuthTxn;
 use crate::accounts::AccountStore;
-use crate::stage::Token;
+#[cfg(feature = "mfa")]
+use crate::stage::AccountHeld;
+use crate::stage::{Holder, Token};
 use crate::testing::{Backend, NoProduct, hold, independent_connections, lock};
 use crate::verification::VERIFICATION_DOMAIN;
 #[cfg(feature = "mfa")]
@@ -41,7 +48,9 @@ use crate::verification::{
     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection};
-use aster_forge_db::clock::WaitBound;
+use aster_forge_db::clock::{TxnClock, WaitBound};
+#[cfg(feature = "mfa")]
+use aster_forge_db::lock::Locked;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::clock::LockAwareClock;
@@ -54,6 +63,50 @@ use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait as _, QueryFilter as _, Statement};
 use sea_orm_migration::prelude::SchemaManager;
+
+/// Pins the clock of the store's lock-taking work to [`TxnClock`] (#852): each call fails to
+/// compile if its function goes back to `&Clock` or `&self`, where `now_unlocked` compiles.
+#[expect(dead_code, reason = "a compile-time pin; it never runs")]
+fn lock_taking_work_reads_a_txn_clock<'a, H: Holder>(
+    txn: &'a AuthTxn<'a, Token, H>,
+    link_key: &'a LinkKey,
+    clock: &'a TxnClock,
+    plan: LinkPlan,
+    lifetime: Lifetime,
+    found: FoundLink,
+) -> impl Sized + 'a {
+    (
+        VerificationTokenStore::mail_link_row(txn, link_key, clock, plan, lifetime),
+        VerificationTokenStore::consume_link_row(txn, clock, found),
+    )
+}
+
+/// As `lock_taking_work_reads_a_txn_clock`, for the codes.
+#[cfg(feature = "mfa")]
+#[expect(dead_code, reason = "a compile-time pin; it never runs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every value the pinned functions take, so each call states its clock"
+)]
+fn code_work_reads_a_txn_clock<'a, S>(
+    txn: &'a AuthTxn<'a, S, AccountHeld>,
+    db: &'a sea_orm::DatabaseTransaction,
+    code_key: &'a CodeHashKey,
+    clock: &'a TxnClock,
+    ensured: Locked<'a, token::Model>,
+    purpose: &'a VerificationPurpose,
+    subject: &'a VerificationSubject,
+    policy: CodePolicy,
+) -> impl Sized + 'a {
+    (
+        VerificationTokenStore::write_code(
+            db, code_key, clock, ensured, purpose, subject, None, policy, 0,
+        ),
+        VerificationTokenStore::consume_account_code_row(
+            txn, code_key, clock, purpose, subject, "",
+        ),
+    )
+}
 
 const TABLE: &str = "aster_forge_auth_verification_tokens";
 

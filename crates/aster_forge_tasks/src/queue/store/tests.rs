@@ -22,6 +22,7 @@
 
 use std::sync::Arc;
 
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_test::database::TestDatabase;
@@ -29,14 +30,17 @@ use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, TimeZone, Utc};
-use sea_orm::{DatabaseConnection, EntityTrait as _};
+use sea_orm::{DatabaseConnection, DatabaseTransaction, EntityTrait as _};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::TaskStore;
+use super::apply::TaskChange;
+use super::claim::LaneClaim;
 use super::enqueue::NewTaskRow;
 use super::entity::task::{Entity, Model};
 use super::query::{self, TaskListing};
 use super::row::{StoredTask, UndecodableTask};
+use crate::ProcessingToken;
 use crate::queue::ensure::TaskEnqueueOutcome;
 
 mod claims;
@@ -59,6 +63,24 @@ mod walk;
 const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.forge.test");
 /// Another product's namespace, sharing the tables.
 const OTHER_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.forge.other");
+
+/// Pins the clock of the store's lock-taking work to [`TxnClock`] (#852): each call fails to
+/// compile if its function goes back to `&Clock` or `&self`, where `now_unlocked` compiles.
+#[expect(dead_code, reason = "a compile-time pin; it never runs")]
+fn lock_taking_work_reads_a_txn_clock<'a>(
+    txn: &'a DatabaseTransaction,
+    clock: &'a TxnClock,
+    namespace: &'a ReverseDns,
+    instance: &'a RuntimeId,
+    change: &'a TaskChange<'a>,
+    request: &'a LaneClaim<'a>,
+) -> impl Sized + 'a {
+    (
+        TaskStore::apply_row(txn, clock, namespace, 0, change),
+        TaskStore::fence_row(txn, clock, namespace, 0, ProcessingToken::new(0)),
+        TaskStore::claim_in(txn, clock, instance, request),
+    )
+}
 
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug)]

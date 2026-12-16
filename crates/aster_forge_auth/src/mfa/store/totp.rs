@@ -114,7 +114,7 @@ impl MfaStore {
 
     /// [`Self::stage_totp_in`] with the store's clock as a [`TxnClock`]: it reads only after
     /// the factor row's lock, with its witness (#852).
-    async fn stage_totp_row<S: Precedes<Mfa>>(
+    pub(in crate::mfa) async fn stage_totp_row<S: Precedes<Mfa>>(
         held: Held<'_, S>,
         keys: &MfaSecretKeys,
         clock: &TxnClock,
@@ -180,7 +180,7 @@ impl MfaStore {
 
     /// [`Self::confirm_totp_in`] with the store's clock as a [`TxnClock`]: it reads only after
     /// the factor row's lock, with its witness (#852).
-    async fn confirm_totp_row<'t, S: Precedes<Mfa>>(
+    pub(in crate::mfa) async fn confirm_totp_row<'t, S: Precedes<Mfa>>(
         held: Held<'t, S>,
         keys: &MfaSecretKeys,
         clock: &TxnClock,
@@ -275,7 +275,7 @@ impl MfaStore {
 
     /// [`Self::verify_totp_in`] with the store's clock as a [`TxnClock`]: it reads only after
     /// the factor row's lock, with its witness (#852).
-    async fn verify_totp_row(
+    pub(in crate::mfa) async fn verify_totp_row(
         txn: &AuthTxn<'_, Mfa>,
         keys: &MfaSecretKeys,
         clock: &TxnClock,

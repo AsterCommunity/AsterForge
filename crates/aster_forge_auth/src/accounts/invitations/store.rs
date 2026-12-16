@@ -241,7 +241,7 @@ impl AccountStore {
 
     /// [`Self::lock_invitation_in`] with the store's clock as a [`TxnClock`]: it reads only
     /// after the row's lock, with its witness (#852).
-    async fn lock_invitation_row(
+    pub(super) async fn lock_invitation_row(
         txn: &impl InTransaction,
         clock: &TxnClock,
         id: InvitationId,

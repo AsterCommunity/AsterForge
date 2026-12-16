@@ -225,7 +225,7 @@ impl ExternalIdentityStore {
 
     /// [`Self::sign_in_in`] with the store's clock as a [`TxnClock`]: it reads only after the
     /// row's lock, with its witness (#852).
-    async fn sign_in_row<H: crate::stage::Holder>(
+    pub(in crate::external::store) async fn sign_in_row<H: crate::stage::Holder>(
         txn: &AuthTxn<'_, Identity, H>,
         clock: &TxnClock,
         found: &ExternalIdentity,

@@ -422,7 +422,7 @@ impl TaskStore {
 
     /// [`Self::apply_in`] with the store's clock as a [`TxnClock`]: it reads only after the
     /// row's lock, with its witness (#852).
-    async fn apply_row(
+    pub(super) async fn apply_row(
         txn: &impl InTransaction,
         clock: &TxnClock,
         namespace: &ReverseDns,
@@ -491,7 +491,7 @@ impl TaskStore {
 
     /// [`Self::fence_in`] with the store's clock as a [`TxnClock`]: it reads only after the
     /// row's lock, with its witness (#852).
-    async fn fence_row(
+    pub(super) async fn fence_row(
         txn: &impl InTransaction,
         clock: &TxnClock,
         namespace: &ReverseDns,

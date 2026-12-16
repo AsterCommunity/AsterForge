@@ -77,7 +77,7 @@ impl VerificationTokenStore {
         clippy::too_many_arguments,
         reason = "the store's code key and clock, the locked row, its key, the target, the policy and the attempts are one issue"
     )]
-    async fn write_code(
+    pub(super) async fn write_code(
         db: &impl aster_forge_db::transaction::InTransaction,
         code_key: &CodeHashKey,
         clock: &TxnClock,
@@ -139,7 +139,7 @@ impl VerificationTokenStore {
 
     /// [`Self::consume_account_code_in`] with the store's clock as a [`TxnClock`]: it reads only
     /// after the row's lock, with its witness (#852).
-    async fn consume_account_code_row<S>(
+    pub(super) async fn consume_account_code_row<S>(
         txn: &AuthTxn<'_, S, AccountHeld>,
         code_key: &CodeHashKey,
         clock: &TxnClock,

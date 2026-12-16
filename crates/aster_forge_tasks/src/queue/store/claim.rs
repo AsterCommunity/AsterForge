@@ -60,7 +60,7 @@ pub(crate) enum ClaimOrigin {
 }
 
 /// What one claim transaction found.
-enum LaneClaimed {
+pub(super) enum LaneClaimed {
     /// The tasks it claimed, and the ids of the rows it quarantined.
     Tasks(Vec<Claimed>, Vec<i64>),
     /// The lane has no row yet: it is created in a transaction of its own, then the claim runs
@@ -188,9 +188,15 @@ impl TaskStore {
                         task::Column::NextRunAt,
                         now,
                     );
-                    let claimed = self
-                        .claim_candidates(txn, &mut candidates, wanted, lease_ttl, now)
-                        .await?;
+                    let claimed = Self::claim_candidates(
+                        txn,
+                        &self.instance,
+                        &mut candidates,
+                        wanted,
+                        lease_ttl,
+                        now,
+                    )
+                    .await?;
                     Ok::<_, TaskStoreError>((claimed, candidates.into_quarantined()))
                 })
             },
@@ -243,7 +249,7 @@ impl TaskStore {
 
     /// The claim under the lane's lock, with the store's clock as a [`TxnClock`]: it reads only
     /// after that lock, with its witness (#852).
-    async fn claim_in(
+    pub(super) async fn claim_in(
         txn: &impl InTransaction,
         clock: &TxnClock,
         instance: &RuntimeId,

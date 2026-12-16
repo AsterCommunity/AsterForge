@@ -21,7 +21,7 @@ use crate::verification::{VerificationFieldProblem, VerificationPurpose};
 
 /// One window of one subject, as read under its slots' locks: its period, and its slot that is
 /// free first (the earliest `available_at`, the lowest number on a tie).
-struct WindowState<'a> {
+pub(super) struct WindowState<'a> {
     key: SlotKey<'a>,
     period_secs: i32,
     free_at: DateTime<Utc>,
@@ -114,7 +114,7 @@ impl CooldownStore {
     /// the last lock, and returns each window's state as read under the locks, with the reading.
     /// The store's clock comes as a [`TxnClock`]: it reads only with the last lock's witness
     /// (#852).
-    async fn lock_slots<'k>(
+    pub(super) async fn lock_slots<'k>(
         db: &impl InTransaction,
         clock: &TxnClock,
         purpose: &VerificationPurpose,

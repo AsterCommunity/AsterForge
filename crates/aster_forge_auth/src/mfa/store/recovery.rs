@@ -51,7 +51,7 @@ impl MfaStore {
 
     /// [`Self::replace_recovery_codes_in`] with the store's clock as a [`TxnClock`]: it reads
     /// only after the factor row's lock, with its witness (#852).
-    async fn replace_recovery_code_rows<S: Precedes<Mfa>>(
+    pub(in crate::mfa) async fn replace_recovery_code_rows<S: Precedes<Mfa>>(
         held: Held<'_, S>,
         clock: &TxnClock,
         count: RecoveryCodeCount,
@@ -108,7 +108,7 @@ impl MfaStore {
 
     /// [`Self::use_recovery_code_in`] with the store's clock as a [`TxnClock`]: it reads only
     /// after the code row's lock, with its witness (#852).
-    async fn use_recovery_code_row(
+    pub(in crate::mfa) async fn use_recovery_code_row(
         txn: &AuthTxn<'_, Mfa>,
         clock: &TxnClock,
         budget: &SecondFactorBudget,

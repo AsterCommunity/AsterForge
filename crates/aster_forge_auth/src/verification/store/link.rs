@@ -123,7 +123,7 @@ impl VerificationTokenStore {
 
     /// [`Self::mail_link_in`] with the store's clock as a [`TxnClock`]: it reads only after the
     /// row's lock, with its witness (#852).
-    async fn mail_link_row<H: Holder>(
+    pub(super) async fn mail_link_row<H: Holder>(
         txn: &AuthTxn<'_, Token, H>,
         link_key: &LinkKey,
         clock: &TxnClock,
@@ -251,7 +251,7 @@ impl VerificationTokenStore {
 
     /// [`Self::consume_link_in`] with the store's clock as a [`TxnClock`]: it reads only after
     /// the row's lock, with its witness (#852).
-    async fn consume_link_row<H: Holder>(
+    pub(super) async fn consume_link_row<H: Holder>(
         txn: &AuthTxn<'_, Token, H>,
         clock: &TxnClock,
         found: FoundLink,
