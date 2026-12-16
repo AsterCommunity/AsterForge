@@ -540,7 +540,8 @@ fn open_creation(
                 Err(error) => Err(format!("{error:?}")),
             });
             assert!(sent.is_ok(), "the test waits for the answer");
-            created?;
+            // Kept until the release: a new account's witness holds its row.
+            let _created = created?;
             let _released = released.take().expect("one release").await;
             Err::<(), _>(Ended::RolledBack)
         })
