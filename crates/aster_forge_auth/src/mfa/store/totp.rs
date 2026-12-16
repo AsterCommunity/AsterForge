@@ -264,13 +264,13 @@ impl MfaStore {
     /// [`MfaStoreError::SecretUnreadable`], [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`]. The attempt stays counted; return the error from the
     /// transaction callback so the transaction rolls back.
-    pub(crate) async fn verify_totp_in(
+    pub(crate) fn verify_totp_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
         budget: &SecondFactorBudget,
         code: &str,
-    ) -> Result<SecondFactorOutcome> {
-        Self::verify_totp_row(txn, &self.keys, &self.clock, budget, code).await
+    ) -> impl Future<Output = Result<SecondFactorOutcome>> {
+        Self::verify_totp_row(txn, &self.keys, &self.clock, budget, code)
     }
 
     /// [`Self::verify_totp_in`] with the store's clock as a [`TxnClock`]: it reads only after

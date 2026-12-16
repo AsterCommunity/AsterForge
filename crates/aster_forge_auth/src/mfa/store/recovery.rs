@@ -97,13 +97,13 @@ impl MfaStore {
     /// [`MfaStoreError::Budget`],
     /// [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`].
-    pub(crate) async fn use_recovery_code_in(
+    pub(crate) fn use_recovery_code_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
         budget: &SecondFactorBudget,
         input: &str,
-    ) -> Result<SecondFactorOutcome> {
-        Self::use_recovery_code_row(txn, &self.clock, budget, input).await
+    ) -> impl Future<Output = Result<SecondFactorOutcome>> {
+        Self::use_recovery_code_row(txn, &self.clock, budget, input)
     }
 
     /// [`Self::use_recovery_code_in`] with the store's clock as a [`TxnClock`]: it reads only

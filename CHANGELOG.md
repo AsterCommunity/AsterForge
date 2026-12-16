@@ -2305,13 +2305,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   a helper that drops the witness (`Locked::into_row`) before the reading no longer compiles.
   `Inserted::stamp` takes `&TxnClock`, and so do Forge's own lock-taking internals in
   `aster_forge_auth`, `aster_forge_config`, `aster_forge_mail`, `aster_forge_tasks` and
-  `aster_forge_audit` (the functions that are handed a clock). A store method that takes a
-  lock passes `&self.clock` to a function without `self` that locks and reads (#852: the
-  task queue's executor, fence and claim; the MFA store; the verification tokens and
+  `aster_forge_audit` (the functions that are handed a clock). In a store, the reading after
+  a lock is made by a function without `self` that gets `&self.clock` as `&TxnClock` (#852:
+  the task queue's executor, fence and claim; the MFA store; the verification tokens and
   cooldowns; the external sign-in flows and identities; invitations), so `now_unlocked` does
-  not compile there either. The store keeps its `Clock` for its unlocked readings, so the
-  method around that call, and a closure that captures a `Clock`, are left to the shared CI
-  guard. No public signature changes. Product adoption: callers that pass `&Clock` are unaffected (deref
+  not compile there either. The store keeps its `Clock` for its unlocked readings, so the rest
+  of a store method's body, and a closure that captures a `Clock`, are left to the shared CI
+  guard. #852 changes no public signature. Product adoption: callers that pass `&Clock` are unaffected (deref
   coercion); a product's own lock-taking functions should take `&TxnClock` too, and a call of
   `Clock::now` written with the path (`Clock::now(&clock, &row)`) becomes
   `TxnClock::now(&clock, &row)`.

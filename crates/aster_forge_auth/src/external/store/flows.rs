@@ -315,13 +315,13 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
-    pub(crate) async fn consume_login_in<H: crate::stage::Holder>(
+    pub(crate) fn consume_login_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
         state: &StateHash,
         binding: &BrowserBinding,
-    ) -> Result<Option<LoginFlow>> {
-        Self::consume_login_row(txn, &self.clock, state, binding).await
+    ) -> impl Future<Output = Result<Option<LoginFlow>>> {
+        Self::consume_login_row(txn, &self.clock, state, binding)
     }
 
     /// [`Self::consume_login_in`] with the store's clock as a [`TxnClock`]: it reads only after

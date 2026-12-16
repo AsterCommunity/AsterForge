@@ -126,15 +126,14 @@ impl VerificationTokenStore {
     /// # Errors
     ///
     /// `AccountNotHeld` for a subject the transaction does not hold, `Clock` and `Database`.
-    pub(crate) async fn consume_account_code_in<S>(
+    pub(crate) fn consume_account_code_in<S>(
         &self,
         txn: &AuthTxn<'_, S, AccountHeld>,
         purpose: &VerificationPurpose,
         subject: &VerificationSubject,
         input: &str,
-    ) -> Result<CodeVerdict> {
+    ) -> impl Future<Output = Result<CodeVerdict>> {
         Self::consume_account_code_row(txn, &self.code_key, &self.clock, purpose, subject, input)
-            .await
     }
 
     /// [`Self::consume_account_code_in`] with the store's clock as a [`TxnClock`]: it reads only

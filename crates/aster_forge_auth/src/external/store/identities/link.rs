@@ -213,14 +213,14 @@ impl ExternalIdentityStore {
     /// [`ExternalAuthStoreError::InvalidEntry`] for a snapshot over 255 bytes or with a control
     /// character (nothing written); [`ExternalAuthStoreError::Clock`] and
     /// [`ExternalAuthStoreError::Database`].
-    pub(crate) async fn sign_in_in<H: crate::stage::Holder>(
+    pub(crate) fn sign_in_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Identity, H>,
         found: &ExternalIdentity,
         provider: ProviderId,
         profile: ProfileSnapshot<'_>,
-    ) -> Result<SignIn> {
-        Self::sign_in_row(txn, &self.clock, found, provider, profile).await
+    ) -> impl Future<Output = Result<SignIn>> {
+        Self::sign_in_row(txn, &self.clock, found, provider, profile)
     }
 
     /// [`Self::sign_in_in`] with the store's clock as a [`TxnClock`]: it reads only after the

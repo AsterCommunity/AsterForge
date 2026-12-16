@@ -410,14 +410,14 @@ impl TaskStore {
     /// not decode (also one the driver cannot read; nothing is written, and the next claim or
     /// purge that meets it quarantines it), and [`TaskStoreError::Database`] for a failed
     /// statement.
-    pub(crate) async fn apply_in(
+    pub(crate) fn apply_in(
         &self,
         txn: &impl InTransaction,
         namespace: &ReverseDns,
         id: i64,
         change: &TaskChange<'_>,
-    ) -> Result<Applied> {
-        Self::apply_row(txn, &self.clock, namespace, id, change).await
+    ) -> impl Future<Output = Result<Applied>> {
+        Self::apply_row(txn, &self.clock, namespace, id, change)
     }
 
     /// [`Self::apply_in`] with the store's clock as a [`TxnClock`]: it reads only after the
@@ -479,14 +479,14 @@ impl TaskStore {
     /// # Errors
     ///
     /// As [`Self::apply_in`].
-    pub(crate) async fn fence_in(
+    pub(crate) fn fence_in(
         &self,
         txn: &impl InTransaction,
         namespace: &ReverseDns,
         id: i64,
         token: ProcessingToken,
-    ) -> Result<TaskFence> {
-        Self::fence_row(txn, &self.clock, namespace, id, token).await
+    ) -> impl Future<Output = Result<TaskFence>> {
+        Self::fence_row(txn, &self.clock, namespace, id, token)
     }
 
     /// [`Self::fence_in`] with the store's clock as a [`TxnClock`]: it reads only after the

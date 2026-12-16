@@ -112,13 +112,13 @@ impl VerificationTokenStore {
     /// Return the error from the callback so the transaction rolls back; a timeout around this
     /// call too (see the type's docs), or the commit could keep a dead placeholder row.
     /// Codes are written the same way (`reissue_code_in`).
-    pub(crate) async fn mail_link_in<H: Holder>(
+    pub(crate) fn mail_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
         plan: LinkPlan,
         lifetime: Lifetime,
-    ) -> Result<IssuedLink> {
-        Self::mail_link_row(txn, &self.link_key, &self.clock, plan, lifetime).await
+    ) -> impl Future<Output = Result<IssuedLink>> {
+        Self::mail_link_row(txn, &self.link_key, &self.clock, plan, lifetime)
     }
 
     /// [`Self::mail_link_in`] with the store's clock as a [`TxnClock`]: it reads only after the
@@ -241,12 +241,12 @@ impl VerificationTokenStore {
     /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) when the link is for an account the
     /// transaction does not hold; [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub(crate) async fn consume_link_in<H: Holder>(
+    pub(crate) fn consume_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
         found: FoundLink,
-    ) -> Result<Option<VerificationRecord>> {
-        Self::consume_link_row(txn, &self.clock, found).await
+    ) -> impl Future<Output = Result<Option<VerificationRecord>>> {
+        Self::consume_link_row(txn, &self.clock, found)
     }
 
     /// [`Self::consume_link_in`] with the store's clock as a [`TxnClock`]: it reads only after

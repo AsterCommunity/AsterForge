@@ -35,13 +35,15 @@
 //! parameter stays `&Clock` only where no witness can be passed (a reading before the lock, or a
 //! lock taken by a raw statement, #622), with a comment saying why.
 //!
-//! **A store method that takes a lock does the locked work in a function given `&TxnClock`**
-//! (#852): the store holds a [`Clock`], since most stores also read without a lock (a
-//! `SKIP LOCKED` claim, a cleanup), so the method passes `&self.clock` to a function without
-//! `self` (an associated function of the store, or a free one) that locks and then reads, where
-//! `now_unlocked` does not exist. The types don't reach the method around that call, nor a
-//! closure that captures a [`Clock`]: an unlocked reading added there still compiles, and the
-//! shared CI guard (aster-automation #48) covers it.
+//! **In a store, the reading after a lock is made where only `&TxnClock` is visible** (#852):
+//! the store holds a [`Clock`], since most stores also read without a lock (a `SKIP LOCKED`
+//! claim, a cleanup), so a method that takes a lock passes `&self.clock` to a function without
+//! `self` that reads after it: an associated function of the store that does the locked work, a
+//! helper that locks and returns the reading, or
+//! [`Inserted::stamp`](crate::lock::Inserted::stamp). There `now_unlocked` does not exist. The
+//! types don't reach the rest of the method's body, nor a closure that captures a [`Clock`]: an
+//! unlocked reading added there still compiles, and the shared CI guard (aster-automation #48)
+//! covers it.
 //!
 //! ```
 //! use aster_forge_db::clock::{Clock, TxnClock, WaitBound};

@@ -231,12 +231,12 @@ impl AccountStore {
     }
 
     /// Locks the invitation `id` and reads the clock after the lock; `None` when there is none.
-    pub(crate) async fn lock_invitation_in(
+    pub(crate) fn lock_invitation_in(
         &self,
         txn: &impl InTransaction,
         id: InvitationId,
-    ) -> Result<Option<LockedInvitation>> {
-        Self::lock_invitation_row(txn, self.clock(), id).await
+    ) -> impl Future<Output = Result<Option<LockedInvitation>>> {
+        Self::lock_invitation_row(txn, self.clock(), id)
     }
 
     /// [`Self::lock_invitation_in`] with the store's clock as a [`TxnClock`]: it reads only
