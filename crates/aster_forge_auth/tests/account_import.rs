@@ -549,66 +549,31 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
     .expect("registration")
 }
 
-async fn contract(backend: Backend) {
-    every_row_becomes_its_account(backend).await;
-    unconfirmed_accounts_are_listed(backend).await;
-    public_ids_come_from_the_legacy_column(backend).await;
-    a_refusal_lists_every_value_and_changes_nothing(backend).await;
-    the_proposed_fixes_make_the_rows_importable(backend).await;
-    a_fix_refuses_what_the_import_would(backend).await;
-    the_migration_error_lists_refusals_without_addresses(backend).await;
-    configured_names_are_plain_lowercase_identifiers(backend).await;
-    new_ids_continue_after_the_high_water_mark(backend).await;
-    a_rerun_copies_the_legacy_table_again(backend).await;
-    a_moved_table_is_left_alone(backend).await;
-    an_import_stopped_at_any_step_completes_on_a_rerun(backend).await;
-    a_later_step_makes_the_account_table_the_truth(backend).await;
-    many_rows_take_several_statements(backend).await;
-    a_higher_account_counter_is_kept(backend).await;
-    the_profile_table_keeps_every_key(backend).await;
-    a_reshape_refuses_what_it_cannot_carry(backend).await;
-    foreign_key_checks_come_back_after_a_failed_modify(backend).await;
-    only_indexes_on_kept_columns_survive(backend).await;
-    both_postgres_id_forms_lose_their_counter(backend).await;
-    the_sqlite_rebuild_refuses_what_it_would_lose(backend).await;
-    mysql_refuses_keys_it_cannot_keep(backend).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_account_import() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_account_import() {
-    contract(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_account_import() {
-    contract(Backend::MySql).await;
-}
-
-// The adoption's kill matrix, apart from the contract so it can be run on its own.
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_adoption_killed() {
-    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Sqlite)).await;
-    an_adoption_killed_in_the_migration_run_completes(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_adoption_killed() {
-    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Postgres)).await;
-    an_adoption_killed_in_the_migration_run_completes(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_adoption_killed() {
-    Box::pin(an_adoption_killed_at_any_step_completes(Backend::MySql)).await;
-    an_adoption_killed_in_the_migration_run_completes(Backend::MySql).await;
+database_support::backend_tests! {
+    every: [
+        every_row_becomes_its_account,
+        unconfirmed_accounts_are_listed,
+        public_ids_come_from_the_legacy_column,
+        a_refusal_lists_every_value_and_changes_nothing,
+        the_proposed_fixes_make_the_rows_importable,
+        a_fix_refuses_what_the_import_would,
+        the_migration_error_lists_refusals_without_addresses,
+        configured_names_are_plain_lowercase_identifiers,
+        new_ids_continue_after_the_high_water_mark,
+        a_rerun_copies_the_legacy_table_again,
+        a_moved_table_is_left_alone,
+        an_import_stopped_at_any_step_completes_on_a_rerun,
+        a_later_step_makes_the_account_table_the_truth,
+        many_rows_take_several_statements,
+        a_higher_account_counter_is_kept,
+        the_profile_table_keeps_every_key,
+        a_reshape_refuses_what_it_cannot_carry,
+        foreign_key_checks_come_back_after_a_failed_modify,
+        only_indexes_on_kept_columns_survive,
+        both_postgres_id_forms_lose_their_counter,
+        the_sqlite_rebuild_refuses_what_it_would_lose,
+        mysql_refuses_keys_it_cannot_keep,
+        an_adoption_killed_at_any_step_completes,
+        an_adoption_killed_in_the_migration_run_completes,
+    ],
 }

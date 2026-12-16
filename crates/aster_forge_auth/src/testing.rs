@@ -34,6 +34,9 @@ use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_produc
 #[cfg(feature = "external")]
 use aster_forge_utils::time::TimeSource;
 
+mod backend_tests;
+pub(crate) use backend_tests::backend_tests;
+
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Backend {

@@ -8,6 +8,11 @@ use aster_forge_test::database::TestDatabase;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
+// The unit tests' macro, one file for both.
+#[path = "../../src/testing/backend_tests.rs"]
+mod backend_tests;
+pub(crate) use backend_tests::backend_tests;
+
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug)]
 pub enum Backend {

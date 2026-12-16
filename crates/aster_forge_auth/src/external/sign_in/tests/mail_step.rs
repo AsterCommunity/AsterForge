@@ -125,7 +125,7 @@ pub(super) async fn flow_times(world: &World, link: &PendingLink) -> (i64, i64) 
 /// A confirmed mail with no account behind it creates the account, proven by its mailbox and
 /// without a password, links the identity and signs it in: under either account creation. The
 /// ask keeps the flow alive 15 minutes and mails the address, naming the pending sign-in.
-async fn a_confirmed_mail_creates_the_account(backend: Backend) {
+pub(super) async fn a_confirmed_mail_creates_the_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     for (subject, email, creation) in [
@@ -179,7 +179,7 @@ async fn a_confirmed_mail_creates_the_account(backend: Backend) {
 
 /// An address with an account: its owner signs in to link, and the mailbox links nothing; once
 /// the flow is declined, nothing.
-async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
+pub(super) async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let link = pending(&world, "o1", "user3@example.com").await;
@@ -222,7 +222,7 @@ async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
 /// What the ask refuses and limits: another browser, not an address, outside the domain list, an
 /// off provider (each writing nothing); the identity's allowance (429) and, silently, the
 /// address's (no mail).
-async fn the_ask_is_refused_and_limited(backend: Backend) {
+pub(super) async fn the_ask_is_refused_and_limited(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let link = pending(&world, "r1", "fay@mail.example").await;
@@ -299,7 +299,7 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
 
 /// The confirmation: elsewhere, for another flow, or a declined one, "paste it in the starting
 /// window"; registration closed, refused and nothing created.
-async fn the_confirmation_is_refused(backend: Backend) {
+pub(super) async fn the_confirmation_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let link = pending(&world, "c1", "gus@mail.example").await;
@@ -374,7 +374,7 @@ async fn the_confirmation_is_refused(backend: Backend) {
 /// At the cap the token store may read the clock after the flow's new expiry (its own reading):
 /// the link would outlive the flow, so the ask answers "start again", never an error, and writes
 /// nothing (N3).
-async fn the_ask_at_the_cap_starts_again(backend: Backend) {
+pub(super) async fn the_ask_at_the_cap_starts_again(backend: Backend) {
     let (database, db) = backend.open().await;
     let now = aster_forge_db::clock::Clock::new(Arc::new(SystemClock) as Arc<dyn TimeSource>)
         .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
@@ -415,7 +415,7 @@ impl Rejection for MailStepConfirmation {
 /// The ask's link is on the configured origin the request named; with no public origin
 /// configured the ask is refused before it reads anything: the flow is not kept alive, and no
 /// link, allowance slot or mail is written.
-async fn the_ask_links_on_the_requests_origin_or_is_refused(backend: Backend) {
+pub(super) async fn the_ask_links_on_the_requests_origin_or_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let link = pending(&world, "o1", "fay@mail.example").await;
@@ -473,13 +473,4 @@ async fn the_ask_links_on_the_requests_origin_or_is_refused(backend: Backend) {
     assert_eq!(mails(&world).len(), 1);
     world.db.close().await.expect("close");
     database.cleanup().await;
-}
-
-pub(super) async fn contract(backend: Backend) {
-    Box::pin(a_confirmed_mail_creates_the_account(backend)).await;
-    Box::pin(the_ask_links_on_the_requests_origin_or_is_refused(backend)).await;
-    Box::pin(an_address_with_an_account_signs_in_to_link(backend)).await;
-    Box::pin(the_ask_is_refused_and_limited(backend)).await;
-    Box::pin(the_confirmation_is_refused(backend)).await;
-    Box::pin(the_ask_at_the_cap_starts_again(backend)).await;
 }

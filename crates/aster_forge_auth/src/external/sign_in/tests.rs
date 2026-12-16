@@ -83,6 +83,42 @@ mod mail_step;
 mod race;
 mod start;
 
+use callback::{
+    a_callback_is_taken_once_in_its_browser, a_signed_in_callback_sets_the_session_cookies,
+};
+use clearing::{
+    a_replayed_callback_clears_only_a_spent_cookie, an_expired_login_flow_clears_its_cookie,
+    steps_that_wrote_nothing_clear_only_a_spent_flow,
+};
+use cookie::{
+    a_callback_decided_after_the_deadline_starts_again, a_creation_past_the_deadline_starts_again,
+    the_cookie_outlives_every_step_that_checks_it, the_link_page_at_the_last_microsecond,
+    the_newest_cookie_is_checked,
+};
+use deletion::a_deletion_removes_the_accounts_identities;
+use judged::{
+    a_linked_identity_of_an_unavailable_account_is_refused, a_new_identity_is_judged,
+    a_taken_address_is_judged_again, exhausted_usernames_answer_try_again,
+    the_creation_judges_again,
+};
+use link::{
+    a_provider_sign_in_waits_for_the_review, a_recent_session_links,
+    the_account_and_the_flow_must_allow_it, the_link_is_refused,
+    the_snapshot_follows_and_never_links,
+};
+use mail_step::{
+    a_confirmed_mail_creates_the_account, an_address_with_an_account_signs_in_to_link,
+    the_ask_at_the_cap_starts_again, the_ask_is_refused_and_limited,
+    the_ask_links_on_the_requests_origin_or_is_refused, the_confirmation_is_refused,
+};
+#[cfg(feature = "database-container-tests")]
+use race::{
+    a_provider_deleted_after_a_plain_read_keeps_no_identity,
+    a_provider_deleted_during_a_sign_in_keeps_no_identity,
+    an_identity_linked_meanwhile_signs_in_through_the_link, two_first_callbacks_create_one_account,
+};
+use start::{debug_shows_no_state, the_started_cookie_is_forges_and_each_start_names_its_own};
+
 /// The provider the scenarios sign in through.
 const PROVIDER: ProviderId = ProviderId::new(1);
 
@@ -879,79 +915,47 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     database.cleanup().await;
 }
 
-async fn contract(backend: Backend) {
-    Box::pin(start::debug_shows_no_state(backend)).await;
-    Box::pin(a_vouched_address_creates_the_account(backend)).await;
-    Box::pin(judged::a_new_identity_is_judged(backend)).await;
-    Box::pin(a_linked_identity_is_judged(backend)).await;
-    Box::pin(judged::a_linked_identity_of_an_unavailable_account_is_refused(backend)).await;
-    Box::pin(callback::a_callback_is_taken_once_in_its_browser(backend)).await;
-    Box::pin(callback::a_signed_in_callback_sets_the_session_cookies(
-        backend,
-    ))
-    .await;
-    Box::pin(judged::the_creation_judges_again(backend)).await;
-    Box::pin(judged::a_taken_address_is_judged_again(backend)).await;
-    Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;
-    Box::pin(mail_step::contract(backend)).await;
-    Box::pin(link::contract(backend)).await;
-    Box::pin(deletion::contract(backend)).await;
-    Box::pin(cookie::the_cookie_outlives_every_step_that_checks_it(
-        backend,
-    ))
-    .await;
-    Box::pin(cookie::the_link_page_at_the_last_microsecond(backend)).await;
-    Box::pin(cookie::the_newest_cookie_is_checked(backend)).await;
-    Box::pin(cookie::a_callback_decided_after_the_deadline_starts_again(
-        backend,
-    ))
-    .await;
-    Box::pin(start::the_started_cookie_is_forges_and_each_start_names_its_own(backend)).await;
-    Box::pin(cookie::a_creation_past_the_deadline_starts_again(backend)).await;
-    Box::pin(clearing::a_replayed_callback_clears_only_a_spent_cookie(
-        backend,
-    ))
-    .await;
-    Box::pin(clearing::an_expired_login_flow_clears_its_cookie(backend)).await;
-    Box::pin(clearing::steps_that_wrote_nothing_clear_only_a_spent_flow(
-        backend,
-    ))
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_sign_in() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_sign_in() {
-    contract(Backend::Postgres).await;
-    Box::pin(race::two_first_callbacks_create_one_account(
-        Backend::Postgres,
-    ))
-    .await;
-    Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::Postgres)).await;
-    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
-        Backend::Postgres,
-    ))
-    .await;
-    Box::pin(race::a_provider_deleted_after_a_plain_read_keeps_no_identity(Backend::Postgres))
-        .await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_sign_in() {
-    contract(Backend::MySql).await;
-    Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
-    Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::MySql)).await;
-    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
-        Backend::MySql,
-    ))
-    .await;
-    Box::pin(race::a_provider_deleted_after_a_plain_read_keeps_no_identity(Backend::MySql)).await;
+crate::testing::backend_tests! {
+    every: [
+        debug_shows_no_state,
+        a_vouched_address_creates_the_account,
+        a_new_identity_is_judged,
+        a_linked_identity_is_judged,
+        a_linked_identity_of_an_unavailable_account_is_refused,
+        a_callback_is_taken_once_in_its_browser,
+        a_signed_in_callback_sets_the_session_cookies,
+        the_creation_judges_again,
+        a_taken_address_is_judged_again,
+        exhausted_usernames_answer_try_again,
+        a_confirmed_mail_creates_the_account,
+        the_ask_links_on_the_requests_origin_or_is_refused,
+        an_address_with_an_account_signs_in_to_link,
+        the_ask_is_refused_and_limited,
+        the_confirmation_is_refused,
+        the_ask_at_the_cap_starts_again,
+        a_recent_session_links,
+        a_provider_sign_in_waits_for_the_review,
+        the_link_is_refused,
+        the_account_and_the_flow_must_allow_it,
+        the_snapshot_follows_and_never_links,
+        a_deletion_removes_the_accounts_identities,
+        the_cookie_outlives_every_step_that_checks_it,
+        the_link_page_at_the_last_microsecond,
+        the_newest_cookie_is_checked,
+        a_callback_decided_after_the_deadline_starts_again,
+        the_started_cookie_is_forges_and_each_start_names_its_own,
+        a_creation_past_the_deadline_starts_again,
+        a_replayed_callback_clears_only_a_spent_cookie,
+        an_expired_login_flow_clears_its_cookie,
+        steps_that_wrote_nothing_clear_only_a_spent_flow,
+    ],
+    // The races, with row locks a second connection can see.
+    servers: [
+        two_first_callbacks_create_one_account,
+        an_identity_linked_meanwhile_signs_in_through_the_link,
+        a_provider_deleted_during_a_sign_in_keeps_no_identity,
+        a_provider_deleted_after_a_plain_read_keeps_no_identity,
+    ],
 }
 
 /// The test product's mail-step page.

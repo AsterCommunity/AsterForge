@@ -20,6 +20,14 @@ use aster_forge_api::PageLimit;
 #[path = "invitations/races.rs"]
 mod races;
 
+#[cfg(feature = "database-container-tests")]
+use races::{
+    a_revocation_meanwhile_rolls_the_acceptance_back,
+    an_invitation_expiring_while_awaited_is_not_accepted,
+    an_issue_waiting_for_another_finds_the_minute_taken,
+    two_acceptances_of_one_link_create_one_account,
+};
+
 /// The invitations' lifetime here: the policy's default, seven days.
 const LIFETIME: i64 = 604_800;
 
@@ -545,20 +553,6 @@ async fn the_list_pages_newest_first(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The invitations (#683): their own tests beside the flows' contracts, so each runs in its own
-/// test thread's stack.
-async fn contract(backend: Backend) {
-    Box::pin(an_accepted_invitation_proves_the_address(backend)).await;
-    Box::pin(a_new_invitation_supersedes_and_a_revocation_ends(backend)).await;
-    Box::pin(taken_expired_and_allowance(backend)).await;
-    Box::pin(a_taken_name_keeps_the_invitation(backend)).await;
-    Box::pin(password_sign_in_off_refuses_invitations(backend)).await;
-    Box::pin(the_list_pages_newest_first(backend)).await;
-    Box::pin(an_address_of_any_live_account_is_taken(backend)).await;
-    Box::pin(five_invitations_a_day(backend)).await;
-    Box::pin(the_product_decides_who_may_invite(backend)).await;
-}
-
 /// `issue_invitation_in`: 4528 bytes reached on 1.95.0 (stable 1.100: 4416; 6840 before #759's
 /// lock primitives). It nests in a product's handler, as `create_account_in` does; its mail is
 /// boxed inside, its refusal's audit is not (as `create_account_in`'s isn't).
@@ -568,6 +562,7 @@ const ISSUE: usize = 4600;
 const ACCEPT: usize = 5720;
 
 /// The futures a product's handler nests fit the stack budget (see `stack.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_invitation_futures_fit_the_stack_budget() {
     let (database, db) = Backend::Sqlite.open().await;
     let world = world(db).await;
@@ -615,24 +610,25 @@ async fn the_invitation_futures_fit_the_stack_budget() {
     database.cleanup().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_invitations() {
-    Box::pin(contract(Backend::Sqlite)).await;
-    Box::pin(the_invitation_futures_fit_the_stack_budget()).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_invitations() {
-    Box::pin(contract(Backend::Postgres)).await;
-    Box::pin(races::races(Backend::Postgres)).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_invitations() {
-    Box::pin(contract(Backend::MySql)).await;
-    Box::pin(races::races(Backend::MySql)).await;
+database_support::backend_tests! {
+    every: [
+        an_accepted_invitation_proves_the_address,
+        a_new_invitation_supersedes_and_a_revocation_ends,
+        taken_expired_and_allowance,
+        a_taken_name_keeps_the_invitation,
+        password_sign_in_off_refuses_invitations,
+        the_list_pages_newest_first,
+        an_address_of_any_live_account_is_taken,
+        five_invitations_a_day,
+        the_product_decides_who_may_invite,
+    ],
+    // The races, with row locks a second connection can see.
+    servers: [
+        a_revocation_meanwhile_rolls_the_acceptance_back,
+        two_acceptances_of_one_link_create_one_account,
+        an_invitation_expiring_while_awaited_is_not_accepted,
+        an_issue_waiting_for_another_finds_the_minute_taken,
+    ],
 }
 
 /// An address held by any live account is not invited (47, #747): a disabled one, and one awaiting

@@ -122,7 +122,8 @@ async fn invite(
 /// `external::sign_in::tests::mail_step`). A request naming
 /// no configured origin (a forged `Host`, the other origin over another scheme) gets the first;
 /// a default port names the origin without one.
-pub(super) async fn every_link_points_at_the_origin_its_request_named() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_link_points_at_the_origin_its_request_named() {
     let (database, world) = sqlite_world().await;
     for id in 1..=4 {
         seed(&world.db, id, "assumed", "active").await;
@@ -205,7 +206,8 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
 /// held at the product's profile lock, the second waiting for the writer lock), a third request
 /// waits in the queue while the policy's origins are replaced, and its link keeps the origin it
 /// was given.
-pub(super) async fn a_queued_link_keeps_its_origin_across_a_policy_change() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_link_keeps_its_origin_across_a_policy_change() {
     let (database, world) = sqlite_world().await;
     for id in 1..=3 {
         seed(&world.db, id, "assumed", "active").await;
@@ -248,7 +250,8 @@ pub(super) async fn a_queued_link_keeps_its_origin_across_a_policy_change() {
 /// `invitations`), and an
 /// email change and its resend (no pending address, no allowance slot). An assumed registration
 /// mails nothing and goes on.
-pub(super) async fn no_origin_refuses_every_link_and_writes_nothing() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_origin_refuses_every_link_and_writes_nothing() {
     let (database, world) = sqlite_world().await;
     seed(&world.db, 1, "assumed", "active").await;
     seed(&world.db, 5, "proven", "active").await;
