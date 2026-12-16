@@ -210,6 +210,22 @@ pub(crate) async fn lock_factor(
         .map_err(database)
 }
 
+/// Whether `account` has an active TOTP, by a plain read in the transaction that holds the
+/// account's lock: every write of a factor row's secret while the product runs holds that lock
+/// too (the `Mfa` stage comes after it), so the answer can't change before the transaction ends.
+/// `TotpImport` writes without it, as a product migration before the service starts. For a check made at
+/// the account's stage, before its writes (the password change, #861).
+pub(crate) async fn totp_active_in(
+    txn: &impl sea_orm::ConnectionTrait,
+    account: AccountId,
+) -> Result<bool> {
+    Ok(totp_factor::Entity::find_by_id(account.get())
+        .one(txn)
+        .await
+        .map_err(database)?
+        .is_some_and(|row| row.secret_envelope.is_some()))
+}
+
 /// The `UPDATE` of the factor row of `account`, by its full primary key, to which a caller adds
 /// its columns and any fence. #543's one-row exemption: every caller runs it in its auth
 /// transaction on the row [`lock_factor`] or [`ensure_factor`] locked (the `Mfa` stage's lock), so

@@ -188,6 +188,49 @@ pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
     close(database, db).await;
 }
 
+/// What `live` shows of recency (#861, `LiveRequest::recent_until`) is what the lock decides at
+/// the same instant: the window's end, `signed_in_at + RECENT_SIGN_IN`, inside the window and at
+/// its edge either way, and `None` past it.
+pub(super) async fn the_recency_shown_is_the_locks(backend: Backend) {
+    let (database, db, store, clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (tokens, _) = live_session(&db, &alice, T0).await;
+    let end = at(T0 + 600);
+    for (now, shown) in [
+        (T0, Some(end)),
+        (T0 + 599, Some(end)),
+        (T0 + 600, Some(end)),
+        (T0 + 601, None),
+        (T0 - 600, Some(end)),
+        (T0 - 601, None),
+    ] {
+        // The session store's clock at `now`; its access token verified when it was issued.
+        let ready = migrate(&db, Arc::new(ManualClock::new(at(now))))
+            .await
+            .expect("migrate");
+        let sessions = Sessions::connect(&ready, session_tokens(T0))
+            .await
+            .expect("session store");
+        let live = sessions
+            .live(&tokens.access_token)
+            .await
+            .expect("read")
+            .expect("live");
+        assert_eq!(live.recent_until(), shown, "shown at {}", now - T0);
+        clock.set(at(now));
+        let session = SessionProof::new(&live).expect("a session");
+        assert_eq!(
+            in_session(&db, &store, &session, Recency::Recent)
+                .await
+                .is_some(),
+            shown.is_some(),
+            "the lock at {}",
+            now - T0
+        );
+    }
+    close(database, db).await;
+}
+
 /// Holds the row lock on account `id` on `holder`: `FOR UPDATE` in an open transaction.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn hold_the_account(

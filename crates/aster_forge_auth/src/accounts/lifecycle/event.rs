@@ -53,7 +53,8 @@ pub enum Event<'a> {
     /// A batch of administrative changes (`AccountFlows::administer_in`).
     Administer(AdminBatch<'a>),
     /// The owner changes their own password (`AccountFlows::change_password`), in the session the
-    /// change came in, which the session lock judged live and recent.
+    /// change came in, which the session lock judged live, after the current password was
+    /// verified.
     ChangeOwnPassword {
         /// The new password, which met the policy.
         password: &'a NewPasswordHash,

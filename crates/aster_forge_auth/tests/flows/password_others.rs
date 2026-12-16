@@ -1,10 +1,13 @@
 //! What a password change ends besides the other browser sessions (review-649): a launcher's
 //! bearer session, a sign-in waiting for its second factor, and the old pair's refresh token; and
-//! what a stale session's attempt does not spend.
+//! a session older than a recent sign-in, which proves itself with the current password.
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::flows::PasswordChange;
-use aster_forge_auth::sessions::{BearerIssue, BearerSessions, Refresh, RefreshRefusal, Sessions};
+use aster_forge_auth::sessions::{
+    BearerIssue, BearerSessions, Recency, Refresh, RefreshRefusal, SessionLock, SessionProof,
+    Sessions,
+};
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SignInLock};
 #[cfg(feature = "mfa")]
 use aster_forge_auth::{
@@ -20,9 +23,15 @@ use sea_orm_migration::SchemaManager;
 use super::admin::{LIFETIMES, complete, find_account, sessions};
 #[cfg(feature = "mfa")]
 use super::admin::{budget, mfa, step};
-use super::password::{CURRENT, NEW, change, change_by, proof, with_password};
+#[cfg(not(feature = "mfa"))]
+use super::password::change;
+use super::password::{CURRENT, NEW, change_by, proof, with_password};
 use super::reset::signs_in;
 use super::*;
+#[cfg(feature = "mfa")]
+use super::{access_review::totp_code, password::change_with};
+#[cfg(feature = "mfa")]
+use aster_forge_auth::sign_in::ReverifyInput;
 
 #[cfg(feature = "mfa")]
 /// Gives `id` an active TOTP factor, as a product's import writes one.
@@ -46,7 +55,7 @@ pub(super) async fn with_totp(world: &World, id: i64) {
 }
 
 /// A browser session of `id` signed in with a passkey (both factors): its pair.
-async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
+pub(super) async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
     let factor = FirstFactor::passkey(
         &find_account(world, id).await,
         PasskeyVerification::UserVerified,
@@ -160,9 +169,19 @@ pub(super) async fn a_change_ends_every_other_way_in(backend: Backend) {
     #[cfg(feature = "mfa")]
     assert!(continues(&world, &sessions, &code_asked).await, "before");
     let (flows, _worker) = world.flows();
-    let PasswordChange::Changed(issued) =
-        change(&flows, &sessions, &this.access_token, CURRENT, NEW).await
-    else {
+    // A TOTP account changes it with its code too (#861).
+    #[cfg(feature = "mfa")]
+    let changed = change_with(
+        &flows,
+        &sessions,
+        &proof(&sessions, &this.access_token).await,
+        ReverifyInput::Totp(&totp_code(b"12345678901234567890", T0)),
+        &budget(&world).await,
+    )
+    .await;
+    #[cfg(not(feature = "mfa"))]
+    let changed = change(&flows, &sessions, &this.access_token, CURRENT, NEW).await;
+    let PasswordChange::Changed(issued) = changed else {
         panic!("changed");
     };
     let carried = issued.into_tokens();
@@ -210,9 +229,11 @@ pub(super) async fn a_change_ends_every_other_way_in(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A stale session is told to sign in again before its password is checked: its wrong passwords
-/// spend none of the owner's sign-in backoff (three would start one).
-pub(super) async fn a_stale_session_spends_no_backoff(backend: Backend) {
+/// A session signed in longer than `RECENT_SIGN_IN` ago changes the password with the current
+/// one, without a confirmation first (#861). Its wrong passwords are counted by the sign-in
+/// backoff like a sign-in's: three start a wait, which refuses even the right one until it
+/// passes, and nothing is written until then.
+pub(super) async fn a_stale_session_proves_itself_with_the_current_password(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 36, "proven", "active").await;
@@ -222,18 +243,56 @@ pub(super) async fn a_stale_session_spends_no_backoff(backend: Backend) {
     let asked = proof(&sessions, &this.access_token).await;
     let (flows, _worker) = world.flows();
     world.clock.set(at(T0 + 11 * 60));
-    for _ in 0..4 {
+    for _ in 0..3 {
         assert_eq!(
             change_by(&flows, &sessions, &asked, "not the password", NEW)
                 .await
                 .as_str(),
-            "sign_in_again"
+            "wrong_password"
         );
     }
     assert!(
-        signs_in(&world, "user36", CURRENT).await,
-        "no backoff: the stale attempts were never counted"
+        matches!(
+            change_by(&flows, &sessions, &asked, CURRENT, NEW).await,
+            PasswordChange::Backoff { .. }
+        ),
+        "three wrong passwords start the sign-in backoff"
     );
+    assert_eq!(
+        find_account(&world, 36).await.session_version().value(),
+        1,
+        "nothing written"
+    );
+    assert!(
+        !signs_in(&world, "user36", CURRENT).await,
+        "the same backoff as a sign-in's"
+    );
+    world.clock.set(at(T0 + 12 * 60));
+    let PasswordChange::Changed(issued) = change_by(&flows, &sessions, &asked, CURRENT, NEW).await
+    else {
+        panic!("a session twelve minutes old changes it with the current password");
+    };
+    assert!(signs_in(&world, "user36", NEW).await, "the new password");
+    // The change records no sign-in: every other recent action still asks for a confirmation.
+    let carried = sessions
+        .live(&issued.into_tokens().access_token)
+        .await
+        .expect("live")
+        .expect("goes on");
+    assert_eq!(carried.recent_until(), None, "still signed in at T0");
+    let session = SessionProof::new(&carried).expect("a full session");
+    let accounts = world.accounts.clone();
+    let held = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        Ok::<_, AccountStoreError>(matches!(
+            accounts
+                .lock_session(auth, &session, Recency::Recent)
+                .await?,
+            SessionLock::Held(_)
+        ))
+    })
+    .await
+    .expect("lock");
+    assert!(!held, "a recent action refuses the stale session");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

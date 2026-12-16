@@ -88,6 +88,8 @@ mod factors;
 mod lock;
 #[cfg(feature = "mfa")]
 mod mfa;
+#[cfg(feature = "mfa")]
+pub(crate) use mfa::InPlaceCheck;
 #[cfg(all(test, feature = "mfa"))]
 mod tests;
 
@@ -541,6 +543,24 @@ impl InPlace {
 
 impl SignInPurpose for InPlace {}
 
+/// What a confirmation in place does with `input` for `account`: also what the password change
+/// takes of its second factor (#861, `MfaStore::check_in_place_in`).
+fn in_place_plan<'a>(account: &Account, input: ReverifyInput<'a>) -> Plan<'a> {
+    match input {
+        ReverifyInput::FirstFactor(factor)
+            if factor.account != account.id()
+                || factor.session_version != account.session_version() =>
+        {
+            Plan::Refuse
+        }
+        ReverifyInput::FirstFactor(factor) => match factor.factors {
+            Factors::Both => Plan::Accept,
+            Factors::FirstOnly => Plan::UnlessTotp,
+        },
+        ReverifyInput::Totp(code) => Plan::Totp(code),
+    }
+}
+
 impl purpose::Complete for InPlace {
     const EMAIL_CODES: bool = false;
     type Input<'a> = ReverifyInput<'a>;
@@ -551,19 +571,7 @@ impl purpose::Complete for InPlace {
     type Ended = ();
 
     fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a> {
-        match input {
-            ReverifyInput::FirstFactor(factor)
-                if factor.account != account.id()
-                    || factor.session_version != account.session_version() =>
-            {
-                Plan::Refuse
-            }
-            ReverifyInput::FirstFactor(factor) => match factor.factors {
-                Factors::Both => Plan::Accept,
-                Factors::FirstOnly => Plan::UnlessTotp,
-            },
-            ReverifyInput::Totp(code) => Plan::Totp(code),
-        }
+        in_place_plan(account, input)
     }
 
     async fn complete(

@@ -29,7 +29,7 @@ use aster_forge_auth::accounts::{
 };
 use aster_forge_auth::credentials::LoginStore;
 use aster_forge_auth::sessions::SessionLock;
-use aster_forge_auth::sessions::{LiveRequest, Recency, Revocation, SessionProof};
+use aster_forge_auth::sessions::{LiveRequest, Recency, Revocation, SessionProof, Sessions};
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
@@ -68,6 +68,7 @@ database_support::backend_tests! {
         a_first_factor_counts_only_at_its_version,
         without_second_factors_a_first_factor_signs_in,
         a_session_is_judged_under_the_lock,
+        the_recency_shown_is_the_locks,
         session_proofs_take_only_what_they_allow,
         a_refreshed_session_is_as_recent_as_its_sign_in,
         restricted_sessions_lock_through_their_own_proof,
@@ -169,7 +170,8 @@ use lists_edges::{
 };
 use locks::{
     a_first_factor_counts_only_at_its_version, a_lock_finds_live_accounts_only,
-    a_session_is_judged_under_the_lock, without_second_factors_a_first_factor_signs_in,
+    a_session_is_judged_under_the_lock, the_recency_shown_is_the_locks,
+    without_second_factors_a_first_factor_signs_in,
 };
 #[cfg(feature = "database-container-tests")]
 use locks::{

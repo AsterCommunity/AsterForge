@@ -11,6 +11,8 @@ use aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES;
 use aster_forge_auth::flows::{AdminOutcome, PasswordChange, PasswordChangeRequest, PasswordReset};
 use aster_forge_auth::sessions::{PasswordChangeProof, SessionProof, Sessions};
 use aster_forge_auth::tokens::Restriction;
+#[cfg(feature = "mfa")]
+use aster_forge_auth::{mfa::SecondFactorBudget, sign_in::ReverifyInput};
 
 use super::admin::{LIFETIMES, administer, find_account, notices, sessions, sign_in};
 use super::reset::{confirm_reset, reset_link, signs_in};
@@ -59,6 +61,8 @@ pub(super) async fn change(
     change_by(flows, sessions, &proof(sessions, token).await, current, new).await
 }
 
+/// Changes the password from the session `proof` proves, with `current` and `new` and no second
+/// factor.
 pub(super) async fn change_by(
     flows: &AccountFlows<Hooks>,
     sessions: &Sessions,
@@ -66,20 +70,80 @@ pub(super) async fn change_by(
     current: &str,
     new: &str,
 ) -> PasswordChange {
+    #[cfg(feature = "mfa")]
+    let budget = roomy_budget().await;
+    send(
+        flows,
+        sessions,
+        PasswordChangeRequest {
+            proof,
+            current,
+            new,
+            source: client("192.0.2.1"),
+            #[cfg(feature = "mfa")]
+            second_factor: None,
+            #[cfg(feature = "mfa")]
+            budget: &budget,
+        },
+    )
+    .await
+}
+
+/// [`change_by`] with a second factor, taking its attempts of `budget`.
+#[cfg(feature = "mfa")]
+pub(super) async fn change_with(
+    flows: &AccountFlows<Hooks>,
+    sessions: &Sessions,
+    proof: &PasswordChangeProof,
+    second_factor: ReverifyInput<'_>,
+    budget: &SecondFactorBudget,
+) -> PasswordChange {
+    send(
+        flows,
+        sessions,
+        PasswordChangeRequest {
+            proof,
+            current: CURRENT,
+            new: NEW,
+            source: client("192.0.2.1"),
+            second_factor: Some(second_factor),
+            budget,
+        },
+    )
+    .await
+}
+
+async fn send(
+    flows: &AccountFlows<Hooks>,
+    sessions: &Sessions,
+    request: PasswordChangeRequest<'_>,
+) -> PasswordChange {
     flows
-        .change_password(
-            sessions,
-            PasswordChangeRequest {
-                proof,
-                current,
-                new,
-                source: client("192.0.2.1"),
-            },
-            LIFETIMES,
-            &"change",
-        )
+        .change_password(sessions, request, LIFETIMES, &"change")
         .await
         .expect("change")
+}
+
+/// A budget no change here empties, on the system clock.
+#[cfg(feature = "mfa")]
+async fn roomy_budget() -> SecondFactorBudget {
+    let limiter = aster_forge_cache::GcraLimiter::new(
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .expect("limiter");
+    SecondFactorBudget::new(
+        limiter,
+        aster_forge_cache::GcraLimitConfig::new(
+            std::num::NonZeroU64::MIN,
+            std::num::NonZeroU32::new(1_000).expect("burst"),
+        )
+        .expect("limit"),
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.change"),
+        aster_forge_cache::GcraFallback::Local,
+    )
 }
 
 /// A link of another purpose (an email change awaiting confirmation), written as the
@@ -239,7 +303,7 @@ pub(super) async fn a_restricted_session_goes_on_unrestricted(backend: Backend) 
 }
 
 /// Every refusal writes nothing: the same password, a wrong current one, a new one outside the
-/// password policy (too long or too short), a sign-in that is not recent.
+/// password policy (too long or too short).
 pub(super) async fn a_refused_change_writes_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -264,16 +328,6 @@ pub(super) async fn a_refused_change_writes_nothing(backend: Backend) {
             expected
         );
     }
-    // The proof from a request made now; the change asked eleven minutes after the sign-in.
-    let asked = proof(&sessions, &token).await;
-    world.clock.set(at(T0 + 11 * 60));
-    assert_eq!(
-        change_by(&flows, &sessions, &asked, CURRENT, NEW)
-            .await
-            .as_str(),
-        "sign_in_again",
-        "a sign-in ten minutes old is not recent"
-    );
     assert_eq!(find_account(&world, 33).await.session_version().value(), 1);
     let revoked = world
         .db
