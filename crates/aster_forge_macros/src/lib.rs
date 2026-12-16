@@ -22,7 +22,13 @@
 /// Declare a string-valued protocol enum with lossless unknown-value handling.
 ///
 /// Generates `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash`, Serde serialization,
-/// deserialization, and owned `String` conversions. Consumers must directly depend
+/// deserialization, owned `String` conversions, and:
+///
+/// - `as_str(&self) -> &str`: a known variant's value, or the retained string of `Unknown`,
+///   borrowed, not rebuilt;
+/// - `Display`, which writes `as_str`.
+///
+/// `as_str` takes the enum's visibility. Consumers must directly depend
 /// on `serde` with its `derive` feature. Known values are exact and case-sensitive;
 /// unknown strings are retained, including empty strings. Only string inputs deserialize.
 /// `Unknown` is reserved, at least one known variant is required, and wire values must
@@ -41,6 +47,18 @@
 /// assert_eq!(Status::from(String::from("future")), Status::Unknown("future".into()));
 /// assert_eq!(serde_json::to_string(&Status::Ready)?, "\"ready\"");
 /// # Ok::<(), serde_json::Error>(())
+/// ```
+///
+/// `as_str` and `Display` borrow the value, for a known variant and for `Unknown`:
+///
+/// ```
+/// use aster_forge_macros::wire_enum;
+/// wire_enum! { pub enum Status { Ready => "ready" } }
+/// assert_eq!(Status::Ready.as_str(), "ready");
+/// assert_eq!(Status::Ready.to_string(), "ready");
+/// let unknown = Status::Unknown("future".into());
+/// assert_eq!(unknown.as_str(), "future");
+/// assert_eq!(unknown.to_string(), "future");
 /// ```
 ///
 /// Duplicate wire values are compile errors:
@@ -86,6 +104,23 @@ macro_rules! wire_enum {
             $($(#[$variant_meta])* $variant,)+
             /// Unrecognized wire string, retained verbatim.
             Unknown(::std::string::String),
+        }
+
+        impl $name {
+            /// The wire value: a known variant's value, or the string `Unknown` retained.
+            #[must_use]
+            $visibility fn as_str(&self) -> &::core::primitive::str {
+                match self {
+                    $(Self::$variant => $wire,)+
+                    Self::Unknown(value) => value.as_str(),
+                }
+            }
+        }
+
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                formatter.write_str(Self::as_str(self))
+            }
         }
 
         impl ::core::convert::From<::std::string::String> for $name {

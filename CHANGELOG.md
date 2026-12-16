@@ -88,6 +88,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`aster_forge_macros::wire_enum!` generates `as_str` and `Display` (#867)** — the open-set
+  enum borrows its wire value as `as_str(&self) -> &str` (a known variant's value, or the string
+  `Unknown` retained, not rebuilt) and writes it through `Display`. `as_str` takes the enum's
+  visibility; it cannot be `const` since it borrows `Unknown`. Serde and the two owned `String`
+  conversions are unchanged, so a caller that only shows or compares a value no longer clones it
+  (`String::from(status.clone())`). The expansion is hygienic as `str_enum!`'s: a caller trait with
+  its own `as_str(&self)` does not capture it, and it compiles under `#[no_implicit_prelude]`.
 - **`aster_forge_db::check_server` (#866)** — the server check of `DatabaseOpen::open`, public:
   `check_server(&DatabaseConnection) -> Result<(), DbOpenError>` refuses a server Forge does not
   support with the same `DbOpenError::Server(ServerProblem)` answers (MySQL older than 8.0.19,
