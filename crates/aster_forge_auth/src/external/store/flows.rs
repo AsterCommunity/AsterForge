@@ -321,6 +321,17 @@ impl ExternalAuthFlowStore {
         state: &StateHash,
         binding: &BrowserBinding,
     ) -> Result<Option<LoginFlow>> {
+        Self::consume_login_row(txn, &self.clock, state, binding).await
+    }
+
+    /// [`Self::consume_login_in`] with the store's clock as a [`TxnClock`]: it reads only after
+    /// the row's lock, with its witness (#852).
+    async fn consume_login_row<H: crate::stage::Holder>(
+        txn: &AuthTxn<'_, Flow, H>,
+        clock: &TxnClock,
+        state: &StateHash,
+        binding: &BrowserBinding,
+    ) -> Result<Option<LoginFlow>> {
         let db = &txn.transaction();
         let key = Condition::all()
             .add(login_flow::Column::StateHash.eq(state.as_str()))
@@ -335,10 +346,7 @@ impl ExternalAuthFlowStore {
             log_flow("consume_login", None, "closed");
             return Ok(None);
         };
-        let now = self
-            .clock
-            .now(&row)
-            .map_err(ExternalAuthStoreError::Clock)?;
+        let now = clock.now(&row).map_err(ExternalAuthStoreError::Clock)?;
         let row = row.into_row();
         if row.consumed_at.is_some() || row.expires_at <= now {
             log_flow(

@@ -3,11 +3,14 @@
 
 use sea_orm::sea_query::Expr;
 
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::LockedOne;
 
 use super::super::error::{Result, VerificationStoreError};
 use super::super::policy::CodePolicy;
-use super::super::secret::{IssueId, MALFORMED_CODE, code_input, fresh_code, generate_code};
+use super::super::secret::{
+    CodeHashKey, IssueId, MALFORMED_CODE, code_input, fresh_code, generate_code,
+};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
     CODE, CodeVerdict, Issue, IssuedCode, VerificationTokenStore, check_holder, database,
@@ -53,28 +56,31 @@ impl VerificationTokenStore {
         if attempts_left <= 0 {
             return Ok(None);
         }
-        let issued = self
-            .write_code(
-                db,
-                ensured,
-                purpose,
-                subject,
-                Some(target),
-                policy,
-                attempts_left,
-            )
-            .await?;
+        let issued = Self::write_code(
+            db,
+            &self.code_key,
+            &self.clock,
+            ensured,
+            purpose,
+            subject,
+            Some(target),
+            policy,
+            attempts_left,
+        )
+        .await?;
         Ok(Some(issued))
     }
 
-    /// Writes a new code over the row `ensured` locked, with `attempts_left`.
+    /// Writes a new code over the row `ensured` locked, with `attempts_left`. The store's clock
+    /// comes as a [`TxnClock`]: it reads only after that lock, with its witness (#852).
     #[expect(
         clippy::too_many_arguments,
-        reason = "the locked row, its key, the target, the policy and the attempts are one issue"
+        reason = "the store's code key and clock, the locked row, its key, the target, the policy and the attempts are one issue"
     )]
     async fn write_code(
-        &self,
         db: &impl aster_forge_db::transaction::InTransaction,
+        code_key: &CodeHashKey,
+        clock: &TxnClock,
         ensured: aster_forge_db::lock::Locked<'_, token::Model>,
         purpose: &VerificationPurpose,
         subject: &VerificationSubject,
@@ -87,13 +93,10 @@ impl VerificationTokenStore {
         // verify for the new issue, so it is drawn again.
         let (token_hash, code) = fresh_code(
             Some(ensured.token_hash.as_str()),
-            |code| self.code_key.hash(purpose, subject, code),
+            |code| code_key.hash(purpose, subject, code),
             || generate_code(policy),
         );
-        let now = self
-            .clock
-            .now(&ensured)
-            .map_err(VerificationStoreError::Clock)?;
+        let now = clock.now(&ensured).map_err(VerificationStoreError::Clock)?;
         let issue_id = IssueId::generate();
         let issue = Issue {
             purpose,
@@ -130,20 +133,29 @@ impl VerificationTokenStore {
         subject: &VerificationSubject,
         input: &str,
     ) -> Result<CodeVerdict> {
+        Self::consume_account_code_row(txn, &self.code_key, &self.clock, purpose, subject, input)
+            .await
+    }
+
+    /// [`Self::consume_account_code_in`] with the store's clock as a [`TxnClock`]: it reads only
+    /// after the row's lock, with its witness (#852).
+    async fn consume_account_code_row<S>(
+        txn: &AuthTxn<'_, S, AccountHeld>,
+        code_key: &CodeHashKey,
+        clock: &TxnClock,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        input: &str,
+    ) -> Result<CodeVerdict> {
         check_holder(txn, subject)?;
         let code = code_input(input);
-        let hash = self
-            .code_key
-            .hash(purpose, subject, code.unwrap_or(MALFORMED_CODE));
+        let hash = code_key.hash(purpose, subject, code.unwrap_or(MALFORMED_CODE));
         let db = &txn.transaction();
         let LockedOne::Found(row) = lock_existing(db, purpose, subject).await? else {
             log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());
             return Ok(CodeVerdict::Rejected);
         };
-        let now = self
-            .clock
-            .now(&row)
-            .map_err(VerificationStoreError::Clock)?;
+        let now = clock.now(&row).map_err(VerificationStoreError::Clock)?;
         let row = row.into_row();
         if !(row.kind == CODE && live(&row, now)) {
             log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());

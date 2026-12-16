@@ -7,6 +7,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, InTransaction, with_transaction_retrying};
@@ -416,6 +417,18 @@ impl TaskStore {
         id: i64,
         change: &TaskChange<'_>,
     ) -> Result<Applied> {
+        Self::apply_row(txn, &self.clock, namespace, id, change).await
+    }
+
+    /// [`Self::apply_in`] with the store's clock as a [`TxnClock`]: it reads only after the
+    /// row's lock, with its witness (#852).
+    async fn apply_row(
+        txn: &impl InTransaction,
+        clock: &TxnClock,
+        namespace: &ReverseDns,
+        id: i64,
+        change: &TaskChange<'_>,
+    ) -> Result<Applied> {
         change.validate()?;
         let LockedOne::Found(locked) = Entity::find_by_id(id)
             .filter(Column::Namespace.eq(namespace.as_str()))
@@ -425,7 +438,7 @@ impl TaskStore {
         else {
             return Ok(Applied::Missing);
         };
-        let now = self.clock.now(&locked).map_err(TaskStoreError::Clock)?;
+        let now = clock.now(&locked).map_err(TaskStoreError::Clock)?;
         aster_forge_db::pause_point!("tasks_apply.locked");
         let task = StoredTask::decode(locked.into_row())?;
         write_transition(txn, task, &change.event(), now, |row| {
@@ -473,6 +486,18 @@ impl TaskStore {
         id: i64,
         token: ProcessingToken,
     ) -> Result<TaskFence> {
+        Self::fence_row(txn, &self.clock, namespace, id, token).await
+    }
+
+    /// [`Self::fence_in`] with the store's clock as a [`TxnClock`]: it reads only after the
+    /// row's lock, with its witness (#852).
+    async fn fence_row(
+        txn: &impl InTransaction,
+        clock: &TxnClock,
+        namespace: &ReverseDns,
+        id: i64,
+        token: ProcessingToken,
+    ) -> Result<TaskFence> {
         let LockedOne::Found(locked) = Entity::find_by_id(id)
             .filter(Column::Namespace.eq(namespace.as_str()))
             .one_for_update(txn)
@@ -481,7 +506,7 @@ impl TaskStore {
         else {
             return Ok(TaskFence::Refused(TaskRefusal::Stale));
         };
-        let now = self.clock.now(&locked).map_err(TaskStoreError::Clock)?;
+        let now = clock.now(&locked).map_err(TaskStoreError::Clock)?;
         aster_forge_db::pause_point!("tasks_fence.locked");
         let state = StoredTask::decode(locked.into_row())?.state;
         if let Err(refusal) = state.held(token) {

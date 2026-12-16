@@ -6,7 +6,7 @@ use aster_forge_crypto::{MasterKey, SealedWith, SecretContext, SecretSealer};
 use crate::AccountId;
 use crate::mfa::totp::TotpSecret;
 
-use super::{MfaStore, MfaStoreError, Result};
+use super::{MfaStoreError, Result};
 
 /// The sealing purpose of TOTP secrets; a persistence contract.
 const SECRET_CONTEXT: SecretContext =
@@ -59,15 +59,14 @@ pub(super) fn aad(account: AccountId, slot: Slot) -> String {
     format!("totp:{account}:{slot}")
 }
 
-impl MfaStore {
+impl MfaSecretKeys {
     pub(super) fn seal(
         &self,
         account: AccountId,
         slot: Slot,
         secret: &TotpSecret,
     ) -> Result<String> {
-        self.keys
-            .sealer
+        self.sealer
             .seal(aad(account, slot).as_bytes(), secret.expose_bytes())
             .map_err(MfaStoreError::Sealing)
     }
@@ -81,7 +80,6 @@ impl MfaStore {
         envelope: &str,
     ) -> Result<(TotpSecret, SealedWith)> {
         let opened = self
-            .keys
             .sealer
             .open(aad(account, slot).as_bytes(), envelope)
             .map_err(|error| MfaStoreError::SecretUnreadable(Some(error)))?;

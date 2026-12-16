@@ -1,5 +1,6 @@
 //! Recovery codes in the MFA store: replacing the account's set, and using one code once.
 
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{KeyOrdered, LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
@@ -45,12 +46,22 @@ impl MfaStore {
         held: Held<'_, S>,
         count: RecoveryCodeCount,
     ) -> Result<RecoveryCodes> {
+        Self::replace_recovery_code_rows(held, &self.clock, count).await
+    }
+
+    /// [`Self::replace_recovery_codes_in`] with the store's clock as a [`TxnClock`]: it reads
+    /// only after the factor row's lock, with its witness (#852).
+    async fn replace_recovery_code_rows<S: Precedes<Mfa>>(
+        held: Held<'_, S>,
+        clock: &TxnClock,
+        count: RecoveryCodeCount,
+    ) -> Result<RecoveryCodes> {
         let held = held.advance::<Mfa>();
         let txn = held.auth();
         let account = txn.account();
         let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;
-        let now = Now::read(&self.clock, &factor)?;
+        let now = Now::read(clock, &factor)?;
         let (codes, hashes) = RecoveryCodes::generate(count);
         // Several rows: in key order (#543), under the factor row's lock.
         KeyOrdered::rows(
@@ -92,6 +103,17 @@ impl MfaStore {
         budget: &SecondFactorBudget,
         input: &str,
     ) -> Result<SecondFactorOutcome> {
+        Self::use_recovery_code_row(txn, &self.clock, budget, input).await
+    }
+
+    /// [`Self::use_recovery_code_in`] with the store's clock as a [`TxnClock`]: it reads only
+    /// after the code row's lock, with its witness (#852).
+    async fn use_recovery_code_row(
+        txn: &AuthTxn<'_, Mfa>,
+        clock: &TxnClock,
+        budget: &SecondFactorBudget,
+        input: &str,
+    ) -> Result<SecondFactorOutcome> {
         let account_id = txn.account().get();
         let checked = async {
             let account = txn.account();
@@ -116,7 +138,7 @@ impl MfaStore {
             else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
-            let now = Now::read(&self.clock, &code)?;
+            let now = Now::read(clock, &code)?;
             Ok(outcome(mark_used(db, code.id, now.at).await?))
         }
         .await;

@@ -11,7 +11,7 @@ use sea_orm::{
     QueryFilter as _, QuerySelect as _, Set,
 };
 
-use super::keys::{Slot, aad};
+use super::keys::Slot;
 use super::{MfaSecretKeys, Now, Result, database, ensure_factor, totp_factor};
 use crate::AccountId;
 use crate::mfa::totp::{TotpSecret, TotpStep};
@@ -32,10 +32,7 @@ pub(in crate::mfa) async fn adopt(
 ) -> Result<()> {
     let factor = ensure_factor(db, account).await?;
     let now = Now::read(clock, &factor)?;
-    let envelope = keys
-        .sealer
-        .seal(aad(account, Slot::Active).as_bytes(), secret.expose_bytes())
-        .map_err(super::MfaStoreError::Sealing)?;
+    let envelope = keys.seal(account, Slot::Active, secret)?;
     totp_factor::ActiveModel {
         account_id: Set(account.get()),
         secret_envelope: Set(Some(envelope)),
