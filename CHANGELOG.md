@@ -8326,6 +8326,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **On `MySQL` an open account creation no longer holds up unrelated ones (`aster_forge_auth`,
+  #663)** — an account insert refused for a taken name or address locked that key's unique index
+  entry and the gap before it (`InnoDB` takes next-key locks for duplicate checks even at
+  `READ COMMITTED`) until its transaction ended. The external sign-in tries its next name in the
+  same transaction, so while it ran, every creation whose name or address sorted into that gap
+  waited for it, up to the lock wait timeout. A creation now reads whether its name or address
+  is taken (shared locks on the rows it finds, no gap) and inserts only when neither is; the
+  insert still decides between concurrent creations of one key.
 - **A held row no longer ends an upkeep step early (`aster_forge_tasks`, #820)** — the first
   `UpkeepSteps::drain` (#824) stopped a step at a call that came back short of its limit. A store
   that selects the oldest rows and skips the held ones (the audit log, the mail outbox, sessions,
