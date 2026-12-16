@@ -34,8 +34,10 @@
 //! `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Proto` or `X-Forwarded-Host` logs one WARN
 //! ([`TrustedProxies::warn_untrusted_forwarding`](aster_forge_utils::net::TrustedProxies::warn_untrusted_forwarding)):
 //! the headers are ignored and the client address is the peer; add the proxy's addresses to
-//! `trusted_proxies`. It names the headers present (never their values) and the peer's class
-//! (`peer_scope`: loopback, private or public; `peer_ip_version`), never the address. It is
+//! `trusted_proxies` and have the proxy send `X-Forwarded-For` (`Forwarded` is never read). It
+//! names the headers present (never their values) and the peer's class (`peer_scope`: loopback,
+//! private or public; `peer_ip_version`), never the address. Only the direct peer is checked: a
+//! hop missing from the list in front of a trusted proxy is not detected. It is
 //! logged once per trusted proxy list (its clones share it, so once per process for a list
 //! parsed at startup), never per request. A client that sends such headers to a direct
 //! deployment triggers the one line at most.
@@ -49,6 +51,10 @@ pub mod axum;
 #[cfg(any(feature = "actix", feature = "axum"))]
 const FORWARDED_FOR: &str = "x-forwarded-for";
 
+/// RFC 7239's header, never read: only noticed, for the warning below.
+#[cfg(any(feature = "actix", feature = "axum"))]
+const FORWARDED: &str = "forwarded";
+
 /// The headers a trusted proxy names the client's scheme and host in.
 #[cfg(any(feature = "actix", feature = "axum"))]
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
@@ -60,7 +66,7 @@ const FORWARDED_HOST: &str = "x-forwarded-host";
 /// the three the middleware reads, and `Forwarded` (RFC 7239), which it never reads but which a
 /// proxy may send instead.
 #[cfg(any(feature = "actix", feature = "axum"))]
-const FORWARDING_HEADERS: [&str; 4] = [FORWARDED_FOR, "forwarded", FORWARDED_PROTO, FORWARDED_HOST];
+const FORWARDING_HEADERS: [&str; 4] = [FORWARDED_FOR, FORWARDED, FORWARDED_PROTO, FORWARDED_HOST];
 
 /// The last of a header's `fields` (each `None` when not text).
 #[cfg(any(feature = "actix", feature = "axum"))]

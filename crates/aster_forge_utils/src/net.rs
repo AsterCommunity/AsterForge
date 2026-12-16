@@ -143,8 +143,10 @@ impl TrustedProxies {
     /// The client-address middleware's diagnostic hook (`aster_forge_middleware::client_ip`
     /// calls it once per request; nothing else should): a WARN, logged once for this list and
     /// its clones, the first time a request from a `peer` that is not a trusted proxy carries
-    /// forwarding headers. `headers` are the names of the forwarding headers the request
+    /// forwarding headers. `header_names` are the names of the forwarding headers the request
     /// carries (`x-forwarded-for`, `forwarded`, ...), never their values.
+    /// Only the direct peer is checked: behind a trusted proxy, a hop in front of it that is
+    /// missing from the list (a CDN in front of the operator's nginx) is not detected.
     ///
     /// Such headers are ignored ([`Self::client_address`], [`Self::request_origin`]) and the
     /// client address is the peer. That is right when a client sends them itself, and wrong
@@ -152,30 +154,38 @@ impl TrustedProxies {
     /// the proxy's address and its rate-limit bucket. The warning names the setting, the header
     /// names, and the peer's class only (loopback, private or public, and its IP version):
     /// a client address is never logged. A loopback or private peer is usually the operator's
-    /// own proxy or container gateway; a public one, a CDN whose ranges are missing.
+    /// own proxy or container gateway; a public one, a CDN whose ranges are missing. It also
+    /// says that `Forwarded` is never read, for a proxy that sends only that header.
     ///
-    /// After the warning, or for a trusted `peer`, `headers` is not iterated.
+    /// After the warning, or for a trusted `peer`, `header_names` is not iterated.
     pub fn warn_untrusted_forwarding(
         &self,
         peer: IpAddr,
-        headers: impl IntoIterator<Item = &'static str>,
+        header_names: impl IntoIterator<Item = &'static str>,
     ) {
         let warned = &self.0.untrusted_forwarding_warned;
         if warned.load(Ordering::Relaxed) || self.contains(peer) {
             return;
         }
-        let mut headers = headers.into_iter().peekable();
-        if headers.peek().is_none() || warned.swap(true, Ordering::Relaxed) {
+        let mut header_names = header_names.into_iter().peekable();
+        if header_names.peek().is_none() || warned.swap(true, Ordering::Relaxed) {
             return;
         }
         let peer = peer.to_canonical();
         aster_forge_logging::warn!(
             peer_scope = PeerScope::of(peer).as_str(),
             peer_ip_version = if peer.is_ipv4() { "v4" } else { "v6" },
-            forwarding_headers = %headers.collect::<Vec<_>>().join(", "),
-            "a peer outside trusted_proxies sent forwarding headers; they are ignored and the client address is the peer. Behind a reverse proxy or CDN, add its addresses to trusted_proxies (logged once)"
+            forwarding_header_list = %header_names.collect::<Vec<_>>().join(", "),
+            "a peer outside trusted_proxies sent forwarding headers; they are ignored and the client address is the peer. Behind a reverse proxy or CDN, add its addresses to trusted_proxies and have it send X-Forwarded-For (Forwarded is never read); logged once"
         );
     }
+}
+
+/// Whether `ip` is in the RFC 6598 shared address space, `100.64.0.0/10`
+/// (`Ipv4Addr::is_shared` is unstable).
+const fn is_shared(ip: std::net::Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    first == 100 && second & 0b1100_0000 == 0b0100_0000
 }
 
 /// The class of a peer's address, the only thing [`TrustedProxies::warn_untrusted_forwarding`]
@@ -184,7 +194,8 @@ impl TrustedProxies {
 enum PeerScope {
     /// `127.0.0.0/8`, `::1`.
     Loopback,
-    /// RFC 1918, IPv6 unique local (`fc00::/7`), or link-local (`169.254.0.0/16`, `fe80::/10`).
+    /// RFC 1918, RFC 6598 shared (`100.64.0.0/10`: carrier-grade NAT, some cloud load balancers),
+    /// IPv6 unique local (`fc00::/7`), or link-local (`169.254.0.0/16`, `fe80::/10`).
     Private,
     /// Anything else.
     Public,
@@ -195,7 +206,9 @@ impl PeerScope {
     fn of(ip: IpAddr) -> Self {
         match ip {
             IpAddr::V4(ip) if ip.is_loopback() => Self::Loopback,
-            IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Self::Private,
+            IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() || is_shared(ip) => {
+                Self::Private
+            }
             IpAddr::V6(ip) if ip.is_loopback() => Self::Loopback,
             IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unicast_link_local() => Self::Private,
             IpAddr::V4(_) | IpAddr::V6(_) => Self::Public,

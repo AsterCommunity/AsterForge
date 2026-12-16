@@ -92,9 +92,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   #858)** — the client-address middleware (Actix and Axum alike) logs one WARN the first time a
   request whose peer is not a trusted proxy carries `X-Forwarded-For`, `Forwarded`,
   `X-Forwarded-Proto` or `X-Forwarded-Host`: the headers are ignored, the client address is the
-  peer, and the proxy's addresses belong in `trusted_proxies`. It names the headers present (never
-  their values) and the peer's class only (`peer_scope`: `loopback`, `private` or `public`;
-  `peer_ip_version`), never an address. Once per trusted proxy list: its clones share the flag, so
+  peer, the proxy's addresses belong in `trusted_proxies`, and `Forwarded` is never read. It names
+  the headers present (`forwarding_header_list`, never their values) and the peer's class only
+  (`peer_scope`: `loopback`, `private` or `public`; `peer_ip_version`), never an address. Only the
+  direct peer is checked. Once per trusted proxy list: its clones share the flag, so
   a list parsed at startup warns once per process, never per request. Address resolution is
   unchanged. The hook is `TrustedProxies::warn_untrusted_forwarding(peer, header_names)`
   (`aster_forge_utils`), which only the middleware calls; `TrustedProxies` equality still compares

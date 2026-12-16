@@ -585,7 +585,7 @@ fn untrusted_forwarding_warns_once_per_list_and_its_clones() {
     assert_eq!(events.len(), 1, "{events:?}");
     let event = &events[0];
     assert_eq!(
-        event.field("forwarding_headers"),
+        event.field("forwarding_header_list"),
         Some("x-forwarded-for, forwarded")
     );
     assert_eq!(event.field("peer_scope"), Some("public"));
@@ -633,6 +633,10 @@ fn the_untrusted_forwarding_warning_names_the_peers_class_only() {
         ("172.17.0.1", "private", "v4"),
         ("192.168.1.2", "private", "v4"),
         ("169.254.1.1", "private", "v4"),
+        ("100.64.0.1", "private", "v4"),
+        ("100.127.255.254", "private", "v4"),
+        ("100.128.0.1", "public", "v4"),
+        ("100.63.255.255", "public", "v4"),
         ("fd00::1", "private", "v6"),
         ("fe80::1", "private", "v6"),
         // An IPv4-mapped peer is classed as the IPv4 address it maps.
@@ -646,6 +650,11 @@ fn the_untrusted_forwarding_warning_names_the_peers_class_only() {
         assert_eq!(events.len(), 1, "{peer}: {events:?}");
         assert_eq!(events[0].field("peer_scope"), Some(scope), "{peer}");
         assert_eq!(events[0].field("peer_ip_version"), Some(version), "{peer}");
-        assert!(!format!("{:?}", events[0]).contains(peer), "{peer}");
+        let logged = format!("{:?}", events[0]);
+        assert!(!logged.contains(peer), "{peer}");
+        assert!(
+            !logged.contains(&ip(peer).to_canonical().to_string()),
+            "{peer}"
+        );
     }
 }
