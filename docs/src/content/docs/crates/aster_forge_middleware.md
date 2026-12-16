@@ -337,6 +337,14 @@ async fn handler(client: web::ReqData<ClientAddress>) -> HttpResponse {
 
 产品侧仍然负责从配置里读取可信代理列表（字段类型为 `TrustedProxies`，非法条目在加载配置时拒绝启动），并把中间件装在最外层。
 
+### 漏配可信代理的告警
+
+可信代理列表默认是空的：直连部署这样是对的，放在反向代理或 CDN 后面就悄悄错了，所有客户端都解析成代理的地址，共用代理的限流桶。空列表本身不能当信号（每个正确的直连部署都会触发），所以中间件看证据：第一个 peer 不是可信代理、却带了 `X-Forwarded-For`、`Forwarded`、`X-Forwarded-Proto` 或 `X-Forwarded-Host` 的请求记一条 WARN（Actix 和 Axum 一样，#858），说明这些 header 被忽略、客户端地址取 peer，并点名要配置的 `trusted_proxies`。
+
+- 字段：`forwarding_headers`（带了哪些 header，只有名字，从不记值，值是攻击者可控的）、`peer_scope`（`loopback` / `private` / `public`；`private` 是 RFC 1918、IPv6 ULA 和链路本地）和 `peer_ip_version`（`v4` / `v6`）。不记 peer 地址：客户端直连时它就是客户端 IP。`loopback` 或 `private` 一般是运维自己的 nginx 或 Docker 网关；`public` 多半是 CDN，把 CDN 的网段加进 `trusted_proxies`。
+- 每个可信代理列表只记一次：标记在 `TrustedProxies` 里，克隆共享它，启动时解析的列表在整个进程里只记一次，所有 worker 和两种框架的中间件共用；之后的请求不再检查这些 header。从不按请求记。直连部署里客户端自己带这些 header，最多也就这一行。
+- 地址解析不变：这只是诊断。产品不用改代码；钩子是 `TrustedProxies::warn_untrusted_forwarding`（`aster_forge_utils`），只给这个中间件调用。
+
 ## Metrics
 
 模块：`aster_forge_middleware::metrics::actix`

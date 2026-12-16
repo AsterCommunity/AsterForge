@@ -25,6 +25,20 @@
 //! without connect info) is refused with a 500 and an ERROR: there is no client to bucket or
 //! audit, and one shared fallback address would put every client into one rate-limit bucket and
 //! one backoff source.
+//!
+//! # A proxy missing from `trusted_proxies`
+//!
+//! The list defaults to empty, which is right for a direct deployment and silently wrong behind
+//! a reverse proxy or CDN: every client then resolves to the proxy's address and shares its
+//! rate-limit bucket. The first request whose peer is not a trusted proxy but which carries
+//! `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Proto` or `X-Forwarded-Host` logs one WARN
+//! ([`TrustedProxies::warn_untrusted_forwarding`](aster_forge_utils::net::TrustedProxies::warn_untrusted_forwarding)):
+//! the headers are ignored and the client address is the peer; add the proxy's addresses to
+//! `trusted_proxies`. It names the headers present (never their values) and the peer's class
+//! (`peer_scope`: loopback, private or public; `peer_ip_version`), never the address. It is
+//! logged once per trusted proxy list (its clones share it, so once per process for a list
+//! parsed at startup), never per request. A client that sends such headers to a direct
+//! deployment triggers the one line at most.
 
 #[cfg(feature = "actix")]
 pub mod actix;
@@ -40,6 +54,13 @@ const FORWARDED_FOR: &str = "x-forwarded-for";
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
 #[cfg(any(feature = "actix", feature = "axum"))]
 const FORWARDED_HOST: &str = "x-forwarded-host";
+
+/// The forwarding headers whose presence from an untrusted peer suggests a proxy missing from
+/// `trusted_proxies` ([`TrustedProxies::warn_untrusted_forwarding`](aster_forge_utils::net::TrustedProxies::warn_untrusted_forwarding)):
+/// the three the middleware reads, and `Forwarded` (RFC 7239), which it never reads but which a
+/// proxy may send instead.
+#[cfg(any(feature = "actix", feature = "axum"))]
+const FORWARDING_HEADERS: [&str; 4] = [FORWARDED_FOR, "forwarded", FORWARDED_PROTO, FORWARDED_HOST];
 
 /// The last of a header's `fields` (each `None` when not text).
 #[cfg(any(feature = "actix", feature = "axum"))]

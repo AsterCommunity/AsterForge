@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use actix_web::{App, HttpResponse, test as actix_test, web};
 use aster_forge_cache::GcraLimitConfig;
 use aster_forge_logging::Level;
-use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
 use aster_forge_utils::net::{ClientAddress, Scheme, TrustedProxies};
 use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 use axum::{
@@ -216,6 +216,126 @@ async fn the_client_address_resolves_alike() {
         let right = axum::body::to_bytes(right.into_body(), 1024).await.unwrap();
         assert_eq!(left, expected.as_bytes(), "actix {parts:?}");
         assert_eq!(right, expected.as_bytes(), "axum {parts:?}");
+    }
+}
+
+/// The WARN events each stack's client-address middleware logs for `requests`, sent in order
+/// through one fresh middleware per stack trusting `entries` (each stack parses its own list, so
+/// neither consumes the other's one-time warning). Every request is served.
+async fn forwarding_warnings(entries: &[&str], requests: &[Parts]) -> [Vec<CapturedEvent>; 2] {
+    let actix = actix_test::init_service(
+        App::new()
+            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+                TrustedProxies::parse(entries).unwrap(),
+            ))
+            .default_service(web::to(HttpResponse::Ok)),
+    )
+    .await;
+    let axum = Router::new()
+        .fallback(|| async { "ok" })
+        .layer(middleware::from_fn_with_state(
+            crate::client_ip::axum::ClientAddressConfig::new(
+                TrustedProxies::parse(entries).unwrap(),
+                Scheme::Http,
+            ),
+            crate::client_ip::axum::client_address,
+        ));
+    let (left, right) = (CapturedLogs::new(), CapturedLogs::new());
+    for parts in requests {
+        let response = left
+            .capture_future(actix_test::call_service(
+                &actix,
+                actix_request(*parts).to_request(),
+            ))
+            .await;
+        assert!(response.status().is_success(), "actix {parts:?}");
+        let response = right
+            .capture_future(axum.clone().oneshot(axum_request(*parts)))
+            .await
+            .unwrap();
+        assert!(response.status().is_success(), "axum {parts:?}");
+    }
+    [left, right].map(|logs| {
+        logs.events()
+            .into_iter()
+            .filter(|event| event.level == Level::Warn)
+            .collect()
+    })
+}
+
+/// A peer outside `trusted_proxies` that sends forwarding headers (a proxy missing from the list)
+/// gets one WARN per list on both stacks, naming the headers and the setting, never an address
+/// or a header value; later requests log nothing more.
+#[actix_web::test]
+async fn an_untrusted_peer_forwarding_warns_once_alike() {
+    const PEER: Option<&str> = Some("203.0.113.9:4000");
+    let forwarding = Parts {
+        peer: PEER,
+        headers: &[
+            ("x-forwarded-for", "198.51.100.2"),
+            ("forwarded", "for=198.51.100.7"),
+            ("x-forwarded-proto", "https"),
+            ("x-forwarded-host", "evil.example"),
+        ],
+    };
+    let later = Parts {
+        peer: Some("198.51.100.30:4000"),
+        headers: &[("x-forwarded-for", "198.51.100.2")],
+    };
+    for warnings in forwarding_warnings(&["10.0.0.0/8"], &[forwarding, forwarding, later]).await {
+        let [warning] = warnings.as_slice() else {
+            panic!("one WARN expected: {warnings:?}");
+        };
+        assert_eq!(
+            warning.field("forwarding_headers"),
+            Some("x-forwarded-for, forwarded, x-forwarded-proto, x-forwarded-host")
+        );
+        assert_eq!(warning.field("peer_scope"), Some("public"));
+        assert_eq!(warning.field("peer_ip_version"), Some("v4"));
+        assert!(warning.message.contains("trusted_proxies"), "{warning:?}");
+        let logged = format!("{warning:?}");
+        for value in ["203.0.113.9", "198.51.100", "https", "evil.example"] {
+            assert!(!logged.contains(value), "{value} in {logged}");
+        }
+    }
+}
+
+/// Nothing is logged on either stack for a trusted proxy's forwarding headers, for a request
+/// without forwarding headers, or for a direct deployment (no trusted proxy) without them.
+#[actix_web::test]
+async fn no_untrusted_forwarding_logs_nothing_alike() {
+    let cases: [(&[&str], Parts); 3] = [
+        (
+            &["10.0.0.0/8"],
+            Parts {
+                peer: Some("10.0.0.5:4000"),
+                headers: &[
+                    ("x-forwarded-for", "198.51.100.2"),
+                    ("forwarded", "for=198.51.100.2"),
+                    ("x-forwarded-proto", "https"),
+                    ("x-forwarded-host", "drive.example.com"),
+                ],
+            },
+        ),
+        (
+            &["10.0.0.0/8"],
+            Parts {
+                peer: Some("203.0.113.9:4000"),
+                headers: &[("host", "drive.example.com")],
+            },
+        ),
+        (
+            &[],
+            Parts {
+                peer: Some("203.0.113.9:4000"),
+                headers: &[],
+            },
+        ),
+    ];
+    for (entries, parts) in cases {
+        for warnings in forwarding_warnings(entries, &[parts, parts]).await {
+            assert!(warnings.is_empty(), "{entries:?} {parts:?}: {warnings:?}");
+        }
     }
 }
 
