@@ -4,8 +4,9 @@
 
 use std::num::{NonZeroU32, NonZeroU64};
 
+use aster_forge_auth::accounts::AccountLock;
 use aster_forge_auth::flows::PasswordChange;
-use aster_forge_auth::mfa::SecondFactorBudget;
+use aster_forge_auth::mfa::{MfaStoreError, SecondFactorBudget, SecondFactorOutcome};
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, ReverifyInput};
 use aster_forge_cache::{GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy};
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -125,7 +126,8 @@ pub(super) async fn a_totp_account_changes_with_its_code(backend: Backend) {
 }
 
 /// A passkey with user verification is the TOTP account's second factor, as in a confirmation;
-/// another account's passkey is not.
+/// another account's passkey is not. An account without TOTP changes it with the password alone:
+/// a second factor given anyway is not read, and takes no attempt of the budget.
 pub(super) async fn a_verifying_passkey_is_the_second_factor(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -170,6 +172,36 @@ pub(super) async fn a_verifying_passkey_is_the_second_factor(backend: Backend) {
         PasswordChange::Changed(_)
     ));
     assert!(signs_in(&world, "user62", NEW).await, "the new password");
+
+    with_password(&world, 63).await;
+    let other = pair(&world, &sessions, 63).await;
+    let asked = proof(&sessions, &other.access_token).await;
+    let one = budget_of(&world, 1).await;
+    assert!(matches!(
+        change_with(
+            &flows,
+            &sessions,
+            &asked,
+            ReverifyInput::Totp("000000"),
+            &one
+        )
+        .await,
+        PasswordChange::Changed(_)
+    ));
+    let mfa = super::admin::mfa(&world);
+    let accounts = world.accounts.clone();
+    let attempt = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let AccountLock::Held(held) = accounts.lock(auth, AccountId::new(63)).await? else {
+            panic!("live");
+        };
+        Ok::<_, MfaStoreError>(mfa.confirm_totp_in(held, &one, "000000").await?.1)
+    })
+    .await
+    .expect("attempt");
+    assert!(
+        !matches!(attempt, SecondFactorOutcome::Limited { .. }),
+        "the budget's one attempt is still there"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

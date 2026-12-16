@@ -211,8 +211,9 @@ pub(crate) async fn lock_factor(
 }
 
 /// Whether `account` has an active TOTP, by a plain read in the transaction that holds the
-/// account's lock: every write of a factor row's secret holds that lock too (the `Mfa` stage
-/// comes after it), so the answer can't change before the transaction ends. For a check made at
+/// account's lock: every write of a factor row's secret while the product runs holds that lock
+/// too (the `Mfa` stage comes after it), so the answer can't change before the transaction ends.
+/// `TotpImport` writes without it, as a product migration before the service starts. For a check made at
 /// the account's stage, before its writes (the password change, #861).
 pub(crate) async fn totp_active_in(
     txn: &impl sea_orm::ConnectionTrait,

@@ -190,8 +190,8 @@ pub(crate) enum InPlaceCheck {
     /// The account has active TOTP and what was given confirms nothing alone (a password, a
     /// passkey with presence only): ask for the code. Nothing was spent.
     Needed,
-    /// The code was wrong, malformed or used, or the passkey another account's. The attempt
-    /// counted.
+    /// The code was wrong, malformed or used (its attempt counted), or the passkey another
+    /// account's or of an older session version (no attempt taken).
     Rejected,
     /// The account's attempt budget is spent: nothing was verified.
     Limited {

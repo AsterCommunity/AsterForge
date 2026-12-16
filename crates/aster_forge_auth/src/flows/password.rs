@@ -21,7 +21,7 @@ use crate::credentials::{NewPasswordError, NewPasswordHash, PasswordRejected};
 use crate::mfa::SecondFactorBudget;
 use crate::sessions::{IssuedSession, PasswordChangeProof, Recency, SessionLock, Sessions};
 #[cfg(feature = "mfa")]
-use crate::sign_in::ReverifyInput;
+use crate::sign_in::{InPlaceCheck, ReverifyInput};
 #[cfg(feature = "mfa")]
 use crate::stage::Mfa;
 use crate::stage::{NoAccount, Open};
@@ -62,9 +62,11 @@ pub enum PasswordChange {
     /// attempt was spent.
     #[cfg(feature = "mfa")]
     SecondFactorNeeded,
-    /// The second factor was wrong, malformed or already used, or the passkey another account's
-    /// (feature `mfa`): one answer for all. Its attempt counted in the second-factor budget;
-    /// nothing was written.
+    /// The second factor was wrong, malformed or already used (a code's 30-second step is spent
+    /// once accepted, so the code just typed to sign in is refused until the next one), or the
+    /// passkey another account's or of an older session version (feature `mfa`): one answer for
+    /// all. A code took its attempt of the second-factor budget, a passkey none; nothing was
+    /// written.
     #[cfg(feature = "mfa")]
     WrongSecondFactor,
 }
@@ -296,12 +298,12 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         request: &PasswordChangeRequest<'_>,
     ) -> Result<Result<SecondFactor, PasswordChange>, FlowError<H::Error>> {
-        use crate::sign_in::InPlaceCheck;
         let (super::SecondFactors::Mfa(store), Some(input)) =
             (&self.second_factors, request.second_factor)
         else {
             return Ok(Ok(SecondFactor::NotVerified));
         };
+        // Not retried: a retry would take a code's attempt of the budget again.
         let checked = with_transaction(&AuthConnection::new(self.db()), async |auth| {
             let SessionLock::Held(held) = self
                 .accounts
@@ -339,6 +341,7 @@ impl<H: AccountHooks> Inner<H> {
         checked: Checked<'_>,
         context: &H::Context,
     ) -> Result<PasswordChange, FlowError<H::Error>> {
+        // `second_factor` (feature `mfa`) is read below as `checked.second_factor`.
         let Checked {
             proof,
             new,
