@@ -88,6 +88,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A session's recency, read with its authentication (`aster_forge_auth::sessions`, #861)** —
+  `LiveRequest::recent_until() -> Option<DateTime<Utc>>`: until when the session counts as recent
+  for `Recency::Recent` (its sign-in time plus `RECENT_SIGN_IN`), or `None` once it no longer
+  does. `Sessions::live`, and so `BrowserSessions::authenticate` (`BrowserAuth::Cookie` and
+  `Bearer`), compute it from the session row and the clock reading they already make, with no
+  further query, judged as `lock_session` judges recency (within `RECENT_SIGN_IN` of this clock
+  either way). A product reads it before it opens a form for a recent action (adding a passkey,
+  linking a login, changing the address) and asks the user to confirm who they are
+  (`AccountStore::reverify`) first. It is advisory only: it is read without a lock, and the
+  action still decides under the account's lock, so the product keeps its confirm-and-retry path
+  for a window that ends in between. The recommended flow is in the crate docs.
+
 - **A WARN for a proxy missing from `trusted_proxies` (`aster_forge_middleware::client_ip`,
   #858)** — the client-address middleware (Actix and Axum alike) logs one WARN the first time a
   request whose peer is not a trusted proxy carries `X-Forwarded-For`, `Forwarded`,
@@ -2309,6 +2321,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **Changing your own password no longer needs a recent sign-in (`aster_forge_auth::flows`,
+  #861)** — `AccountFlows::change_password` locks the session with `Recency::Any`: the live
+  session and the current password (checked by the product's `CredentialVerifier` with the
+  sign-in backoff, as before) are the two factors a confirmation (`AccountStore::reverify`)
+  would count, so a user whose sign-in is older than `RECENT_SIGN_IN` no longer types the
+  password twice. The unlocked recency check before the password check is gone, so a session's
+  wrong passwords are counted by the sign-in backoff (as a sign-in's are). `SignInAgain` now means
+  only that the session ended, the account may no longer sign in, or its password or sessions
+  changed meanwhile. The change records no sign-in: every other `Recency::Recent` action is
+  unchanged.
 
 - **Lock-taking code gets a clock that only reads after a lock (breaking, `aster_forge_db`,
   #849, #852)** — `aster_forge_db::clock::TxnClock` is the narrower handle inside a `Clock`: it has
