@@ -2323,6 +2323,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`DatabaseOpen::open` refuses TiDB as TiDB (breaking, `aster_forge_db`, #863)** — new
+  variant `UnsupportedServer::TiDb`, refused as `ServerProblem::Unsupported { server:
+  UnsupportedServer::TiDb, minimum }` at any version, the same shape as `MariaDb`. TiDB is known
+  by the `-TiDB-` its `VERSION()` carries (`8.0.11-TiDB-v8.5.3-serverless`). Before, a self-hosted
+  TiDB failed the server query with a driver error (it has no `@@log_bin`, read since #799), and
+  before #799 its leading `8.0.11` was refused as a `MySQL` too old. The version and the binary log settings are now read
+  in two statements, the second only for a server the first accepts. The `Unsupported` message
+  now reads "…which Forge does not support: use MySQL 8.0.19 or later, or PostgreSQL" (no
+  `#174`). There is no compatibility path for TiDB. A new variant breaks exhaustive matches on
+  `UnsupportedServer`.
+
 - **Changing your own password asks for what a confirmation would, in one request, instead of a
   recent sign-in (breaking, `aster_forge_auth::flows`, #861)** — `AccountFlows::change_password`
   locks the session with `Recency::Any`. The live session counts as one factor, as in

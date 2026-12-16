@@ -1,6 +1,6 @@
 //! The server check of [`DatabaseOpen::open`](super::DatabaseOpen::open) (#536): a `MySQL`
-//! server older than [`MYSQL_MINIMUM`], a `MariaDB` server, or one whose version cannot be read
-//! is refused at startup, before any migration or store runs on it. `PostgreSQL` and `SQLite` are
+//! server older than [`MYSQL_MINIMUM`], a `MariaDB` or `TiDB` server, or one whose version cannot
+//! be read is refused at startup, before any migration or store runs on it. `PostgreSQL` and `SQLite` are
 //! not checked here.
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -87,21 +87,29 @@ pub enum UnsupportedServer {
     /// `MariaDB` behind a `mysql://` URL (#174). Its version numbers are not `MySQL`'s, and a
     /// fresh migration fails partway on it.
     MariaDb,
+    /// `TiDB` behind a `mysql://` URL. Its `VERSION()` starts with a fixed `MySQL` number
+    /// (`8.0.11`) that says nothing about what it supports, and it lacks features Forge's and the
+    /// products' schemas use (expression indexes, `MATCH … AGAINST`).
+    TiDb,
 }
 
 impl std::fmt::Display for UnsupportedServer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::MariaDb => "MariaDB",
+            Self::TiDb => "TiDB",
         })
     }
 }
 
-/// What the server behind a `mysql://` URL reports about itself: [`check`]'s one query. The
-/// binary log settings are the session's, which are what this pool's writes are logged with.
-const MYSQL_SERVER_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
-     information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED), CAST(@@log_bin AS SIGNED), \
-     @@binlog_format";
+/// Which server is behind a `mysql://` URL: [`check`]'s first query. It reads nothing a server
+/// Forge refuses might lack (`TiDB` has no `@@log_bin`), so the refusal names the server.
+const MYSQL_VERSION_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
+     information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED)";
+
+/// How a supported server logs writes: [`check`]'s second query. The settings are the
+/// session's, which are what this pool's writes are logged with.
+const MYSQL_BINLOG_QUERY: &str = "SELECT CAST(@@log_bin AS SIGNED), @@binlog_format";
 
 /// Whether the server has the Aria storage engine, which every `MariaDB` has and `MySQL` lacks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +163,18 @@ pub(super) fn mysql_refusal(version: Option<&str>, aria: AriaEngine) -> Option<S
             minimum: MYSQL_MINIMUM,
         });
     }
+    // TiDB's VERSION() is `8.0.11` + `-TiDB-` + its release (`8.0.11-TiDB-v8.5.3-serverless`):
+    // its source fixes the separator (`VersionSeparator`, "DON'T MODIFY THIS VALUE",
+    // https://github.com/pingcap/tidb/blob/master/pkg/parser/mysql/const.go). Without this check
+    // the leading number would be refused as an old MySQL. `tidb_version()` would need a second
+    // statement that fails on MySQL. A TiDB whose `server-version` setting replaces the text
+    // is not recognized: that hides the server on purpose.
+    if version.is_some_and(|version| version.contains("-TiDB-")) {
+        return Some(ServerProblem::Unsupported {
+            server: UnsupportedServer::TiDb,
+            minimum: MYSQL_MINIMUM,
+        });
+    }
     let Some(version) = version else {
         return Some(ServerProblem::VersionUnreadable {
             minimum: MYSQL_MINIMUM,
@@ -173,8 +193,8 @@ pub(super) fn mysql_refusal(version: Option<&str>, aria: AriaEngine) -> Option<S
 }
 
 /// Refuses a server behind a `mysql://` URL that Forge does not support; other backends pass
-/// without a query. One statement on each call: [`DatabaseOpen::open`](super::DatabaseOpen::open)
-/// calls it once per pool it opens.
+/// without a query. Two statements on each call, the second only for a server the first accepts:
+/// [`DatabaseOpen::open`](super::DatabaseOpen::open) calls it once per pool it opens.
 ///
 /// # Errors
 ///
@@ -188,25 +208,36 @@ pub(super) async fn check(db: &DatabaseConnection) -> Result<(), DbOpenError> {
     }
     let failed = |error| DbOpenError::Connect(DriverError::new(DriverStage::Operation, error));
     let row = db
-        .query_one_raw(Statement::from_string(backend, MYSQL_SERVER_QUERY))
+        .query_one_raw(Statement::from_string(backend, MYSQL_VERSION_QUERY))
         .await
         .map_err(failed)?;
-    let (version, aria, log_bin, format): (Option<String>, i64, i64, Option<String>) = match row {
+    let (version, aria): (Option<String>, i64) = match row {
         Some(row) => (
             row.try_get_by_index(0).map_err(failed)?,
             row.try_get_by_index(1).map_err(failed)?,
-            row.try_get_by_index(2).map_err(failed)?,
-            row.try_get_by_index(3).map_err(failed)?,
         ),
-        None => (None, 0, 0, None),
+        None => (None, 0),
     };
     let aria = if aria > 0 {
         AriaEngine::Present
     } else {
         AriaEngine::Absent
     };
-    mysql_refusal(version.as_deref(), aria)
-        .or_else(|| binlog_refusal(BinaryLog::of(log_bin, format.as_deref())))
+    if let Some(problem) = mysql_refusal(version.as_deref(), aria) {
+        return Err(DbOpenError::Server(problem));
+    }
+    let row = db
+        .query_one_raw(Statement::from_string(backend, MYSQL_BINLOG_QUERY))
+        .await
+        .map_err(failed)?;
+    let (log_bin, format): (i64, Option<String>) = match row {
+        Some(row) => (
+            row.try_get_by_index(0).map_err(failed)?,
+            row.try_get_by_index(1).map_err(failed)?,
+        ),
+        None => (0, None),
+    };
+    binlog_refusal(BinaryLog::of(log_bin, format.as_deref()))
         .map_or(Ok(()), |problem| Err(DbOpenError::Server(problem)))
 }
 

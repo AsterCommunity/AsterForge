@@ -1,5 +1,5 @@
-//! Reading a `MySQL` `VERSION()` and the refusals it leads to. A real server below the minimum
-//! and one at it are in `tests/server_version.rs`.
+//! Reading a `MySQL` `VERSION()` and the refusals it leads to. Real servers (below the minimum, at
+//! it, `MariaDB`, `TiDB`) are in `tests/server_version.rs`.
 
 use super::{AriaEngine, MYSQL_MINIMUM, ServerVersion, UnsupportedServer, mysql_refusal};
 use crate::ServerProblem;
@@ -129,6 +129,29 @@ fn mariadb_without_its_suffix_is_known_by_its_aria_engine() {
 }
 
 #[test]
+fn tidb_is_refused_whatever_its_version() {
+    // `8.0.11` is below the minimum and would be refused as an old MySQL; `8.4.0` would pass it.
+    for text in [
+        "8.0.11-TiDB-v8.5.3-serverless",
+        "8.0.11-TiDB-v7.5.1",
+        "5.7.25-TiDB-v6.5.0",
+        "8.4.0-TiDB-v9.0.0",
+    ] {
+        let refusal = mysql_refusal(Some(text), AriaEngine::Absent);
+        assert!(
+            matches!(
+                refusal,
+                Some(ServerProblem::Unsupported {
+                    server: UnsupportedServer::TiDb,
+                    minimum: MYSQL_MINIMUM,
+                })
+            ),
+            "{text}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn an_unreadable_or_missing_version_is_refused() {
     for version in [None, Some(""), Some("8.0"), Some("unknown")] {
         let refusal = mysql_refusal(version, AriaEngine::Absent);
@@ -162,7 +185,17 @@ fn the_refusals_are_unsupported_servers_and_name_the_versions() {
     );
     assert_eq!(
         mariadb.to_string(),
-        "the server behind the mysql:// URL is MariaDB, which Forge does not support (#174): use MySQL 8.0.19 or later"
+        "the server behind the mysql:// URL is MariaDB, which Forge does not support: use MySQL 8.0.19 or later, or PostgreSQL"
+    );
+    let tidb =
+        mysql_refusal(Some("8.0.11-TiDB-v8.5.3-serverless"), AriaEngine::Absent).expect("refused");
+    assert_eq!(
+        crate::DbOpenError::Server(tidb.clone()).kind(),
+        crate::DbOpenErrorKind::UnsupportedServer
+    );
+    assert_eq!(
+        tidb.to_string(),
+        "the server behind the mysql:// URL is TiDB, which Forge does not support: use MySQL 8.0.19 or later, or PostgreSQL"
     );
     let unreadable = mysql_refusal(None, AriaEngine::Absent).expect("refused");
     assert_eq!(
