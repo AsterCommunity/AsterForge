@@ -130,6 +130,10 @@ db.record_pool_metrics("main");
   `major.minor.patch` 是 `ServerProblem::VersionUnreadable { minimum }`。版本号后面跟非数字后缀
   （`8.0.36-0ubuntu0.22.04.1`、Percona 的 `8.0.36-28`）照常识别。PostgreSQL 还没有写下最低版本，不检查；
   SQLite 用内置的 libsqlite3。
+- 这项检查公开为 `aster_forge_db::check_server(&DatabaseConnection) -> Result<(), DbOpenError>`（#866），
+  `open()` 调的就是它，只有这一份实现。产品自己建连接、不经过 `open()` 的离线工具（例如 AsterYggdrasil 的
+  `database-migrate`：源库只读、目标库单连接池）在连接上先调它，拒绝和 `open()` 完全一样：
+  `DbOpenError::Server(ServerProblem)`；查询失败是 `DbOpenError::Connect`；不会返回 `DbOpenError::Config`。
 - 打开后只有 writer（`DbWriter`：`writer()`、`attach_reader()`、`close()`）。产品跑完 migration 后调用
   `writer.attach_reader()`，它消耗 `DbWriter`、返回 `DbHandles`（typestate，#611）：文件型 SQLite 打开独立的
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
@@ -366,7 +370,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 | --- | --- | --- |
 | `Config(DbConfigProblem)` | 连接前拒绝的配置：`EmptyUrl`、`BaseUrl`、`ZeroPoolSize`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }`、`TlsNotCompiled` | `Misconfigured` |
 | `Connect(DriverError)` | 重试用完仍连不上（服务器不可达、拒绝凭据），或会话设置（SQLite PRAGMA、MySQL 读 `VERSION()`）失败；`attach_reader` 连不上 reader 也是它（这时 writer 已关闭）。驱动拒绝 URL 里的选项（sqlx 的 `Error::Configuration`，例如未知的 SQLite 选项、无效的 `sslmode`）也是这个变体，但不重试，`kind()` 是 `Misconfigured` | `Unreachable`；驱动拒绝配置时 `Misconfigured` |
-| `Server(ServerProblem)` | `open` 连上后拒绝的 MySQL 服务器（#536）：`TooOld`、`Unsupported`、`VersionUnreadable` | `UnsupportedServer` |
+| `Server(ServerProblem)` | `open` 连上后（或 `check_server`）拒绝的 MySQL 服务器（#536）：`TooOld`、`Unsupported`、`VersionUnreadable`、`StatementBinlog` | `UnsupportedServer` |
 
 启动错误都不重试（连接重试在 `open` 内部已经做完），所以 `DbOpenError` 没有 `is_retryable()`。
 `DatabaseConfig::validate`、`DatabaseConfigInput::validate` 和 `resolve` 直接返回 `DbConfigProblem`，
@@ -1217,7 +1221,9 @@ let others = OtherDbStore::connect(&ready, ())?;
   （测试集 `connection-lost`）里断言下一条语句和随后的提交。
 - MySQL 服务器版本检查（#536）：`connection::server` 的单元测试覆盖版本解析（带后缀、缺段、溢出）、最低版本两侧、
   MariaDB、TiDB 和读不出版本；`tests/server_version.rs`（测试集 `server-version`）在真实的 MySQL 8.0.18 上断言
-  `open` 拒绝、在 8.0.19 上断言能打开，在用 `--version` 去掉了后缀的 MariaDB 11.4 和 TiDB v8.5.3 上断言拒绝。
+  `open` 拒绝、在 8.0.19 上断言能打开，在用 `--version` 去掉了后缀的 MariaDB 11.4、TiDB v8.5.3 和
+  `binlog_format=STATEMENT` 的 MySQL 8.4 上断言拒绝；每种情况都先在测试自己建的单连接池上调 `check_server`，
+  断言它的答案和 `open` 相同，并断言它放过 PostgreSQL 和 SQLite 连接（#866）。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。

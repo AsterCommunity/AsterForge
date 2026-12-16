@@ -7,7 +7,7 @@ use aster_forge_utils::url::CredentialedUrl;
 use sea_orm::{ConnectOptions, DatabaseBackend, DatabaseConnection};
 
 // The split `SQLite` reader pool, which needs the `SQLite` driver.
-// The server check of `DatabaseOpen::open` (#536).
+// The server check of `DatabaseOpen::open`, public as `check_server` (#536, #866).
 mod server;
 #[cfg(feature = "sqlite")]
 mod sqlite;
@@ -15,7 +15,7 @@ mod sqlite;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod writable;
 
-pub use server::{ServerVersion, UnsupportedServer};
+pub use server::{ServerVersion, UnsupportedServer, check_server};
 
 /// The default [`DatabaseConfig::pool_size`] and [`DatabaseConfigInput::pool_size`].
 pub const DEFAULT_POOL_SIZE: u32 = 10;
@@ -303,7 +303,7 @@ impl DatabaseOpen {
         .map_err(DbOpenError::Connect)?;
         // Before anything runs on the server, once per `open`: a dedicated connection reaches
         // the same server and is not checked again.
-        if let Err(refusal) = server::check(&writer).await {
+        if let Err(refusal) = check_server(&writer).await {
             // The refusal is returned; the pool it opened is not kept.
             let _closed = writer.close().await;
             return Err(refusal);

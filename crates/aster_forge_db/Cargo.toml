@@ -228,12 +228,13 @@ services = ["postgres"]
 tests = ["commit_outcome"]
 checks = ["test"]
 
-# `Database::open` refuses MySQL below 8.0.19, opens MySQL 8.0.19, refuses MariaDB without its
-# version suffix (`server_version`, #536) and refuses TiDB (#863), each on a real server.
+# `DatabaseOpen::open` and `check_server` refuse MySQL below 8.0.19, accept MySQL 8.0.19, refuse
+# MariaDB without its version suffix (`server_version`, #536), TiDB (#863) and a statement binary
+# log (#799), each on a real server; `check_server` passes PostgreSQL and SQLite (#866).
 [[package.metadata.aster-forge.test]]
 name = "server-version"
 features = ["database-container-tests"]
-services = ["mysql"]
+services = ["postgres", "mysql"]
 tests = ["server_version"]
 checks = ["test"]
 

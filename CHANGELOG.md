@@ -88,6 +88,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`aster_forge_db::check_server` (#866)** — the server check of `DatabaseOpen::open`, public:
+  `check_server(&DatabaseConnection) -> Result<(), DbOpenError>` refuses a server Forge does not
+  support with the same `DbOpenError::Server(ServerProblem)` answers (MySQL older than 8.0.19,
+  MariaDB, TiDB, an unreadable version, a `STATEMENT` binary log), and passes PostgreSQL and
+  SQLite without a query. `open` calls it; there is one implementation. A product calls it on a
+  connection it opened itself, such as an offline migration tool's read-only source or
+  single-session target, and drops its own copy of the version rule (AsterYggdrasil's
+  `database-migrate` `validate_server_version`). A failed query is `DbOpenError::Connect`; it
+  never returns `DbOpenError::Config`.
+
 - **A session's recency, read with its authentication (`aster_forge_auth::sessions`, #861)** —
   `LiveRequest::recent_until() -> Option<DateTime<Utc>>`: until when the session counts as recent
   for `Recency::Recent` (its sign-in time plus `RECENT_SIGN_IN`), or `None` once it no longer
