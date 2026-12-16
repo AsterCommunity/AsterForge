@@ -269,8 +269,11 @@ pub(super) enum Insert {
 /// checks take next-key locks even at `READ COMMITTED`) until the transaction ends, so every
 /// other creation whose name or address sorts into that gap would wait for this transaction
 /// (#663), which may go on after the refusal (the external sign-in tries its next name in it).
-/// The read locks only a row it finds. It is not the check: a key another transaction is
-/// inserting still refuses the insert, after waiting for that transaction.
+/// The read locks only a row it finds. It is not the check: a key it does not find is still
+/// inserted, and the insert answers. `MySQL` still takes such locks in two narrow cases: a key
+/// another transaction inserts and commits between the read and the insert (the insert is
+/// refused), and a key equal to an index entry deleted or changed moments ago and not purged
+/// yet (the duplicate check then also locks the entry after it, even when the insert succeeds).
 ///
 /// `registration_ends` is the account's registration window end ([`Account::registration_expires_at`]):
 /// `Some` exactly for an account created awaiting activation.
@@ -361,9 +364,10 @@ pub(super) async fn find_by_email(
 }
 
 /// Which of `new`'s keys are taken, before the insert and after a refused one: the username (any
-/// row) first, then the address. `None` when neither is. Locking reads: a plain one could miss a
-/// row that committed after the transaction's snapshot, and on `MySQL` one waits for a row
-/// another transaction is inserting. At `READ COMMITTED` they lock the row they find and no gap.
+/// row) first, then the address. `None` when neither is. Locking reads: the row they find stays
+/// taken until the transaction ends, and on `MySQL` they wait for a row another transaction is
+/// inserting, so the answer comes from the read rather than a refused insert. At
+/// `READ COMMITTED` they lock the row they find and no gap.
 /// Shared ones: registrations with the same taken address do not queue behind each other on the
 /// owner's row for the read (after a refused insert on `MySQL`, its `ON DUPLICATE KEY UPDATE`
 /// already locked that row exclusively; nothing upgrades a lock).

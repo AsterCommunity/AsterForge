@@ -149,8 +149,9 @@ impl AccountStore {
     /// (`AccountFlows::create_account_in`) locks the acting administrator's account and session
     /// first (`lock_actor_in`, which leaves the witness here), and the external sign-in tries its
     /// next name in the transaction a taken one left, which keeps that try's claim or its shared
-    /// lock on the account that has the name. Their claim, and their shared read after a refused
-    /// insert, then wait with an account locked: waits outside the lock order, which the database
+    /// lock on the account that has the name. Their claim, and their shared read of the account
+    /// that has the name or the address (before the insert, and after a refused one), then wait
+    /// with an account locked: waits outside the lock order, which the database
     /// breaks with a retryable error when they close a cycle (see "Waits outside the order" on
     /// [`AuthTxn`]).
     ///

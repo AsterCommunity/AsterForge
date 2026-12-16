@@ -557,8 +557,9 @@ fn open_creation(
 /// `MySQL` a refused insert locks the taken key's index entry and the gap before it until the
 /// transaction ends, so a creation whose name or address sorts into such a gap (`bert` before
 /// `mmmm`, `aaaa@example.com` before `alice@example.com`) waited for it; the creation now reads
-/// the keys and never inserts a taken one. Creations below, between and after every key, on a
-/// connection whose lock waits end at once, are all created while the three stay open.
+/// the keys and never inserts a taken one. Creations below, between and after every key (`oooo`
+/// right before the uncommitted `pppp`), on a connection whose lock waits end at once, are all
+/// created while the three stay open.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn open_creations_hold_up_no_unrelated_one(backend: Backend) {
     use aster_forge_db::testing::lock_wait::short_lock_waits;
@@ -587,6 +588,7 @@ pub(super) async fn open_creations_hold_up_no_unrelated_one(backend: Backend) {
     for (username, email) in [
         ("aaaa", "aaaa@example.com"),
         ("bert", "bert@example.com"),
+        ("oooo", "oooo@example.com"),
         ("zzzz", "zzzz@example.com"),
     ] {
         let (username, email, password) = (name(username), address(email), hash("pw").await);
@@ -621,10 +623,6 @@ pub(super) async fn open_creations_hold_up_no_unrelated_one(backend: Backend) {
         task.await.expect("holder");
     }
     contender.close().await.expect("close");
-    assert_eq!(
-        row_count(&db).await,
-        5,
-        "alice, mmmm and the three new ones"
-    );
+    assert_eq!(row_count(&db).await, 6, "alice, mmmm and the four new ones");
     close(database, db).await;
 }
