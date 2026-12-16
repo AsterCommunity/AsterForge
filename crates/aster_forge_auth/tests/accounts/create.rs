@@ -500,19 +500,24 @@ enum Answered {
     EmailTaken,
 }
 
-/// Creates `username` with `email` on `db` and answers how, in a transaction that stays open
-/// until `release`: `reached` tells when it got there. Then it rolls back.
+/// Creates `username` with `email` on `db` in a transaction that stays open until the returned
+/// sender fires (or is dropped), then rolls back. The receiver gets the answer, or the error, as
+/// soon as the creation is done.
 #[cfg(feature = "database-container-tests")]
 fn open_creation(
     db: DatabaseConnection,
     store: AccountStore,
     (username, email): (&'static str, &'static str),
-    reached: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
-) -> tokio::task::JoinHandle<Answered> {
-    tokio::spawn(async move {
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::oneshot::Receiver<Result<Answered, String>>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
         let (username, email, password) = (name(username), address(email), hash("pw").await);
-        let mut answered = None;
+        let (mut answer, mut released) = (Some(answer), Some(released));
         let ended = with_transaction(&AuthConnection::new(&db), async |auth| {
             let created = create_account(
                 &store,
@@ -526,31 +531,33 @@ fn open_creation(
                     must_change_password: false,
                 },
             )
-            .await?;
-            answered = Some(match created {
-                Created::Held(_) => Answered::New,
-                Created::UsernameTaken => Answered::UsernameTaken,
-                Created::EmailTaken(_) => Answered::EmailTaken,
-                Created::SignInAgain | Created::Refused => unreachable!("no actor, no hook"),
+            .await;
+            let sent = answer.take().expect("one answer").send(match &created {
+                Ok(Created::Held(_)) => Ok(Answered::New),
+                Ok(Created::UsernameTaken) => Ok(Answered::UsernameTaken),
+                Ok(Created::EmailTaken(_)) => Ok(Answered::EmailTaken),
+                Ok(Created::SignInAgain | Created::Refused) => unreachable!("no actor, no hook"),
+                Err(error) => Err(format!("{error:?}")),
             });
-            reached.notify_one();
-            release.notified().await;
+            assert!(sent.is_ok(), "the test waits for the answer");
+            created?;
+            let _released = released.take().expect("one release").await;
             Err::<(), _>(Ended::RolledBack)
         })
         .await;
         assert!(matches!(ended, Err(Ended::RolledBack)), "{ended:?}");
         db.close().await.expect("close");
-        answered.expect("the creation answered")
-    })
+    });
+    (task, answered, release)
 }
 
 /// Open creations hold up no unrelated one (#663; `PostgreSQL` and `MySQL`). Three transactions
-/// stay open: one created `pppp`, one found the name `mmmm` taken, one the address
-/// `mmmm@example.com`. On `MySQL` a refused insert locks the taken key's index entry and the gap
-/// before it until the transaction ends, so a creation that sorts into that gap (`bert`,
-/// `bert@example.com`) waited for it; the creation now reads the keys and never inserts a taken
-/// one. Creations below, between and after every key, on a connection whose lock waits end at
-/// once, are all created while the three stay open.
+/// stay open: one created `pppp`, one found the name `mmmm` taken, one alice's address. On
+/// `MySQL` a refused insert locks the taken key's index entry and the gap before it until the
+/// transaction ends, so a creation whose name or address sorts into such a gap (`bert` before
+/// `mmmm`, `aaaa@example.com` before `alice@example.com`) waited for it; the creation now reads
+/// the keys and never inserts a taken one. Creations below, between and after every key, on a
+/// connection whose lock waits end at once, are all created while the three stay open.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn open_creations_hold_up_no_unrelated_one(backend: Backend) {
     use aster_forge_db::testing::lock_wait::short_lock_waits;
@@ -568,17 +575,13 @@ pub(super) async fn open_creations_hold_up_no_unrelated_one(backend: Backend) {
     for (keys, expected) in [
         (("pppp", "pppp@example.com"), Answered::New),
         (("mmmm", "other@example.com"), Answered::UsernameTaken),
-        (("nnnn", "mmmm@example.com"), Answered::EmailTaken),
+        (("nnnn", "alice@example.com"), Answered::EmailTaken),
     ] {
         let holder = connections.pop().expect("a holder");
         let holder_store = ready_store(&holder, clock.clone()).await;
-        let (reached, release) = (
-            Arc::new(tokio::sync::Notify::new()),
-            Arc::new(tokio::sync::Notify::new()),
-        );
-        let task = open_creation(holder, holder_store, keys, reached.clone(), release.clone());
-        reached.notified().await;
-        open.push((task, release, expected));
+        let (task, answered, release) = open_creation(holder, holder_store, keys);
+        assert_eq!(answered.await.expect("an answer"), Ok(expected), "{keys:?}");
+        open.push((task, release));
     }
     for (username, email) in [
         ("aaaa", "aaaa@example.com"),
@@ -612,9 +615,9 @@ pub(super) async fn open_creations_hold_up_no_unrelated_one(backend: Backend) {
             username.as_str()
         );
     }
-    for (task, release, expected) in open {
-        release.notify_one();
-        assert_eq!(task.await.expect("holder"), expected);
+    for (task, release) in open {
+        release.send(()).expect("the holder waits");
+        task.await.expect("holder");
     }
     contender.close().await.expect("close");
     assert_eq!(
