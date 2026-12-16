@@ -6221,10 +6221,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   secret. Missing directories on its path are created, and concurrent first starts all use one
   file. The new file is published with a no-replace rename (`renameat2(RENAME_NOREPLACE)` on
   Linux, `renamex_np(RENAME_EXCL)` on macOS, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`
-  on Windows), or a hard link where the filesystem refuses that rename (NFS, FUSE without
+  on Windows), or a hard link where Linux refuses that rename with `EINVAL` (NFS, FUSE without
   `rename2`), so a file that something outside Forge creates meanwhile is kept, and only the
-  missing secrets are added to it. FAT works through the rename (#497; checked on Linux vfat and
-  macOS msdos). Where the filesystem has neither (exFAT on macOS; possibly some FUSE and SMB
+  missing secrets are added to it. FAT mounted with a private mask works through the rename
+  (#497; checked on Linux vfat with `fmask=0077` and macOS msdos). Where the filesystem has neither (exFAT on macOS; possibly some FUSE and SMB
   mounts), a first start is refused
   with the new `ConfigFileError::CreateUnsupported`, which tells the operator to create the file
   from the product's default configuration or keep it on another filesystem. Every file Forge
@@ -6233,7 +6233,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   mode (FAT or exFAT without a private mask, such as Linux vfat mounted with the default umask),
   the write is refused with the new `ConfigFileError::NotPrivate` before a secret reaches the
   file. A rewrite on such a mount, which wrote a file readable by others before, is now refused
-  too; mount it with `fmask=0077` (or `umask=0077`). An operator's existing file that Forge only
+  too; mount it with options that keep modes private (`fmask=0077` or `umask=0077` for FAT). An operator's existing file that Forge only
   reads keeps the warning below. A writer now also
   removes, best effort, the temporary files an interrupted writer left
   (`<file>.tmp-<pid>-<uuid>`). An existing file, even an empty one, takes

@@ -40,8 +40,9 @@
 //!   stays and the change is applied to it instead (once; a second such file fails the call). The
 //!   publication is a no-replace rename (Linux `renameat2(RENAME_NOREPLACE)`, macOS
 //!   `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`), and a
-//!   hard link where a Linux or macOS filesystem refuses that rename with `EINVAL` (NFS, FUSE
-//!   without `rename2`) or on other Unix systems; it is atomic either way, so a reader without
+//!   hard link where the filesystem refuses that rename with `EINVAL` or the kernel lacks it
+//!   (on Linux: NFS, FUSE without `rename2`; macOS reports an unsupported flag as `ENOTSUP`, which
+//!   is not retried) or on other Unix systems; it is atomic either way, so a reader without
 //!   the lock sees no file or the whole file. Where the filesystem has neither (exFAT on macOS;
 //!   possibly some FUSE and SMB mounts), a new file is refused with
 //!   [`ConfigFileError::CreateUnsupported`] rather than written over whatever might appear.
@@ -114,15 +115,16 @@ pub enum ConfigFileError {
         /// The configuration file.
         path: PathBuf,
     },
-    /// The configuration is missing, and it cannot be created safely where it belongs: a new file
-    /// is put in place only with a no-replace rename or a hard link, which never replace a file
-    /// created meanwhile, and the filesystem refused them (exFAT on macOS; possibly some FUSE and
-    /// SMB mounts). Create the file from the product's default configuration, or keep it on
-    /// another filesystem.
+    /// The configuration is missing, and a new file could not be put in place: that is done only
+    /// with a no-replace rename (or a hard link where the rename is unsupported), which never
+    /// replaces a file created meanwhile, and it failed. The source says why; a filesystem that
+    /// supports neither (exFAT on macOS) fails this way on every start. Create the file from the
+    /// product's default configuration, or keep it on another filesystem.
     #[error(
-        "{} is missing and cannot be created safely, because its filesystem refused both a \
-         no-replace rename and a hard link: create it from the product's default configuration, \
-         or keep it on another filesystem",
+        "{} is missing, and a new file could not be put in place without the risk of replacing \
+         one (a no-replace rename, or a hard link where that is unsupported, failed): if its \
+         filesystem supports neither, create it from the product's default configuration, or \
+         keep it on another filesystem",
         path.display()
     )]
     CreateUnsupported {
@@ -134,13 +136,14 @@ pub enum ConfigFileError {
     },
     /// A file Forge creates or writes (the new configuration, its lock or a backup) still gives
     /// its group or other users access after Forge set its mode to `0600`: its filesystem ignores
-    /// the mode (FAT or exFAT mounted without a private mask). Nothing was written to it. Mount
-    /// the filesystem with `fmask=0077` (or `umask=0077`), or keep the configuration on a
-    /// filesystem that keeps permissions.
+    /// the mode (FAT or exFAT mounted without a private mask, bind mounts that drop modes).
+    /// Nothing was written to it. Mount it with options that keep modes private (`fmask=0077` or
+    /// `umask=0077` for FAT), or keep the configuration on a filesystem that keeps permissions.
     #[error(
-        "{} keeps mode {mode:04o} after it was set to 0600, so its filesystem ignores file modes \
-         and the configuration's secrets would be readable by others: mount it with fmask=0077 \
-         (or umask=0077), or keep the configuration on a filesystem that keeps permissions",
+        "{} keeps mode {mode:04o} after it was set to 0600: its filesystem ignores file modes, so \
+         the configuration's secrets would be readable by others; mount it with options that \
+         keep modes private (fmask=0077 or umask=0077 for FAT), or keep the configuration on a \
+         filesystem that keeps permissions",
         path.display()
     )]
     NotPrivate {
@@ -373,14 +376,8 @@ pub(crate) fn rewrite<R: Rewrite>(
     hooks.before_lock();
     create_directory(parent_dir(path), hooks)?;
     let lock_path = lock_path(path)?;
-    let lock = match open_private(&lock_path, PrivateOpen::CreateOrOpen) {
-        Ok(lock) => lock,
-        Err(source) => {
-            let error = io_error("open lock", &lock_path, source);
-            return Err(classify_lock_failure(path, change, error));
-        }
-    };
-    check_private(&lock_path, &lock, hooks)?;
+    let lock = open_private(&lock_path, PrivateOpen::CreateOrOpen, "open lock", hooks)
+        .map_err(|error| classify_lock_failure(path, change, error))?;
     lock.lock()
         .map_err(|source| io_error("lock", &lock_path, source))?;
     // No other writer runs now: any temporary file was left by an interrupted writer.
@@ -705,16 +702,13 @@ fn write_backup(
     )]
     let reading = clock.now();
     let backup = sidecar(path, &format!(".bak-{}", reading.format("%Y%m%dT%H%M%SZ")));
-    let mut file = open_private(&backup, PrivateOpen::CreateNew)
-        .map_err(|source| io_error("create backup", &backup, source))?;
-    let written = check_private(&backup, &file, hooks).and_then(|()| {
-        file.write_all(previous.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|source| io_error("write backup", &backup, source))
-    });
-    if let Err(error) = written {
+    let mut file = open_private(&backup, PrivateOpen::CreateNew, "create backup", hooks)?;
+    let written = file
+        .write_all(previous.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(source) = written {
         remove_temporary(&backup);
-        return Err(error);
+        return Err(io_error("write backup", &backup, source));
     }
     Ok(backup)
 }
@@ -759,18 +753,15 @@ fn persist(
             aster_forge_utils::id::new_uuid()
         ),
     );
-    // A name clash fails here before anything is ours to clean up; only a file this call created
-    // is removed on a later failure.
-    let mut file = open_private(&temporary, PrivateOpen::CreateNew)
-        .map_err(|source| io_error("create", &temporary, source))?;
-    let written = check_private(&temporary, &file, hooks).and_then(|()| {
-        file.write_all(content.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|source| io_error("write", &temporary, source))
-    });
-    if let Err(error) = written {
+    // A name clash fails here before anything is ours to clean up; a file this call created is
+    // removed on a later failure (by `open_private` itself when it cannot be made private).
+    let mut file = open_private(&temporary, PrivateOpen::CreateNew, "create", hooks)?;
+    let written = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(source) = written {
         remove_temporary(&temporary);
-        return Err(error);
+        return Err(io_error("write", &temporary, source));
     }
     // Written and synced: closed before it moves, so no open handle can stand in the rename's way
     // (Windows).
@@ -802,8 +793,8 @@ fn persist(
 
 /// Moves `temporary` to `path` only where nothing is (#497), with tempfile's no-replace rename:
 /// `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on macOS, falling back
-/// to a hard link and unlinking the temporary name when the filesystem refuses the flag with
-/// `EINVAL` (or the kernel lacks the call); `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on
+/// to a hard link and unlinking the temporary name only when the filesystem refuses the flag with
+/// `EINVAL` or the kernel lacks the call (`ENOSYS`; macOS's `ENOTSUP` is not retried); `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on
 /// Windows; a hard link elsewhere. Each fails on an existing name, which is
 /// [`Published::PathTaken`]; any other failure is [`ConfigFileError::CreateUnsupported`], and
 /// the temporary file is removed. A temporary name the hard link fallback could not unlink is
@@ -888,10 +879,18 @@ enum PrivateOpen {
 }
 
 /// Opens a private file for reading and writing: a new one ([`PrivateOpen::CreateNew`]) or an
-/// existing or new one. On Unix it is set to exactly `0600` through the handle before anything is written, so a
-/// restrictive umask can neither widen nor narrow it (a file the owner cannot read would fail the
-/// next start). On Windows the file inherits the directory's ACL.
-fn open_private(path: &Path, open: PrivateOpen) -> std::io::Result<File> {
+/// existing or new one (the lock). On Unix it is set to exactly `0600` through the handle before
+/// anything is written, so a restrictive umask can neither widen nor narrow it (a file the owner
+/// cannot read would fail the next start), and its mode is read back: where the filesystem
+/// ignores it, the file is refused with [`ConfigFileError::NotPrivate`] (#497). A new file is
+/// removed when it cannot be made private. On Windows the file inherits the directory's ACL.
+/// Failing to open is [`ConfigFileError::Io`] with `operation`.
+fn open_private(
+    path: &Path,
+    open: PrivateOpen,
+    operation: &'static str,
+    hooks: &dyn RewriteHooks,
+) -> Result<File, ConfigFileError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     match open {
@@ -905,28 +904,28 @@ fn open_private(path: &Path, open: PrivateOpen) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        use std::os::unix::fs::PermissionsExt as _;
         options.mode(0o600);
-        let file = options.open(path)?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        Ok(file)
     }
-    #[cfg(not(unix))]
-    {
-        options.open(path)
+    let file = options
+        .open(path)
+        .map_err(|source| io_error(operation, path, source))?;
+    if let Err(error) = make_private(path, &file, hooks) {
+        if matches!(open, PrivateOpen::CreateNew) {
+            remove_temporary(path);
+        }
+        return Err(error);
     }
+    Ok(file)
 }
 
-/// Refuses a file [`open_private`] opened when its mode still gives its group or other users
-/// access ([`ConfigFileError::NotPrivate`]): its filesystem ignores the mode. Checked before
-/// anything is written to it. On Windows nothing is checked: the file has its directory's ACL.
+/// Sets `file` to exactly `0600` and refuses it ([`ConfigFileError::NotPrivate`]) when its mode
+/// still gives its group or other users access: its filesystem ignores the mode.
 #[cfg(unix)]
-fn check_private(
-    path: &Path,
-    file: &File,
-    hooks: &dyn RewriteHooks,
-) -> Result<(), ConfigFileError> {
+fn make_private(path: &Path, file: &File, hooks: &dyn RewriteHooks) -> Result<(), ConfigFileError> {
+    use std::os::unix::fs::PermissionsExt as _;
     const GROUP_AND_OTHERS: u32 = 0o077;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|source| io_error("set the mode of", path, source))?;
     let mode = hooks
         .file_mode(path, file)
         .map_err(|source| io_error("inspect", path, source))?;
@@ -939,12 +938,13 @@ fn check_private(
     })
 }
 
+/// Windows: the file has its directory's ACL; nothing is set or checked.
 #[cfg(not(unix))]
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "one signature for every platform; only the Unix check can fail"
+    reason = "one signature for every platform; only the Unix change can fail"
 )]
-fn check_private(
+fn make_private(
     _path: &Path,
     _file: &File,
     _hooks: &dyn RewriteHooks,

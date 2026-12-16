@@ -405,7 +405,10 @@ fn a_new_file_the_filesystem_cannot_publish_is_refused_with_what_to_do() {
         text.contains("create it from the product's default configuration"),
         "{text}"
     );
-    assert!(text.contains("no-replace rename and a hard link"), "{text}");
+    assert!(
+        text.contains("could not be put in place without the risk of replacing"),
+        "{text}"
+    );
     assert!(std::error::Error::source(&error).is_some());
     assert!(!text.contains("generated-value"), "{text}");
     assert_eq!(file_names(dir.path()), ["config.toml.lock"]);

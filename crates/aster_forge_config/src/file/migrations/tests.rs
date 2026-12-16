@@ -142,6 +142,11 @@ fn a_backup_on_a_filesystem_that_ignores_modes_is_refused() {
 
     impl write::RewriteHooks for BackupModeIgnored {
         fn file_mode(&self, path: &Path, file: &std::fs::File) -> std::io::Result<u32> {
+            assert_eq!(
+                file.metadata()?.len(),
+                0,
+                "the mode is checked before writing"
+            );
             if path.to_string_lossy().ends_with(BACKUP_SUFFIX) {
                 return Ok(0o755);
             }

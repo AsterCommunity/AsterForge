@@ -365,7 +365,8 @@ pub enum DeclarationProblem {
 /// Returns a [`ConfigMigrationError`] when an environment variable sets an old key, a renamed key
 /// and its new name are both set, a transform refuses a value, a migration is declared wrong, or
 /// the file cannot be read, parsed or (when a migration applies) backed up and replaced, including
-/// a read-only or linked file. The file is unchanged then, except for
+/// a read-only or linked file, or a filesystem that ignores file modes
+/// ([`ConfigFileError::NotPrivate`]). The file is unchanged then, except for
 /// [`ConfigFileError::DirectorySync`]: it was replaced, but its durability is unknown.
 pub fn migrate_config(
     path: &Path,

@@ -266,7 +266,7 @@ fn a_filesystem_that_ignores_modes_refuses_the_write() {
         );
         let text = error.to_string();
         assert!(text.contains("keeps mode 0755"), "{case}: {text}");
-        assert!(text.contains("mount it with fmask=0077"), "{case}: {text}");
+        assert!(text.contains("fmask=0077"), "{case}: {text}");
         assert!(!text.contains("generated-value"), "{case}: {text}");
         assert_eq!(
             std::fs::read_to_string(&path).ok().as_deref(),

@@ -83,6 +83,11 @@ impl RewriteHooks for Pauses<'_> {
 
     #[cfg(unix)]
     fn file_mode(&self, path: &std::path::Path, file: &std::fs::File) -> std::io::Result<u32> {
+        assert_eq!(
+            file.metadata()?.len(),
+            0,
+            "the mode is checked before writing"
+        );
         let ignored = self.mode_ignored.is_some_and(|name| {
             path.file_name()
                 .is_some_and(|file_name| file_name.to_string_lossy().contains(name))
