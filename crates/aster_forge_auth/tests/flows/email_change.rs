@@ -361,7 +361,7 @@ pub(super) async fn a_new_address_needs_a_recent_sign_in(backend: Backend) {
     let link = last_link(&world, "user44@example.com").await;
     assert_eq!(
         confirm(&flows, &link, &unproven).await,
-        EmailChangeConfirmation::Changed
+        EmailChangeConfirmation::Proven
     );
     assert!(find_account(&world, 44).await.standing().is_proven());
     assert_eq!(

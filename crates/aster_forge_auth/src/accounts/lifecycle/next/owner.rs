@@ -155,10 +155,12 @@ fn cancel_email_change<'e, 'a>(live: Live) -> Decision<'e, 'a> {
 /// The owner's confirmation of a pending email change by its link. Refused, with the refusal
 /// audited and the link kept, unless the pending address is the link's and the product admits
 /// it. Then, another live account having the address meanwhile, the change ends: the pending
-/// address goes, the link is spent, the refusal audited (the owner chooses another). Else the
-/// address changes, proven by its mailbox, the email-change allowance is cleared, the link
-/// spent, and the former address hears of it with the audit. No session or other link ends: the
-/// owner's own change keeps them (47, #676 Q2).
+/// address goes, the link is spent, the refusal audited (the owner chooses another). The
+/// account's own address is proven by its mailbox without a change (#865): nothing is pending,
+/// the email-change allowance is cleared, the link spent and the proof audited, with no notice.
+/// Else the address changes, proven by its mailbox, the email-change allowance is cleared, the
+/// link spent, and the former address hears of it with the audit. No session or other link ends:
+/// the owner's own change keeps them (47, #676 Q2).
 fn confirm_email_change<'e, 'a>(
     live: Live,
     link: MailedLink<'a>,
@@ -196,7 +198,21 @@ fn confirm_email_change<'e, 'a>(
                 ..Effects::default()
             },
         }),
-        Some(AddressCheck::Same | AddressCheck::Free) => Decision::Next(Transition {
+        Some(AddressCheck::Same) => Decision::Next(Transition {
+            state: State::Live(Live {
+                standing: Standing::Proven,
+                email_change: EmailChange::None,
+                ..live
+            }),
+            effects: Effects {
+                writes: vec![Write::PendingEmail(None), Write::Prove],
+                allowances: Allowances::Clear(Purpose::EmailChange),
+                spend_link: Some(link),
+                audits: vec![Audit::of(AccountEvent::ProvenByEmailChange)],
+                ..Effects::default()
+            },
+        }),
+        Some(AddressCheck::Free) => Decision::Next(Transition {
             state: State::Live(Live {
                 standing: Standing::Proven,
                 email_change: EmailChange::None,

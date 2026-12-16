@@ -2333,6 +2333,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Confirming an email change to the account's own address proves it instead of reporting a
+  change (breaking, `aster_forge_auth::flows`, #865)** — new variant
+  `EmailChangeConfirmation::Proven` and new audit event `AccountEvent::ProvenByEmailChange`
+  (`proven_by_email_change`). A product proves an unproven address (AsterYggdrasil's first
+  administrator, assumed after setup) by asking for an email change to that same address; when
+  `confirm_email_change` finds the link's address is the account's current one, it answers
+  `Proven`, writes the proof (nothing pending, the address proven now), clears the change's
+  allowance, spends the link and audits `ProvenByEmailChange`, with no `FlowMail::EmailChanged`
+  notice and no `EmailChanged` audit. Before, it answered `Changed`, audited `EmailChanged` and
+  mailed the "your address was changed" notice to the same address. A link for another address
+  still answers `Changed` with its audit and notice; the link checks, single use, the session
+  requirement and the locks are unchanged. The new variants break exhaustive matches on
+  `EmailChangeConfirmation` and `AccountEvent`.
+
 - **`DatabaseOpen::open` refuses TiDB as TiDB (breaking, `aster_forge_db`, #863)** — new
   variant `UnsupportedServer::TiDb`, refused as `ServerProblem::Unsupported { server:
   UnsupportedServer::TiDb, minimum }` at any version, the same shape as `MariaDb`. TiDB is known

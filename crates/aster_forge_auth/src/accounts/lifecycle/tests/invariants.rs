@@ -260,46 +260,73 @@ fn email_change_invariants(
             let Some(address) = address else {
                 panic!("a confirmation names the pending address: {}", context());
             };
-            if check == Some(AddressCheck::Taken) {
-                (
-                    Live {
-                        email_change: EmailChange::None,
-                        ..before
-                    },
-                    Effects {
-                        writes: vec![Write::PendingEmail(None)],
-                        spend_link: Some(link),
-                        audits: vec![Audit::of(AccountEvent::EmailChangeRefused)],
-                        ..Effects::default()
-                    },
-                )
-            } else {
-                (
-                    Live {
-                        standing: Standing::Proven,
-                        email_change: EmailChange::None,
-                        ..before
-                    },
-                    Effects {
-                        writes: vec![Write::Email {
-                            address,
-                            standing: AddressStanding::Proven,
-                        }],
-                        allowances: Allowances::Clear(Purpose::EmailChange),
-                        spend_link: Some(link),
-                        audits: vec![Audit {
-                            event: AccountEvent::EmailChanged,
-                            notice: Some(Notice::EmailChanged),
-                        }],
-                        ..Effects::default()
-                    },
-                )
-            }
+            confirmed(before, link, address, check)
         }
         _ => unreachable!("not an email change: {}", context()),
     };
     assert_eq!(after, expected_after, "{}", context());
     assert_eq!(*effects, expected_effects, "{}", context());
+}
+
+/// What a confirmation of the pending `address` by `link` does to `before`, the address checked
+/// as `check`: taken meanwhile, the account's own (proven, unchanged, no notice: #865), or free.
+fn confirmed<'a>(
+    before: Live,
+    link: MailedLink<'a>,
+    address: &'a NormalizedEmail,
+    check: Option<AddressCheck>,
+) -> (Live, Effects<'a>) {
+    if check == Some(AddressCheck::Taken) {
+        (
+            Live {
+                email_change: EmailChange::None,
+                ..before
+            },
+            Effects {
+                writes: vec![Write::PendingEmail(None)],
+                spend_link: Some(link),
+                audits: vec![Audit::of(AccountEvent::EmailChangeRefused)],
+                ..Effects::default()
+            },
+        )
+    } else if check == Some(AddressCheck::Same) {
+        // The own address: proven, unchanged, and nobody is told of a change (#865).
+        (
+            Live {
+                standing: Standing::Proven,
+                email_change: EmailChange::None,
+                ..before
+            },
+            Effects {
+                writes: vec![Write::PendingEmail(None), Write::Prove],
+                allowances: Allowances::Clear(Purpose::EmailChange),
+                spend_link: Some(link),
+                audits: vec![Audit::of(AccountEvent::ProvenByEmailChange)],
+                ..Effects::default()
+            },
+        )
+    } else {
+        (
+            Live {
+                standing: Standing::Proven,
+                email_change: EmailChange::None,
+                ..before
+            },
+            Effects {
+                writes: vec![Write::Email {
+                    address,
+                    standing: AddressStanding::Proven,
+                }],
+                allowances: Allowances::Clear(Purpose::EmailChange),
+                spend_link: Some(link),
+                audits: vec![Audit {
+                    event: AccountEvent::EmailChanged,
+                    notice: Some(Notice::EmailChanged),
+                }],
+                ..Effects::default()
+            },
+        )
+    }
 }
 
 /// The audit of a proof of the address by `event` (a provider's claims, an email code); `None`
