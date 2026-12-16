@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -24,7 +24,7 @@ use crate::mfa::totp::{TotpSecret, TotpStep};
 pub(in crate::mfa) async fn adopt(
     db: &impl InTransaction,
     keys: &MfaSecretKeys,
-    clock: &Clock,
+    clock: &TxnClock,
     account: AccountId,
     secret: &TotpSecret,
     enabled_at: DateTime<Utc>,

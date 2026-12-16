@@ -32,6 +32,7 @@ impl AccountImport {
     pub async fn fix(
         &self,
         manager: &SchemaManager<'_>,
+        // `Clock`, not `TxnClock`: the raw lock on the legacy row has no witness (#622).
         clock: &Clock,
         account: AccountId,
         fix: AccountFix,

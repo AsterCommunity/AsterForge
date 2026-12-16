@@ -62,7 +62,7 @@
 //!   transaction ends). It is read only through [`Inserted::stamp`], which reads the clock, sets
 //!   the row's times and reports a failure as a [`StampError`]: a row was written by then.
 //!
-//! [`Locked`] is [`Held`]: what [`Clock::now`](crate::clock::Clock::now) asks for, in Forge
+//! [`Locked`] is [`Held`]: what [`TxnClock::now`](crate::clock::TxnClock::now) asks for, in Forge
 //! stores and products alike. It dereferences to the row, like a lock guard, so a repository
 //! returns the witness and its callers read fields as before; a store that hands out its own type
 //! maps it ([`Locked::map`]) and keeps the witness. A witness cannot outlive its transaction:
@@ -114,7 +114,7 @@ mod lock_family_canary;
 pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
 pub use key_ordered::KeyOrdered;
 
-/// A lock this transaction holds: what [`Clock::now`](crate::clock::Clock::now) needs
+/// A lock this transaction holds: what [`TxnClock::now`](crate::clock::TxnClock::now) needs
 /// before it reads the clock.
 ///
 /// Sealed: implemented by [`Locked`] and [`Shared`] only, which only this module builds.
@@ -152,8 +152,8 @@ impl<'t, M> Locked<'t, M> {
     /// entry, a projection) and keeps the witness for the caller's clock reading.
     ///
     /// ```
-    /// # use aster_forge_db::{clock::Clock, lock::{LockedOne, LockingSelect as _}};
-    /// # async fn entry<E: sea_orm::EntityTrait>(txn: &sea_orm::DatabaseTransaction, clock: &Clock) {
+    /// # use aster_forge_db::{clock::TxnClock, lock::{LockedOne, LockingSelect as _}};
+    /// # async fn entry<E: sea_orm::EntityTrait>(txn: &sea_orm::DatabaseTransaction, clock: &TxnClock) {
     /// let LockedOne::Found(row) = E::find().one_for_update(txn).await.unwrap() else { return };
     /// let entry = row.map(|_model| "a decoded entry");
     /// let now = clock.now(&entry); // still a witness of the same lock

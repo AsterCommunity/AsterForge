@@ -5,8 +5,8 @@ use std::num::NonZeroU32;
 
 use crate::AuthTxn;
 use crate::stage::Flow;
-use aster_forge_db::clock::Clock;
 use aster_forge_db::clock::WaitBound;
+use aster_forge_db::clock::{Clock, TxnClock};
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::retention::delete_in_batches;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
@@ -203,7 +203,7 @@ const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 /// to `lifetime` after it. A failure is [`ExternalAuthStoreError::AfterInsert`]: the caller's
 /// transaction rolls back with the row (committed anyway, the row is expired from the start).
 async fn stamp<E: EntityTrait>(
-    clock: &Clock,
+    clock: &TxnClock,
     inserted: Inserted<'_, E>,
     [created_at, expires_at]: [E::Column; 2],
     lifetime: FlowLifetime,
@@ -734,7 +734,7 @@ where
 /// returns the row and the reading if it is neither consumed nor expired.
 async fn lock_live_pending(
     db: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     flow: &FlowHash,
     binding: &BrowserBinding,
 ) -> Result<Option<(pending_flow::Model, DateTime<Utc>)>> {

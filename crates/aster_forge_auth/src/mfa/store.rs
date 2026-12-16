@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::{Clock, TxnClock};
 use aster_forge_db::lock::{self, KeyOrdered, Locked, LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -190,7 +190,7 @@ struct Now {
 
 impl Now {
     /// The reading after the lock `held`, or [`MfaStoreError::Clock`].
-    fn read(clock: &Clock, held: &impl lock::Held) -> Result<Self> {
+    fn read(clock: &TxnClock, held: &impl lock::Held) -> Result<Self> {
         let at = clock.now(held).map_err(MfaStoreError::Clock)?;
         Ok(Self {
             unix: at.timestamp(),

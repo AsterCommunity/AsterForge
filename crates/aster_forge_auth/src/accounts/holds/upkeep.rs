@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{KeyOrdered, LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::{InTransaction, with_transaction};
 use chrono::{DateTime, Utc};
@@ -74,7 +74,7 @@ pub(in crate::accounts) async fn expired(
 /// expired by that time. `false` leaves it for a later run.
 pub(in crate::accounts) async fn lock_expired(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     hold: &ExpiredHold,
 ) -> Result<bool> {
     // A held row reads as absent, with no wait; on `SQLite` the writer lock already excludes

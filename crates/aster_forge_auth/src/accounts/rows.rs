@@ -5,7 +5,7 @@
 //! lock, which reads ids only), the page of deleted accounts and the labels for history are the
 //! only reads that see one.
 
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
@@ -132,7 +132,7 @@ pub(super) async fn find_login(
 /// Locks the live account `id` and reads the clock after the lock.
 pub(crate) async fn lock(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     id: AccountId,
 ) -> Result<Option<(Account, DateTime<Utc>)>> {
     let LockedOne::Found(row) = live()
@@ -207,7 +207,7 @@ pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId)
 /// waiting for it).
 pub(crate) async fn lock_deleted(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     id: AccountId,
 ) -> Result<Option<(DeletedAccount, DateTime<Utc>)>> {
     let LockedOne::Found(row) = Entity::find()
@@ -268,7 +268,7 @@ pub(super) enum Insert {
 /// `Some` exactly for an account created awaiting activation.
 pub(super) async fn insert(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     new: NewRow<'_>,
     registration_ends: Option<DateTime<Utc>>,
 ) -> Result<Insert> {
@@ -288,7 +288,7 @@ const INSERT_ATTEMPTS: usize = 2;
 /// [`insert`], with the public ids drawn from `next_id`.
 async fn insert_with_ids(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     new: NewRow<'_>,
     registration_ends: Option<DateTime<Utc>>,
     mut next_id: impl FnMut() -> AccountPublicId,
@@ -376,7 +376,7 @@ pub(in crate::accounts) async fn exists_shared(
 
 /// Sets the times of the row [`insert`] just wrote and returns it as an account.
 async fn stamp_new(
-    clock: &Clock,
+    clock: &TxnClock,
     new: NewRow<'_>,
     registration_ends: Option<DateTime<Utc>>,
     public_id: AccountPublicId,

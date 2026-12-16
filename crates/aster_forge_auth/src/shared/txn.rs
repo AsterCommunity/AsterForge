@@ -266,8 +266,8 @@ impl Precedes<Identity> for Provider {}
 ///
 /// ```
 /// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open, Token}};
-/// # use aster_forge_db::{clock::Clock, lock::{LockedOne, LockingSelect as _}};
-/// # async fn lock<E: sea_orm::EntityTrait>(auth: AuthTxn<'_, Open, NoAccount>, clock: &Clock) {
+/// # use aster_forge_db::{clock::TxnClock, lock::{LockedOne, LockingSelect as _}};
+/// # async fn lock<E: sea_orm::EntityTrait>(auth: AuthTxn<'_, Open, NoAccount>, clock: &TxnClock) {
 /// let txn = auth.transaction();
 /// let LockedOne::Found(flow_row) = E::find().one_for_update(&txn).await.unwrap() else {
 ///     return;
