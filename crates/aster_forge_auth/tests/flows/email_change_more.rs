@@ -247,3 +247,34 @@ pub(super) async fn confirming_the_own_address_proves_it_without_a_change_notice
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// The own address typed in another case is the own address: the request stores it canonical
+/// (`NormalizedEmail`, the form the account's address and its unique key have), so the link goes
+/// to the account's address and its confirmation proves it, as `Proven` (#865).
+pub(super) async fn the_own_address_typed_in_another_case_is_proven(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 59, "assumed", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 59).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        request(&flows, &proof, "User59@Example.COM").await,
+        EmailChangeRequest::Sent
+    );
+    assert_eq!(
+        pending_of(&world, 59).await.as_deref(),
+        Some("user59@example.com"),
+        "stored canonical"
+    );
+    let link = last_link(&world, "user59@example.com").await;
+    assert_eq!(
+        confirm(&flows, &link, &proof).await,
+        EmailChangeConfirmation::Proven
+    );
+    let account = find_account(&world, 59).await;
+    assert!(account.standing().is_proven());
+    assert_eq!(account.email(), "user59@example.com");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

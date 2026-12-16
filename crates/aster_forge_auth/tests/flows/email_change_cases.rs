@@ -15,7 +15,7 @@ use super::email_change::{
 use super::email_change_more::{
     a_reset_ends_a_pending_change, an_administrator_changes_the_address,
     confirming_the_own_address_proves_it_without_a_change_notice,
-    the_policy_and_the_allowance_decide,
+    the_own_address_typed_in_another_case_is_proven, the_policy_and_the_allowance_decide,
 };
 
 crate::database_support::backend_tests! {
@@ -29,6 +29,7 @@ crate::database_support::backend_tests! {
         a_reset_ends_a_pending_change,
         an_administrator_changes_the_address,
         confirming_the_own_address_proves_it_without_a_change_notice,
+        the_own_address_typed_in_another_case_is_proven,
     ],
     servers: [
         an_address_taken_during_the_confirmation_spends_the_link,

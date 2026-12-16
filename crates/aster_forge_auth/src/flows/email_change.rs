@@ -645,6 +645,9 @@ impl<H: AccountHooks> Inner<H> {
                     },
                 ),
                 Decision::Need(Need::CheckAddress { address, ask }) => {
+                    // Both are canonical (`NormalizedEmail`): the pending address as the request
+                    // stored it, the account's as every write stores it, compared as the unique
+                    // key compares them.
                     let check = if address.as_str() == held.account().email() {
                         AddressCheck::Same
                     } else if self.accounts.address_taken_in(&held, address).await? {
