@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -20,7 +21,7 @@ use crate::verification::{VerificationFieldProblem, VerificationPurpose};
 
 /// One window of one subject, as read under its slots' locks: its period, and its slot that is
 /// free first (the earliest `available_at`, the lowest number on a tie).
-struct WindowState<'a> {
+pub(super) struct WindowState<'a> {
     key: SlotKey<'a>,
     period_secs: i32,
     free_at: DateTime<Utc>,
@@ -81,7 +82,7 @@ impl CooldownStore {
             })
             .collect();
         let db = &txn.transaction();
-        let (windows, now) = self.lock_slots(db, purpose, &keys).await?;
+        let (windows, now) = Self::lock_slots(db, &self.clock, purpose, &keys).await?;
         if let Some(retry_after) = longest_wait(&windows, now) {
             let decision = AllowanceDecision::UsedUp { retry_after };
             aster_forge_logging::debug!(
@@ -111,9 +112,11 @@ impl CooldownStore {
 
     /// Ensures and locks the slots of `keys`, in their order (key order), reads the clock after
     /// the last lock, and returns each window's state as read under the locks, with the reading.
-    async fn lock_slots<'k>(
-        &self,
+    /// The store's clock comes as a [`TxnClock`]: it reads only with the last lock's witness
+    /// (#852).
+    pub(super) async fn lock_slots<'k>(
         db: &impl InTransaction,
+        clock: &TxnClock,
         purpose: &VerificationPurpose,
         keys: &[SlotKey<'k>],
     ) -> Result<(Vec<WindowState<'k>>, DateTime<Utc>)> {
@@ -130,10 +133,7 @@ impl CooldownStore {
             rows.push(ensure_locked(db, purpose, *key).await?.into_row());
         }
         let all_locked = ensure_locked(db, purpose, *last).await?;
-        let now = self
-            .clock
-            .now(&all_locked)
-            .map_err(CooldownStoreError::Clock)?;
+        let now = clock.now(&all_locked).map_err(CooldownStoreError::Clock)?;
         rows.push(all_locked.into_row());
 
         let mut windows: Vec<WindowState<'k>> = Vec::new();

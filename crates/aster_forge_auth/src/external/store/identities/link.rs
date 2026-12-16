@@ -3,6 +3,7 @@
 
 use crate::AuthTxn;
 use crate::stage::Identity;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -212,9 +213,21 @@ impl ExternalIdentityStore {
     /// [`ExternalAuthStoreError::InvalidEntry`] for a snapshot over 255 bytes or with a control
     /// character (nothing written); [`ExternalAuthStoreError::Clock`] and
     /// [`ExternalAuthStoreError::Database`].
-    pub(crate) async fn sign_in_in<H: crate::stage::Holder>(
+    pub(crate) fn sign_in_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Identity, H>,
+        found: &ExternalIdentity,
+        provider: ProviderId,
+        profile: ProfileSnapshot<'_>,
+    ) -> impl Future<Output = Result<SignIn>> {
+        Self::sign_in_row(txn, &self.clock, found, provider, profile)
+    }
+
+    /// [`Self::sign_in_in`] with the store's clock as a [`TxnClock`]: it reads only after the
+    /// row's lock, with its witness (#852).
+    pub(in crate::external::store) async fn sign_in_row<H: crate::stage::Holder>(
+        txn: &AuthTxn<'_, Identity, H>,
+        clock: &TxnClock,
         found: &ExternalIdentity,
         provider: ProviderId,
         profile: ProfileSnapshot<'_>,
@@ -238,10 +251,7 @@ impl ExternalIdentityStore {
             if row.provider_id != provider.get() {
                 return Ok(SignIn::ProviderMismatch);
             }
-            let now = self
-                .clock
-                .now(&row)
-                .map_err(ExternalAuthStoreError::Clock)?;
+            let now = clock.now(&row).map_err(ExternalAuthStoreError::Clock)?;
             let row = row.into_row();
             let mut identity = ExternalIdentity::from(row);
             // The email snapshot follows the provider: whatever address it reports now, `NULL`

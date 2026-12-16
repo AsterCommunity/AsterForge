@@ -2,7 +2,7 @@
 //! definition, which the accounts domain keeps without the feature (one schema per domain).
 
 use aster_forge_api::{CursorPage, DateTimeIdCursor, PageLimit};
-use aster_forge_db::clock::WaitBound;
+use aster_forge_db::clock::{TxnClock, WaitBound};
 use aster_forge_db::transaction::with_read_snapshot;
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _};
@@ -231,9 +231,19 @@ impl AccountStore {
     }
 
     /// Locks the invitation `id` and reads the clock after the lock; `None` when there is none.
-    pub(crate) async fn lock_invitation_in(
+    pub(crate) fn lock_invitation_in(
         &self,
         txn: &impl InTransaction,
+        id: InvitationId,
+    ) -> impl Future<Output = Result<Option<LockedInvitation>>> {
+        Self::lock_invitation_row(txn, self.clock(), id)
+    }
+
+    /// [`Self::lock_invitation_in`] with the store's clock as a [`TxnClock`]: it reads only
+    /// after the row's lock, with its witness (#852).
+    pub(super) async fn lock_invitation_row(
+        txn: &impl InTransaction,
+        clock: &TxnClock,
         id: InvitationId,
     ) -> Result<Option<LockedInvitation>> {
         let Some(locked) = Entity::find_by_id(id.get())
@@ -243,10 +253,7 @@ impl AccountStore {
         else {
             return Ok(None);
         };
-        let locked_at = self
-            .clock()
-            .now(&locked)
-            .map_err(AccountStoreError::Clock)?;
+        let locked_at = clock.now(&locked).map_err(AccountStoreError::Clock)?;
         Ok(Some(LockedInvitation {
             invitation: Invitation::of(locked.into_row(), locked_at)?,
             locked_at,

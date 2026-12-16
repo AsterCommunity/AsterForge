@@ -4,9 +4,35 @@
 
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
+use aster_forge_db::clock::TxnClock;
+
 use super::recovery::{RecoveryCodeHash, RecoveryCodes, normalize};
 use super::totp::{TotpSecret, matching_step, parse_code, parse_code_chars, provisioning_uri};
+use super::{DEFAULT_RECOVERY_CODES, MfaSecretKeys, MfaStore, SecondFactorBudget};
 use super::{MAX_TOTP_LABEL_BYTES, MAX_TOTP_SECRET_BYTES, RECOVERY_CODE_CHARS, TOTP_STEP_SECONDS};
+
+use crate::accounts::Held;
+use crate::stage::Mfa;
+use crate::{AuthTxn, Precedes};
+
+/// Pins the clock of the store's lock-taking work to [`TxnClock`] (#852): each call fails to
+/// compile if its function goes back to `&Clock` or `&self`, where `now_unlocked` compiles.
+#[expect(dead_code, reason = "a compile-time pin; it never runs")]
+fn lock_taking_work_reads_a_txn_clock<'a, S: Precedes<Mfa> + 'a>(
+    [replaced, staged, confirmed]: [Held<'a, S>; 3],
+    txn: &'a AuthTxn<'a, Mfa>,
+    keys: &'a MfaSecretKeys,
+    clock: &'a TxnClock,
+    budget: &'a SecondFactorBudget,
+) -> impl Sized + 'a {
+    (
+        MfaStore::replace_recovery_code_rows(replaced, clock, DEFAULT_RECOVERY_CODES),
+        MfaStore::use_recovery_code_row(txn, clock, budget, ""),
+        MfaStore::stage_totp_row(staged, keys, clock, "", ""),
+        MfaStore::confirm_totp_row(confirmed, keys, clock, budget, ""),
+        MfaStore::verify_totp_row(txn, keys, clock, budget, ""),
+    )
+}
 
 const RFC_SECRET: &[u8] = b"12345678901234567890";
 

@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use aster_forge_crypto::SealedWith;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::LockedOne;
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
@@ -21,9 +22,9 @@ use super::entity::totp_factor;
 use super::error::database;
 use super::keys::Slot;
 use super::{
-    MAX_TOTP_LABEL_BYTES, MfaField, MfaFieldProblem, MfaStore, MfaStoreError, Now, Result,
-    SecondFactorOutcome, TOTP_ENROLLMENT_TTL, admit, ensure_factor, lock_factor, logged_outcome,
-    outcome, update_factor,
+    MAX_TOTP_LABEL_BYTES, MfaField, MfaFieldProblem, MfaSecretKeys, MfaStore, MfaStoreError, Now,
+    Result, SecondFactorOutcome, TOTP_ENROLLMENT_TTL, admit, ensure_factor, lock_factor,
+    logged_outcome, outcome, update_factor,
 };
 
 /// A staged TOTP enrolment, to show once: the secret for manual entry and the provisioning URI
@@ -108,6 +109,18 @@ impl MfaStore {
         issuer: &str,
         account_label: &str,
     ) -> Result<TotpEnrollment> {
+        Self::stage_totp_row(held, &self.keys, &self.clock, issuer, account_label).await
+    }
+
+    /// [`Self::stage_totp_in`] with the store's clock as a [`TxnClock`]: it reads only after
+    /// the factor row's lock, with its witness (#852).
+    pub(in crate::mfa) async fn stage_totp_row<S: Precedes<Mfa>>(
+        held: Held<'_, S>,
+        keys: &MfaSecretKeys,
+        clock: &TxnClock,
+        issuer: &str,
+        account_label: &str,
+    ) -> Result<TotpEnrollment> {
         check_label(MfaField::Issuer, issuer)?;
         check_label(MfaField::AccountLabel, account_label)?;
         let held = held.advance::<Mfa>();
@@ -115,9 +128,9 @@ impl MfaStore {
         let account = txn.account();
         let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;
-        let now = Now::read(&self.clock, &factor)?;
+        let now = Now::read(clock, &factor)?;
         let secret = TotpSecret::generate();
-        let envelope = self.seal(account, Slot::Pending, &secret)?;
+        let envelope = keys.seal(account, Slot::Pending, &secret)?;
         let expires_at = stored_after(now.at, TOTP_ENROLLMENT_TTL)?;
         update_factor(account)
             .col_expr(
@@ -162,6 +175,18 @@ impl MfaStore {
         budget: &SecondFactorBudget,
         code: &str,
     ) -> Result<(Held<'t, Mfa>, SecondFactorOutcome)> {
+        Self::confirm_totp_row(held, &self.keys, &self.clock, budget, code).await
+    }
+
+    /// [`Self::confirm_totp_in`] with the store's clock as a [`TxnClock`]: it reads only after
+    /// the factor row's lock, with its witness (#852).
+    pub(in crate::mfa) async fn confirm_totp_row<'t, S: Precedes<Mfa>>(
+        held: Held<'t, S>,
+        keys: &MfaSecretKeys,
+        clock: &TxnClock,
+        budget: &SecondFactorBudget,
+        code: &str,
+    ) -> Result<(Held<'t, Mfa>, SecondFactorOutcome)> {
         let held = held.advance::<Mfa>();
         let txn = held.auth();
         let account_id = txn.account().get();
@@ -177,7 +202,7 @@ impl MfaStore {
             let LockedOne::Found(row) = lock_factor(db, account).await? else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
-            let now = Now::read(&self.clock, &row)?;
+            let now = Now::read(clock, &row)?;
             let row = row.into_row();
             let (Some(pending), Some(expires_at)) =
                 (row.pending_envelope.clone(), row.pending_expires_at)
@@ -187,11 +212,11 @@ impl MfaStore {
             if expires_at <= now.at {
                 return Ok(SecondFactorOutcome::Rejected);
             }
-            let (secret, _) = self.open(account, Slot::Pending, &pending)?;
+            let (secret, _) = keys.open(account, Slot::Pending, &pending)?;
             let Some(step) = matching_step(&secret, &code[..], now.unix) else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
-            let active = self.seal(account, Slot::Active, &secret)?;
+            let active = keys.seal(account, Slot::Active, &secret)?;
             let updated = update_factor(account)
                 .col_expr(
                     totp_factor::Column::SecretEnvelope,
@@ -239,9 +264,21 @@ impl MfaStore {
     /// [`MfaStoreError::SecretUnreadable`], [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`]. The attempt stays counted; return the error from the
     /// transaction callback so the transaction rolls back.
-    pub(crate) async fn verify_totp_in(
+    pub(crate) fn verify_totp_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
+        budget: &SecondFactorBudget,
+        code: &str,
+    ) -> impl Future<Output = Result<SecondFactorOutcome>> {
+        Self::verify_totp_row(txn, &self.keys, &self.clock, budget, code)
+    }
+
+    /// [`Self::verify_totp_in`] with the store's clock as a [`TxnClock`]: it reads only after
+    /// the factor row's lock, with its witness (#852).
+    pub(in crate::mfa) async fn verify_totp_row(
+        txn: &AuthTxn<'_, Mfa>,
+        keys: &MfaSecretKeys,
+        clock: &TxnClock,
         budget: &SecondFactorBudget,
         code: &str,
     ) -> Result<SecondFactorOutcome> {
@@ -262,8 +299,8 @@ impl MfaStore {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             let envelope = envelope.as_str();
-            let now = Now::read(&self.clock, &row)?;
-            let (secret, sealed_with) = self.open(account, Slot::Active, envelope)?;
+            let now = Now::read(clock, &row)?;
+            let (secret, sealed_with) = keys.open(account, Slot::Active, envelope)?;
             let Some(step) = matching_step(&secret, &code[..], now.unix) else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
@@ -273,7 +310,7 @@ impl MfaStore {
                 .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at));
             if sealed_with == SealedWith::Previous {
                 // Opened with the previous key: seal it again with the current one.
-                let resealed = self.seal(account, Slot::Active, &secret)?;
+                let resealed = keys.seal(account, Slot::Active, &secret)?;
                 update = update.col_expr(
                     totp_factor::Column::SecretEnvelope,
                     Expr::value(Some(resealed)),

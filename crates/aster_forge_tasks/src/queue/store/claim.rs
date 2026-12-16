@@ -2,12 +2,13 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_db::clock::WaitBound;
+use aster_forge_db::clock::{TxnClock, WaitBound};
 use aster_forge_db::lock::{LockedOne, LockingSelect as _, ensure_locked};
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{
     Attempt, InTransaction, with_transaction, with_transaction_retrying,
 };
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
@@ -59,7 +60,7 @@ pub(crate) enum ClaimOrigin {
 }
 
 /// What one claim transaction found.
-enum LaneClaimed {
+pub(super) enum LaneClaimed {
     /// The tasks it claimed, and the ids of the rows it quarantined.
     Tasks(Vec<Claimed>, Vec<i64>),
     /// The lane has no row yet: it is created in a transaction of its own, then the claim runs
@@ -187,9 +188,15 @@ impl TaskStore {
                         task::Column::NextRunAt,
                         now,
                     );
-                    let claimed = self
-                        .claim_candidates(txn, &mut candidates, wanted, lease_ttl, now)
-                        .await?;
+                    let claimed = Self::claim_candidates(
+                        txn,
+                        &self.instance,
+                        &mut candidates,
+                        wanted,
+                        lease_ttl,
+                        now,
+                    )
+                    .await?;
                     Ok::<_, TaskStoreError>((claimed, candidates.into_quarantined()))
                 })
             },
@@ -232,15 +239,20 @@ impl TaskStore {
         with_transaction_retrying(
             &self.db,
             &RetryConfig::deadlock(),
-            |Attempt { txn, .. }| Box::pin(self.claim_in(txn, request)),
+            |Attempt { txn, .. }| {
+                Box::pin(Self::claim_in(txn, &self.clock, &self.instance, request))
+            },
             TaskStoreError::is_retryable,
         )
         .await
     }
 
-    async fn claim_in(
-        &self,
+    /// The claim under the lane's lock, with the store's clock as a [`TxnClock`]: it reads only
+    /// after that lock, with its witness (#852).
+    pub(super) async fn claim_in(
         txn: &impl InTransaction,
+        clock: &TxnClock,
+        instance: &RuntimeId,
         request: &LaneClaim<'_>,
     ) -> Result<LaneClaimed> {
         let key = (
@@ -255,7 +267,7 @@ impl TaskStore {
             aster_forge_db::pause_point!("tasks_claim.lane_absent");
             return Ok(LaneClaimed::LaneMissing);
         };
-        let now = self.clock.now(&lane).map_err(TaskStoreError::Clock)?;
+        let now = clock.now(&lane).map_err(TaskStoreError::Clock)?;
         aster_forge_db::pause_point!("tasks_claim.lane_locked");
         let held = task::Entity::find()
             .filter(of_lane(request))
@@ -272,17 +284,23 @@ impl TaskStore {
             task::Column::NextRunAt,
             now,
         );
-        let claimed = self
-            .claim_candidates(txn, &mut candidates, available, request.lease_ttl, now)
-            .await?;
+        let claimed = Self::claim_candidates(
+            txn,
+            instance,
+            &mut candidates,
+            available,
+            request.lease_ttl,
+            now,
+        )
+        .await?;
         Ok(LaneClaimed::Tasks(claimed, candidates.into_quarantined()))
     }
 
     /// Claims up to `wanted` of the walk's candidates, each locked: one the lifecycle no longer
     /// finds claimable is passed over.
     async fn claim_candidates(
-        &self,
         txn: &impl InTransaction,
+        instance: &RuntimeId,
         candidates: &mut Candidates,
         wanted: usize,
         lease_ttl: LeaseTtl,
@@ -296,7 +314,7 @@ impl TaskStore {
             else {
                 break;
             };
-            match self.claim_one(txn, task, lease_ttl, now).await? {
+            match Self::claim_one(txn, instance, task, lease_ttl, now).await? {
                 Some(task) => claimed.push(task),
                 None => candidates.pass_over(),
             }
@@ -306,8 +324,8 @@ impl TaskStore {
 
     /// Claims the locked candidate `task` if the lifecycle still finds it claimable.
     async fn claim_one(
-        &self,
         txn: &impl InTransaction,
+        instance: &RuntimeId,
         task: StoredTask,
         lease_ttl: LeaseTtl,
         now: DateTime<Utc>,
@@ -325,7 +343,7 @@ impl TaskStore {
             | TaskPhase::Failed { .. }
             | TaskPhase::Canceled { .. } => ClaimOrigin::Queued,
         };
-        let instance = self.instance.as_str();
+        let instance = instance.as_str();
         let applied = write_transition(txn, task, &claim, now, |row| {
             let started_at = row.started_at.unwrap_or(now);
             row.claimed_by = Some(instance.to_owned());

@@ -1,7 +1,7 @@
 //! Links: planning and mailing one (the live link again, or a new one), finding one by its
 //! secret and consuming it.
 
-use aster_forge_db::clock::WaitBound;
+use aster_forge_db::clock::{TxnClock, WaitBound};
 use aster_forge_db::lock::LockedOne;
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
@@ -10,7 +10,7 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::super::error::{Result, VerificationStoreError};
 use super::super::policy::Lifetime;
-use super::super::secret::{IssueId, LinkSecret};
+use super::super::secret::{IssueId, LinkKey, LinkSecret};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
     FoundLink, Issue, IssuedLink, LINK, LinkPlan, Mailing, VerificationRecord,
@@ -56,12 +56,13 @@ impl VerificationTokenStore {
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(VerificationStoreError::Clock)?;
-        let mailing =
-            if row.is_some_and(|row| self.mails_again(&row, purpose, subject, target, now)) {
-                Mailing::Again
-            } else {
-                Mailing::New
-            };
+        let mailing = if row.is_some_and(|row| {
+            Self::mails_again(&self.link_key, &row, purpose, subject, target, now)
+        }) {
+            Mailing::Again
+        } else {
+            Mailing::New
+        };
         Ok(LinkPlan {
             purpose: purpose.clone(),
             subject: subject.clone(),
@@ -111,9 +112,21 @@ impl VerificationTokenStore {
     /// Return the error from the callback so the transaction rolls back; a timeout around this
     /// call too (see the type's docs), or the commit could keep a dead placeholder row.
     /// Codes are written the same way (`reissue_code_in`).
-    pub(crate) async fn mail_link_in<H: Holder>(
+    pub(crate) fn mail_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
+        plan: LinkPlan,
+        lifetime: Lifetime,
+    ) -> impl Future<Output = Result<IssuedLink>> {
+        Self::mail_link_row(txn, &self.link_key, &self.clock, plan, lifetime)
+    }
+
+    /// [`Self::mail_link_in`] with the store's clock as a [`TxnClock`]: it reads only after the
+    /// row's lock, with its witness (#852).
+    pub(super) async fn mail_link_row<H: Holder>(
+        txn: &AuthTxn<'_, Token, H>,
+        link_key: &LinkKey,
+        clock: &TxnClock,
         plan: LinkPlan,
         lifetime: Lifetime,
     ) -> Result<IssuedLink> {
@@ -128,11 +141,8 @@ impl VerificationTokenStore {
         let db = &txn.transaction();
         aster_forge_db::pause_point!("verification_tokens.mail");
         let ensured = ensure_locked(db, purpose, subject).await?;
-        let now = self
-            .clock
-            .now(&ensured)
-            .map_err(VerificationStoreError::Clock)?;
-        if self.mails_again(&ensured, purpose, subject, target, now) {
+        let now = clock.now(&ensured).map_err(VerificationStoreError::Clock)?;
+        if Self::mails_again(link_key, &ensured, purpose, subject, target, now) {
             aster_forge_logging::debug!(
                 purpose = purpose.as_str(),
                 "verification link mailed again"
@@ -140,13 +150,13 @@ impl VerificationTokenStore {
             let issue_id = IssueId::stored(ensured.issue_id.clone());
             let expires_at = shorten_expiry(db, purpose, subject, &ensured, now, lifetime).await?;
             return Ok(IssuedLink {
-                secret: LinkSecret::derive(&self.link_key, purpose, subject, &issue_id),
+                secret: LinkSecret::derive(link_key, purpose, subject, &issue_id),
                 expires_at,
                 mailing: Mailing::Again,
             });
         }
         let issue_id = IssueId::generate();
-        let secret = LinkSecret::derive(&self.link_key, purpose, subject, &issue_id);
+        let secret = LinkSecret::derive(link_key, purpose, subject, &issue_id);
         let issue = Issue {
             purpose,
             subject,
@@ -166,7 +176,7 @@ impl VerificationTokenStore {
     /// Whether `row` holds a link to mail again at `now`: a live link of `target` whose secret
     /// this store derives, with more than half of its lifetime left.
     fn mails_again(
-        &self,
+        link_key: &LinkKey,
         row: &token::Model,
         purpose: &VerificationPurpose,
         subject: &VerificationSubject,
@@ -184,7 +194,7 @@ impl VerificationTokenStore {
             && more_than_half_left
             && same_target
             && aster_forge_crypto::constant_time_eq(
-                LinkSecret::derive(&self.link_key, purpose, subject, &issue_id)
+                LinkSecret::derive(link_key, purpose, subject, &issue_id)
                     .hash()
                     .as_bytes(),
                 row.token_hash.as_bytes(),
@@ -231,9 +241,19 @@ impl VerificationTokenStore {
     /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) when the link is for an account the
     /// transaction does not hold; [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub(crate) async fn consume_link_in<H: Holder>(
+    pub(crate) fn consume_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
+        found: FoundLink,
+    ) -> impl Future<Output = Result<Option<VerificationRecord>>> {
+        Self::consume_link_row(txn, &self.clock, found)
+    }
+
+    /// [`Self::consume_link_in`] with the store's clock as a [`TxnClock`]: it reads only after
+    /// the row's lock, with its witness (#852).
+    pub(super) async fn consume_link_row<H: Holder>(
+        txn: &AuthTxn<'_, Token, H>,
+        clock: &TxnClock,
         found: FoundLink,
     ) -> Result<Option<VerificationRecord>> {
         check_holder(txn, &found.subject)?;
@@ -242,10 +262,7 @@ impl VerificationTokenStore {
             log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         };
-        let now = self
-            .clock
-            .now(&row)
-            .map_err(VerificationStoreError::Clock)?;
+        let now = clock.now(&row).map_err(VerificationStoreError::Clock)?;
         let row = row.into_row();
         if !(row.kind == LINK && row.issue_id == found.issue_id.as_str() && live(&row, now)) {
             log_consumed(&found.purpose, LINK, "rejected");
