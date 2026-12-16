@@ -25,6 +25,7 @@ async fn refused(db: &impl ConnectionTrait, sql: &str) {
 const TABLE: &str = "CREATE TABLE rows_written (id INTEGER PRIMARY KEY)";
 const INSERT: &str = "INSERT INTO rows_written VALUES (1)";
 
+// `database-container-tests` brings the network drivers only: the SQLite case needs `sqlite`.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_a_read_only_file() {

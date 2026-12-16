@@ -87,6 +87,7 @@ async fn refusals(
     }
 }
 
+// `database-container-tests` brings the network drivers only: the SQLite case needs `sqlite`.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_refusals() {

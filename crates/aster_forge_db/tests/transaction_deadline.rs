@@ -263,6 +263,7 @@ async fn mysql_a_cut_transaction_frees_its_locks() {
     database.cleanup().await;
 }
 
+// `database-container-tests` brings the network drivers only: the SQLite case needs `sqlite`.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_a_cut_transaction_holds_nothing() {
