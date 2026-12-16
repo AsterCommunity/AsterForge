@@ -222,6 +222,10 @@ async fn the_client_address_resolves_alike() {
 /// The WARN events each stack's client-address middleware logs for `requests`, sent in order
 /// through one fresh middleware per stack trusting `entries` (each stack parses its own list, so
 /// neither consumes the other's one-time warning). Every request is served.
+#[expect(
+    clippy::future_not_send,
+    reason = "test helper: it drives an Actix test service, which is not `Send`, on the test's own runtime"
+)]
 async fn forwarding_warnings(entries: &[&str], requests: &[Parts]) -> [Vec<CapturedEvent>; 2] {
     let actix = actix_test::init_service(
         App::new()
