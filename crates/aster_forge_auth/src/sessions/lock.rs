@@ -179,6 +179,8 @@ pub(super) fn recent_until(
     if !is_recent(signed_in_at, now) {
         return None;
     }
+    // A sign-in at the end of chrono's range has no window's end to show: shown as not recent,
+    // which only asks for a confirmation first.
     TimeDelta::from_std(RECENT_SIGN_IN)
         .ok()
         .and_then(|window| signed_in_at.checked_add_signed(window))

@@ -258,6 +258,11 @@ pub(super) async fn a_stale_session_proves_itself_with_the_current_password(back
         ),
         "three wrong passwords start the sign-in backoff"
     );
+    assert_eq!(
+        find_account(&world, 36).await.session_version().value(),
+        1,
+        "nothing written"
+    );
     assert!(
         !signs_in(&world, "user36", CURRENT).await,
         "the same backoff as a sign-in's"

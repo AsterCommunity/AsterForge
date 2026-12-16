@@ -698,8 +698,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   PasswordChangeRequest { proof, current, new, source }, lifetimes, ctx)`, the one entry, from a
   full session or one restricted to a password change. The new password must differ, the current
   one is checked by the product's verifier (its backoff, one hash), and the new one hashed by
-  `hash_new_password`, all before any lock. One transaction under the account's lock with a recent
-  sign-in (`Recency::Recent`) sets it and clears a due change, moves the session version (every
+  `hash_new_password`, all before any lock; an account with an active TOTP gives its second factor
+  in the same request (#861, below). One transaction under the account's lock (the session live,
+  any sign-in time) sets it and clears a due change, moves the session version (every
   other session and pending sign-in ends; the changing session is carried over to the new version
   with a new pair, returned in `PasswordChange::Changed`), ends the outstanding reset links by
   purpose, mails the "password changed" notice and audits `AccountEvent::PasswordChanged`. Second
@@ -2322,16 +2323,27 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
-- **Changing your own password no longer needs a recent sign-in (`aster_forge_auth::flows`,
-  #861)** — `AccountFlows::change_password` locks the session with `Recency::Any`: the live
-  session and the current password (checked by the product's `CredentialVerifier` with the
-  sign-in backoff, as before) are the two factors a confirmation (`AccountStore::reverify`)
-  would count, so a user whose sign-in is older than `RECENT_SIGN_IN` no longer types the
-  password twice. The unlocked recency check before the password check is gone, so a session's
-  wrong passwords are counted by the sign-in backoff (as a sign-in's are). `SignInAgain` now means
-  only that the session ended, the account may no longer sign in, or its password or sessions
-  changed meanwhile. The change records no sign-in: every other `Recency::Recent` action is
-  unchanged.
+- **Changing your own password asks for what a confirmation would, in one request, instead of a
+  recent sign-in (breaking, `aster_forge_auth::flows`, #861)** — `AccountFlows::change_password`
+  locks the session with `Recency::Any`. The live session counts as one factor, as in
+  `AccountStore::reverify`: an account without a second factor proves the other with the current
+  password (the product's `CredentialVerifier`, with the sign-in backoff, as before); an account
+  with an active TOTP (feature `mfa`) also gives its second factor in the same request, a TOTP
+  code or a passkey with user verification (what `reverify` takes; no recovery code). New fields
+  of `PasswordChangeRequest` (feature `mfa`): `second_factor: Option<ReverifyInput>` and
+  `budget: &SecondFactorBudget` (pass the budget the product's confirmations take: a code takes one
+  attempt first). New answers (feature `mfa`): `PasswordChange::SecondFactorNeeded` (the account
+  has TOTP and none was given, or a password or a presence-only passkey: show the code field) and
+  `PasswordChange::WrongSecondFactor`; a spent budget answers `Backoff`. The factor is checked in
+  a transaction of its own under the account's lock (the factor row's lock, at the `Mfa` stage),
+  and the change's transaction reads again whether the account has TOTP. So a user whose sign-in
+  is older than `RECENT_SIGN_IN` fills in one form, with no "confirm it's you" first, and a
+  session restricted to a password change (a temporary password, an administrator's
+  requirement), which can't confirm in place, can now change it at any age. The unlocked recency
+  check before the password check is gone, so a session's wrong passwords are counted by the
+  sign-in backoff (as a sign-in's are). `SignInAgain` now means only that the session ended, the
+  account may no longer sign in, or its password or sessions changed meanwhile. The change
+  records no sign-in: every other `Recency::Recent` action is unchanged.
 
 - **Lock-taking code gets a clock that only reads after a lock (breaking, `aster_forge_db`,
   #849, #852)** — `aster_forge_db::clock::TxnClock` is the narrower handle inside a `Clock`: it has
