@@ -1,6 +1,6 @@
 //! `DatabaseOpen::open` refuses a `MySQL` server older than 8.0.19, opens one at 8.0.19, refuses
-//! `MariaDB` that hides its `-MariaDB` suffix (#536), and refuses a server whose binary log is
-//! statement-based (#799), each on a real server. The test changes
+//! `MariaDB` that hides its `-MariaDB` suffix (#536), refuses `TiDB` (#863), and refuses a server
+//! whose binary log is statement-based (#799), each on a real server. The test changes
 //! nothing on any server, so all are reusable containers of this suite.
 
 #![cfg(feature = "database-container-tests")]
@@ -154,6 +154,52 @@ async fn mariadb_without_its_suffix_is_refused_at_open() {
             &refused,
             DbOpenError::Server(ServerProblem::Unsupported {
                 server: UnsupportedServer::MariaDb,
+                minimum,
+            }) if *minimum == ServerVersion::new(8, 0, 19)
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.kind(), DbOpenErrorKind::UnsupportedServer);
+}
+
+/// `TiDB` 8.5 (`VERSION()` is `8.0.11-TiDB-v8.5.3`, and it has no `@@log_bin`) is refused as
+/// `TiDB`, not as an old `MySQL` or a failed query.
+#[tokio::test]
+async fn tidb_is_refused_at_open() {
+    let suite = TestContainerSuite::new("asterforge-db-server-version");
+    reap_orphaned_containers(&suite).await;
+    let image = GenericImage::new("pingcap/tidb", "v8.5.3")
+        .with_exposed_port(4000.tcp())
+        .with_wait_for(WaitFor::message_on_stdout(
+            "server is running MySQL protocol",
+        ));
+    let container = suite
+        .reusable_container(image, "tidb-v8.5.3")
+        .start()
+        .await
+        .unwrap_or_else(|error| panic!("a TiDB server: {error}"));
+    let port = container
+        .get_host_port_ipv4(4000.tcp())
+        .await
+        .expect("port");
+    let url = format!("mysql://root@127.0.0.1:{port}/mysql");
+    wait_for_statements(&url).await;
+    let refused = Box::pin(
+        DatabaseConfig {
+            url: url.as_str().into(),
+            pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+            retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+        }
+        .opener()
+        .open(),
+    )
+    .await
+    .expect_err("TiDB is refused");
+    assert!(
+        matches!(
+            &refused,
+            DbOpenError::Server(ServerProblem::Unsupported {
+                server: UnsupportedServer::TiDb,
                 minimum,
             }) if *minimum == ServerVersion::new(8, 0, 19)
         ),

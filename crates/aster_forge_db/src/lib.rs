@@ -628,7 +628,7 @@ pub enum ServerProblem {
     },
     /// The server behind a `mysql://` URL is one Forge does not support at any version.
     #[error(
-        "the server behind the mysql:// URL is {server}, which Forge does not support (#174): use MySQL {minimum} or later"
+        "the server behind the mysql:// URL is {server}, which Forge does not support: use MySQL {minimum} or later, or PostgreSQL"
     )]
     Unsupported {
         /// The server.

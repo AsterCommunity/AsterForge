@@ -67,7 +67,9 @@ use crate::forge::ddl::MYSQL_BYTE_EXACT as BYTE_EXACT;
 /// side without an error, so it turns byte-wise too. Changing the collation of an indexed column
 /// rebuilds the table (`ALGORITHM=COPY`), and writes wait for the whole copy; the tables are
 /// altered one after another in the same migration, so the upgrade waits for the sum of all
-/// listed tables. `MariaDB` is not supported (it has no `utf8mb4_0900_bin`).
+/// listed tables. `MariaDB` is not supported (#174): its version numbers are not `MySQL`'s, and a
+/// fresh migration fails partway on it. Its `utf8mb4_0900_bin` (from 11.4.5; 10.11 has none) is
+/// an alias that pads spaces until 11.4.7 and 11.8.2 (MDEV-36361).
 ///
 /// `PostgreSQL` columns are left alone: their equality is byte-wise already, and how a product
 /// column sorts (by the database's locale or by bytes) is the product's choice.

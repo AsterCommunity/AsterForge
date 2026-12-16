@@ -45,7 +45,7 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 | --- | --- |
 | `sqlite` | SQLite 驱动（sea-orm 的 `sqlx-sqlite`，含内置的 libsqlite3），并开启 `sqlite-use-returning-for-3_35` |
 | `postgres` | PostgreSQL 驱动（sea-orm 的 `sqlx-postgres`） |
-| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。`DatabaseOpen::open` 连上后读一次 `VERSION()`，低于 8.0.19、MariaDB 或读不出版本都拒绝启动（#536） |
+| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。`DatabaseOpen::open` 连上后读一次 `VERSION()`，低于 8.0.19、MariaDB、TiDB 或读不出版本都拒绝启动（#536、#863） |
 | 都不开 | 能编译。所有数据库 URL 都在 `DatabaseConfig::validate()`（配置加载时）和 `DatabaseOpen::open` 里、连接之前被拒绝，返回 `DbConfigProblem::BackendNotCompiled { backend, feature }`（`open` 里是 `DbOpenError::Config(..)`），写明要开启的 feature |
 
 - **在哪里选**：产品依赖 `aster_forge_db_migration` 时在它上面选（它把同名 feature 转发给这个 crate），否则在这里选。反过来只在这里开了某个后端、`aster_forge_db_migration` 却没开，构建会失败：这个 crate 声明 `links = "aster_forge_db"`，build script 把编进的后端写进 Cargo 的 `links` 元数据，`aster_forge_db_migration` 的 build script 读到自己缺的后端就报 `cargo::error`，写明要在它上面开哪个 feature。
@@ -117,12 +117,16 @@ db.record_pool_metrics("main");
   不进入重试），再按 `retry_count` 连接 writer，重试用完是 `DbOpenError::Connect`。URL 只接受 `sqlite:`、`postgres://`、
   `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
   #174），在连接前返回 `DbConfigProblem::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
-- 连上 MySQL 之后，每次 `open()` 用一条语句读 `VERSION()` 和有没有 Aria 存储引擎（`open_dedicated` 不再读），
+- 连上 MySQL 之后，每次 `open()` 先用一条语句读 `VERSION()` 和有没有 Aria 存储引擎（`open_dedicated` 不再读），
   拒绝 Forge 不支持的服务器（#536），关掉刚建的池，返回 `DbOpenError::Server(ServerProblem)`：低于 8.0.19 是
   `ServerProblem::TooOld { found, minimum }`（`ServerVersion`，只有三个数字，不带服务器原文）；MariaDB 是
   `ServerProblem::Unsupported { server: UnsupportedServer::MariaDb, minimum }`，任何版本都拒绝（#174）：
   `VERSION()` 带 `-MariaDB` 后缀（MariaDB 文档规定的格式），或者服务器有 Aria 引擎（每个 MariaDB 都有，MySQL
-  没有；用 `--version=…` 去掉了后缀的 MariaDB 也认得出）；读不出开头的
+  没有；用 `--version=…` 去掉了后缀的 MariaDB 也认得出）；TiDB 是
+  `ServerProblem::Unsupported { server: UnsupportedServer::TiDb, minimum }`，任何版本都拒绝（#863），也没有兼容路径：
+  它的 `VERSION()` 是固定的 `8.0.11` 加 `-TiDB-` 再加 TiDB 自己的版本（如 `8.0.11-TiDB-v8.5.3-serverless`，
+  分隔符在 TiDB 源码里固定不变），所以不会被当成旧 MySQL 报 `TooOld`；用 `server-version` 配置改掉版本文本的
+  TiDB 认不出来；读不出开头的
   `major.minor.patch` 是 `ServerProblem::VersionUnreadable { minimum }`。版本号后面跟非数字后缀
   （`8.0.36-0ubuntu0.22.04.1`、Percona 的 `8.0.36-28`）照常识别。PostgreSQL 还没有写下最低版本，不检查；
   SQLite 用内置的 libsqlite3。
@@ -531,7 +535,8 @@ PostgreSQL 和 MySQL 上这些写事务都以 `READ COMMITTED` 开启（#799）�
 - `READ COMMITTED` 下 MySQL 的搜索和索引扫描不加间隙锁（只有外键和唯一键检查还会加），没匹配上的行在判断后就放锁。
   只有 `name_key` 的 `fill` 靠间隙锁在 MySQL 上挡住插入；`fill` 本来就要求产品停机，现在只靠停机。
 - MySQL 部署要求：开着二进制日志（`log_bin`）时，`binlog_format=STATEMENT` 下 `READ COMMITTED` 事务里的写会被服务器拒绝，
-  所以打开数据库时就拒绝这样的服务器（`ServerProblem::StatementBinlog`）。`ROW`（5.7.7 起的默认值）和 `MIXED`（会自动
+  所以打开数据库时就拒绝这样的服务器（`ServerProblem::StatementBinlog`；版本那条语句通过之后再用第二条语句读，TiDB
+  没有 `@@log_bin`，放在一起会让 TiDB 只报查询失败）。`ROW`（5.7.7 起的默认值）和 `MIXED`（会自动
   改用行格式）都可以；没开二进制日志时没有这个要求。
 - 只读快照（`with_read_snapshot`）不变：仍以 `REPEATABLE READ READ ONLY` 开启。迁移期直接 `begin()` 的两处一次性
   旧表导入（`aster_forge_db_migration` 的 legacy 导入、`aster_forge_tasks` 的 legacy 任务导入）和 SQLite、PostgreSQL 上
@@ -1211,8 +1216,8 @@ let others = OtherDbStore::connect(&ready, ())?;
   `KILL CONNECTION`、`wait_timeout`、对一次性 MySQL 容器执行 `SHUTDOWN`）在 `tests/connection_lost.rs`
   （测试集 `connection-lost`）里断言下一条语句和随后的提交。
 - MySQL 服务器版本检查（#536）：`connection::server` 的单元测试覆盖版本解析（带后缀、缺段、溢出）、最低版本两侧、
-  MariaDB 和读不出版本；`tests/server_version.rs`（测试集 `server-version`）在真实的 MySQL 8.0.18 上断言
-  `open` 拒绝、在 8.0.19 上断言能打开，在用 `--version` 去掉了后缀的 MariaDB 11.4 上断言拒绝。
+  MariaDB、TiDB 和读不出版本；`tests/server_version.rs`（测试集 `server-version`）在真实的 MySQL 8.0.18 上断言
+  `open` 拒绝、在 8.0.19 上断言能打开，在用 `--version` 去掉了后缀的 MariaDB 11.4 和 TiDB v8.5.3 上断言拒绝。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
