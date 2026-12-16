@@ -343,8 +343,7 @@ impl<H: AccountHooks> Inner<H> {
             proof,
             new,
             lifetimes,
-            #[cfg(feature = "mfa")]
-            second_factor,
+            ..
         } = checked;
         let SessionLock::Held(held) = self
             .accounts
@@ -356,7 +355,7 @@ impl<H: AccountHooks> Inner<H> {
         // Read again under the account's lock, which every write of a factor's secret takes: a
         // TOTP enabled since the second factor's check (or never checked) asks for its code.
         #[cfg(feature = "mfa")]
-        if second_factor == SecondFactor::NotVerified
+        if checked.second_factor == SecondFactor::NotVerified
             && matches!(self.second_factors, super::SecondFactors::Mfa(_))
             && crate::mfa::totp_active_in(
                 &held.held().auth().transaction(),
