@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, last_field};
+use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, last_field};
 
 /// The client-address middleware's configuration: the startup's trusted proxies, and the scheme
 /// the server's listener speaks. Axum doesn't tell a handler whether its connection is TLS (an
@@ -82,6 +82,12 @@ pub async fn client_address(
             forwarded_proto: field(FORWARDED_PROTO),
             forwarded_host: field(FORWARDED_HOST),
         },
+    );
+    trusted.warn_untrusted_forwarding(
+        peer,
+        FORWARDING_HEADERS
+            .into_iter()
+            .filter(|name| headers.contains_key(*name)),
     );
     request.extensions_mut().insert(address);
     request.extensions_mut().insert(origin);

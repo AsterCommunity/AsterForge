@@ -562,3 +562,99 @@ fn the_request_origin_trusts_forwarded_fields_only_from_a_trusted_peer() {
         "a default port is dropped"
     );
 }
+
+/// The WARN events of `action`.
+fn warnings(action: impl FnOnce()) -> Vec<aster_forge_logging::test_support::CapturedEvent> {
+    let logs = CapturedLogs::new();
+    logs.capture(action);
+    logs.events()
+        .into_iter()
+        .filter(|event| event.level == Level::Warn)
+        .collect()
+}
+
+#[test]
+fn untrusted_forwarding_warns_once_per_list_and_its_clones() {
+    let trusted = proxies(&["10.0.0.0/8"]);
+    let clone = trusted.clone();
+    let events = warnings(|| {
+        trusted.warn_untrusted_forwarding(ip("203.0.113.9"), ["x-forwarded-for", "forwarded"]);
+        trusted.warn_untrusted_forwarding(ip("203.0.113.9"), ["x-forwarded-for"]);
+        clone.warn_untrusted_forwarding(ip("198.51.100.2"), ["x-forwarded-host"]);
+    });
+    assert_eq!(events.len(), 1, "{events:?}");
+    let event = &events[0];
+    assert_eq!(
+        event.field("forwarding_header_list"),
+        Some("x-forwarded-for, forwarded")
+    );
+    assert_eq!(event.field("peer_scope"), Some("public"));
+    assert_eq!(event.field("peer_ip_version"), Some("v4"));
+    assert!(event.message.contains("trusted_proxies"), "{event:?}");
+    assert!(!format!("{event:?}").contains("203.0.113.9"), "{event:?}");
+
+    // Another list warns on its own, and equality still compares the entries only.
+    let fresh = proxies(&["10.0.0.0/8"]);
+    assert_eq!(fresh, trusted);
+    let events = warnings(|| fresh.warn_untrusted_forwarding(ip("203.0.113.9"), ["forwarded"]));
+    assert_eq!(events.len(), 1, "{events:?}");
+}
+
+#[test]
+fn untrusted_forwarding_is_silent_for_a_trusted_peer_or_no_headers() {
+    let trusted = proxies(&["10.0.0.0/8"]);
+    let events = warnings(|| {
+        trusted.warn_untrusted_forwarding(ip("10.0.0.5"), ["x-forwarded-for"]);
+        trusted.warn_untrusted_forwarding(ip("::ffff:10.0.0.5"), ["x-forwarded-for"]);
+        trusted.warn_untrusted_forwarding(ip("203.0.113.9"), []);
+        TrustedProxies::default().warn_untrusted_forwarding(ip("203.0.113.9"), []);
+    });
+    assert!(events.is_empty(), "{events:?}");
+    // Neither consumed the warning.
+    let events = warnings(|| trusted.warn_untrusted_forwarding(ip("203.0.113.9"), ["forwarded"]));
+    assert_eq!(events.len(), 1, "{events:?}");
+}
+
+#[test]
+fn untrusted_forwarding_reads_no_header_after_the_warning() {
+    let trusted = proxies(&["10.0.0.0/8"]);
+    warnings(|| trusted.warn_untrusted_forwarding(ip("203.0.113.9"), ["forwarded"]));
+    let unread =
+        std::iter::from_fn(|| -> Option<&'static str> { panic!("headers read after the warning") });
+    trusted.warn_untrusted_forwarding(ip("203.0.113.9"), unread);
+}
+
+#[test]
+fn the_untrusted_forwarding_warning_names_the_peers_class_only() {
+    for (peer, scope, version) in [
+        ("127.0.0.1", "loopback", "v4"),
+        ("::1", "loopback", "v6"),
+        ("10.1.2.3", "private", "v4"),
+        ("172.17.0.1", "private", "v4"),
+        ("192.168.1.2", "private", "v4"),
+        ("169.254.1.1", "private", "v4"),
+        ("100.64.0.1", "private", "v4"),
+        ("100.127.255.254", "private", "v4"),
+        ("100.128.0.1", "public", "v4"),
+        ("100.63.255.255", "public", "v4"),
+        ("fd00::1", "private", "v6"),
+        ("fe80::1", "private", "v6"),
+        // An IPv4-mapped peer is classed as the IPv4 address it maps.
+        ("::ffff:192.168.1.2", "private", "v4"),
+        ("203.0.113.9", "public", "v4"),
+        ("2001:db8::1", "public", "v6"),
+    ] {
+        let events = warnings(|| {
+            TrustedProxies::default().warn_untrusted_forwarding(ip(peer), ["x-forwarded-for"]);
+        });
+        assert_eq!(events.len(), 1, "{peer}: {events:?}");
+        assert_eq!(events[0].field("peer_scope"), Some(scope), "{peer}");
+        assert_eq!(events[0].field("peer_ip_version"), Some(version), "{peer}");
+        let logged = format!("{:?}", events[0]);
+        assert!(!logged.contains(peer), "{peer}");
+        assert!(
+            !logged.contains(&ip(peer).to_canonical().to_string()),
+            "{peer}"
+        );
+    }
+}

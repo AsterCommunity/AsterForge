@@ -88,6 +88,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A WARN for a proxy missing from `trusted_proxies` (`aster_forge_middleware::client_ip`,
+  #858)** — the client-address middleware (Actix and Axum alike) logs one WARN the first time a
+  request whose peer is not a trusted proxy carries `X-Forwarded-For`, `Forwarded`,
+  `X-Forwarded-Proto` or `X-Forwarded-Host`: the headers are ignored, the client address is the
+  peer, the proxy's addresses belong in `trusted_proxies`, and `Forwarded` is never read. It names
+  the headers present (`forwarding_header_list`, never their values) and the peer's class only
+  (`peer_scope`: `loopback`, `private` or `public`; `peer_ip_version`), never an address. Only the
+  direct peer is checked. Once per trusted proxy list: its clones share the flag, so
+  a list parsed at startup warns once per process, never per request. Address resolution is
+  unchanged. The hook is `TrustedProxies::warn_untrusted_forwarding(peer, header_names)`
+  (`aster_forge_utils`), which only the middleware calls; `TrustedProxies` equality still compares
+  the entries only. Product adoption: none; products pick it up with the middleware.
+
 - **`aster_forge_audit::PAGE_LIMIT_MAX` (feature `store`, #841)** — the largest page
   `AuditLogStore::find_with_filters_cursor` returns (200) is public, named as
   `aster_forge_auth::accounts::PAGE_LIMIT_MAX`; the store cuts `AuditLogQuery::limit` to it as

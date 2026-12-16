@@ -7,7 +7,7 @@ use actix_web::{
 use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
 use futures::future::{Either, Ready, err, ok};
 
-use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, last_field};
+use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, last_field};
 
 /// Resolves each request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) and
 /// [`RequestOrigin`](aster_forge_utils::url::RequestOrigin) from its peer, scheme, `Host` and
@@ -102,6 +102,12 @@ where
                 forwarded_proto: field(FORWARDED_PROTO),
                 forwarded_host: field(FORWARDED_HOST),
             },
+        );
+        self.trusted.warn_untrusted_forwarding(
+            peer.ip(),
+            FORWARDING_HEADERS
+                .into_iter()
+                .filter(|name| headers.contains_key(*name)),
         );
         request.extensions_mut().insert(address);
         request.extensions_mut().insert(origin);

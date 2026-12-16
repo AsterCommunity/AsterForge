@@ -8,6 +8,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ipnet::IpNet;
 
@@ -34,9 +35,35 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// so an entry that is not an address refuses the configuration instead of silently shrinking the
 /// trusted set: a typo that dropped a proxy would make every client behind it resolve to the
 /// proxy's own address, sharing one rate-limit bucket and one audit IP. The default trusts no
-/// proxy. Clones share the parsed list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrustedProxies(Arc<[IpNet]>);
+/// proxy. Clones share the parsed list, and the one-time warning of
+/// [`Self::warn_untrusted_forwarding`]; equality compares the list only.
+#[derive(Clone, Default)]
+pub struct TrustedProxies(Arc<Parsed>);
+
+/// What the clones of one [`TrustedProxies`] share.
+#[derive(Default)]
+struct Parsed {
+    nets: Box<[IpNet]>,
+    /// Set by the first [`TrustedProxies::warn_untrusted_forwarding`] that warned.
+    untrusted_forwarding_warned: AtomicBool,
+}
+
+impl PartialEq for TrustedProxies {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.nets == other.0.nets
+    }
+}
+
+impl Eq for TrustedProxies {}
+
+impl std::fmt::Debug for TrustedProxies {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("TrustedProxies")
+            .field(&self.0.nets)
+            .finish()
+    }
+}
 
 impl TrustedProxies {
     /// Parses entries that are each a CIDR network (`10.0.0.0/8`, `2001:db8::/32`) or a single IP
@@ -51,8 +78,13 @@ impl TrustedProxies {
             .iter()
             .zip(1_usize..)
             .map(|(entry, position)| parse_entry(position, entry.as_ref()))
-            .collect::<Result<Arc<[IpNet]>, _>>()
-            .map(Self)
+            .collect::<Result<Box<[IpNet]>, _>>()
+            .map(|nets| {
+                Self(Arc::new(Parsed {
+                    nets,
+                    untrusted_forwarding_warned: AtomicBool::new(false),
+                }))
+            })
     }
 
     /// Returns whether `ip` lies in one of the trusted networks. An IPv4-mapped IPv6 address
@@ -60,7 +92,7 @@ impl TrustedProxies {
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
-        self.0.iter().any(|net| net.contains(&ip))
+        self.0.nets.iter().any(|net| net.contains(&ip))
     }
 
     /// The client address of a request whose connection peer is `peer` and whose
@@ -106,6 +138,89 @@ impl TrustedProxies {
             (fields.scheme.as_str(), fields.host)
         };
         RequestOrigin::of(scheme, host)
+    }
+
+    /// The client-address middleware's diagnostic hook (`aster_forge_middleware::client_ip`
+    /// calls it once per request; nothing else should): a WARN, logged once for this list and
+    /// its clones, the first time a request from a `peer` that is not a trusted proxy carries
+    /// forwarding headers. `header_names` are the names of the forwarding headers the request
+    /// carries (`x-forwarded-for`, `forwarded`, ...), never their values.
+    /// Only the direct peer is checked: behind a trusted proxy, a hop in front of it that is
+    /// missing from the list (a CDN in front of the operator's nginx) is not detected.
+    ///
+    /// Such headers are ignored ([`Self::client_address`], [`Self::request_origin`]) and the
+    /// client address is the peer. That is right when a client sends them itself, and wrong
+    /// behind a reverse proxy or CDN missing from `trusted_proxies`: every client then shares
+    /// the proxy's address and its rate-limit bucket. The warning names the setting, the header
+    /// names, and the peer's class only (loopback, private or public, and its IP version):
+    /// a client address is never logged. A loopback or private peer is usually the operator's
+    /// own proxy or container gateway; a public one, a CDN whose ranges are missing. It also
+    /// says that `Forwarded` is never read, for a proxy that sends only that header.
+    ///
+    /// After the warning, or for a trusted `peer`, `header_names` is not iterated.
+    pub fn warn_untrusted_forwarding(
+        &self,
+        peer: IpAddr,
+        header_names: impl IntoIterator<Item = &'static str>,
+    ) {
+        let warned = &self.0.untrusted_forwarding_warned;
+        if warned.load(Ordering::Relaxed) || self.contains(peer) {
+            return;
+        }
+        let mut header_names = header_names.into_iter().peekable();
+        if header_names.peek().is_none() || warned.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let peer = peer.to_canonical();
+        aster_forge_logging::warn!(
+            peer_scope = PeerScope::of(peer).as_str(),
+            peer_ip_version = if peer.is_ipv4() { "v4" } else { "v6" },
+            forwarding_header_list = %header_names.collect::<Vec<_>>().join(", "),
+            "a peer outside trusted_proxies sent forwarding headers; they are ignored and the client address is the peer. Behind a reverse proxy or CDN, add its addresses to trusted_proxies and have it send X-Forwarded-For (Forwarded is never read); logged once"
+        );
+    }
+}
+
+/// Whether `ip` is in the RFC 6598 shared address space, `100.64.0.0/10`
+/// (`Ipv4Addr::is_shared` is unstable).
+const fn is_shared(ip: std::net::Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    first == 100 && second & 0b1100_0000 == 0b0100_0000
+}
+
+/// The class of a peer's address, the only thing [`TrustedProxies::warn_untrusted_forwarding`]
+/// logs about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerScope {
+    /// `127.0.0.0/8`, `::1`.
+    Loopback,
+    /// RFC 1918, RFC 6598 shared (`100.64.0.0/10`: carrier-grade NAT, some cloud load balancers),
+    /// IPv6 unique local (`fc00::/7`), or link-local (`169.254.0.0/16`, `fe80::/10`).
+    Private,
+    /// Anything else.
+    Public,
+}
+
+impl PeerScope {
+    /// `ip` in canonical form (an IPv4-mapped address as its IPv4 address).
+    fn of(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(ip) if ip.is_loopback() => Self::Loopback,
+            IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() || is_shared(ip) => {
+                Self::Private
+            }
+            IpAddr::V6(ip) if ip.is_loopback() => Self::Loopback,
+            IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unicast_link_local() => Self::Private,
+            IpAddr::V4(_) | IpAddr::V6(_) => Self::Public,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Loopback => "loopback",
+            Self::Private => "private",
+            Self::Public => "public",
+        }
     }
 }
 
@@ -313,7 +428,7 @@ fn parse_net(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError> {
 #[cfg(feature = "serde")]
 impl serde::Serialize for TrustedProxies {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(|net| {
+        serializer.collect_seq(self.0.nets.iter().map(|net| {
             if net.prefix_len() == net.max_prefix_len() {
                 net.addr().to_string()
             } else {

@@ -209,6 +209,7 @@ WOPI 或其他协议所需的状态码和响应体。
 - `TrustedProxyError`
 - `TrustedProxies::client_address(peer, forwarded_for) -> ClientAddress`：唯一的解析入口，`peer` 必须是连接的对端，从不来自 header；产品不直接调用，由 `aster_forge_middleware::client_ip` 的中间件每个请求调用一次（#735）
 - `ClientAddress`：解析出的客户端地址，`ip()` 取地址；`Debug` 不显示地址；审计行写 `ip().to_string()`
+- `TrustedProxies::warn_untrusted_forwarding(peer, header_names)`：`aster_forge_middleware::client_ip` 的诊断钩子，产品不直接调用。不是可信代理的直连 peer 带了转发 header 时记一条 WARN，只记 header 名和 peer 的类别（`peer_scope`、`peer_ip_version`），从不记地址或 header 值；同一个列表及其克隆只记一次（#858）。`TrustedProxies` 的相等只比较条目
 
 适合反向代理、真实客户端 IP 和 loopback http 判断。产品侧仍要决定 trusted proxy 配置来源。
 
