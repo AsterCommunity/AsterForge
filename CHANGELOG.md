@@ -6227,7 +6227,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   macOS msdos). Where the filesystem has neither (exFAT on macOS; possibly some FUSE and SMB
   mounts), a first start is refused
   with the new `ConfigFileError::CreateUnsupported`, which tells the operator to create the file
-  from the product's default configuration or keep it on another filesystem. A writer now also
+  from the product's default configuration or keep it on another filesystem. Every file Forge
+  creates or writes there (the new configuration, a rewrite's temporary file, the lock, a
+  migration backup) is checked after its mode is set to `0600`: where the filesystem ignores the
+  mode (FAT or exFAT without a private mask, such as Linux vfat mounted with the default umask),
+  the write is refused with the new `ConfigFileError::NotPrivate` before a secret reaches the
+  file. A rewrite on such a mount, which wrote a file readable by others before, is now refused
+  too; mount it with `fmask=0077` (or `umask=0077`). An operator's existing file that Forge only
+  reads keeps the warning below. A writer now also
   removes, best effort, the temporary files an interrupted writer left
   (`<file>.tmp-<pid>-<uuid>`). An existing file, even an empty one, takes
   nothing from the template. `GeneratedSecretsReport::created()` says that this call created the

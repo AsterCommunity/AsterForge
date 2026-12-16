@@ -22,7 +22,11 @@
 //!   resolved target, so every spelling of the path (relative, absolute, through a symlink)
 //!   shares it.
 //! - On Unix the written file and the lock file are exactly mode `0600`, set through the handle
-//!   whatever the umask. On Windows the file inherits the directory's ACL; restrict the directory
+//!   whatever the umask. Each file Forge creates or writes (the temporary file that becomes the
+//!   configuration, the lock, a backup) is checked right after: where the filesystem ignores the
+//!   mode (FAT or exFAT mounted without a private mask), the write is refused with
+//!   [`ConfigFileError::NotPrivate`] before anything is written to it, never left readable by
+//!   others. On Windows the file inherits the directory's ACL; restrict the directory
 //!   instead. Windows has no directory sync (std cannot open a directory there); the file itself
 //!   is still synced.
 //! - When nothing is written the file is only read: no lock file is created, and read-only
@@ -127,6 +131,23 @@ pub enum ConfigFileError {
         /// The filesystem's refusal.
         #[source]
         source: std::io::Error,
+    },
+    /// A file Forge creates or writes (the new configuration, its lock or a backup) still gives
+    /// its group or other users access after Forge set its mode to `0600`: its filesystem ignores
+    /// the mode (FAT or exFAT mounted without a private mask). Nothing was written to it. Mount
+    /// the filesystem with `fmask=0077` (or `umask=0077`), or keep the configuration on a
+    /// filesystem that keeps permissions.
+    #[error(
+        "{} keeps mode {mode:04o} after it was set to 0600, so its filesystem ignores file modes \
+         and the configuration's secrets would be readable by others: mount it with fmask=0077 \
+         (or umask=0077), or keep the configuration on a filesystem that keeps permissions",
+        path.display()
+    )]
+    NotPrivate {
+        /// The file whose mode did not take.
+        path: PathBuf,
+        /// Its permission bits after the change, such as `0o755`.
+        mode: u32,
     },
     /// The configuration was replaced, but syncing its directory failed: whether the new file
     /// survives a crash is unknown, so what it holds must not be used yet. Restarting retries the
@@ -280,6 +301,13 @@ pub(crate) trait RewriteHooks {
     fn sync_directory(&self, directory: &Path) -> std::io::Result<()> {
         sync_directory(directory)
     }
+
+    /// The permission bits of `file` (at `path`), which Forge has just set to `0600`.
+    #[cfg(unix)]
+    fn file_mode(&self, _path: &Path, file: &File) -> std::io::Result<u32> {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(file.metadata()?.mode() & 0o7777)
+    }
 }
 
 /// The hooks of a production [`rewrite`]: none.
@@ -352,6 +380,7 @@ pub(crate) fn rewrite<R: Rewrite>(
             return Err(classify_lock_failure(path, change, error));
         }
     };
+    check_private(&lock_path, &lock, hooks)?;
     lock.lock()
         .map_err(|source| io_error("lock", &lock_path, source))?;
     // No other writer runs now: any temporary file was left by an interrupted writer.
@@ -373,7 +402,9 @@ pub(crate) fn rewrite<R: Rewrite>(
 
         let (document, applied) = change.apply(document, path)?;
         let backup = match (backup, &existing) {
-            (Some(clock), Some(previous)) => Some(write_backup(path, &previous.content, clock)?),
+            (Some(clock), Some(previous)) => {
+                Some(write_backup(path, &previous.content, clock, hooks)?)
+            }
             _ => None,
         };
         let content = document.to_string();
@@ -666,6 +697,7 @@ fn write_backup(
     path: &Path,
     previous: &str,
     clock: &dyn aster_forge_utils::time::TimeSource,
+    hooks: &dyn RewriteHooks,
 ) -> Result<PathBuf, ConfigFileError> {
     #[expect(
         clippy::disallowed_methods,
@@ -675,9 +707,15 @@ fn write_backup(
     let backup = sidecar(path, &format!(".bak-{}", reading.format("%Y%m%dT%H%M%SZ")));
     let mut file = open_private(&backup, PrivateOpen::CreateNew)
         .map_err(|source| io_error("create backup", &backup, source))?;
-    file.write_all(previous.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|source| io_error("write backup", &backup, source))?;
+    let written = check_private(&backup, &file, hooks).and_then(|()| {
+        file.write_all(previous.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|source| io_error("write backup", &backup, source))
+    });
+    if let Err(error) = written {
+        remove_temporary(&backup);
+        return Err(error);
+    }
     Ok(backup)
 }
 
@@ -725,10 +763,11 @@ fn persist(
     // is removed on a later failure.
     let mut file = open_private(&temporary, PrivateOpen::CreateNew)
         .map_err(|source| io_error("create", &temporary, source))?;
-    let written = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|source| io_error("write", &temporary, source));
+    let written = check_private(&temporary, &file, hooks).and_then(|()| {
+        file.write_all(content.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|source| io_error("write", &temporary, source))
+    });
     if let Err(error) = written {
         remove_temporary(&temporary);
         return Err(error);
@@ -876,6 +915,40 @@ fn open_private(path: &Path, open: PrivateOpen) -> std::io::Result<File> {
     {
         options.open(path)
     }
+}
+
+/// Refuses a file [`open_private`] opened when its mode still gives its group or other users
+/// access ([`ConfigFileError::NotPrivate`]): its filesystem ignores the mode. Checked before
+/// anything is written to it. On Windows nothing is checked: the file has its directory's ACL.
+#[cfg(unix)]
+fn check_private(
+    path: &Path,
+    file: &File,
+    hooks: &dyn RewriteHooks,
+) -> Result<(), ConfigFileError> {
+    let mode = hooks
+        .file_mode(path, file)
+        .map_err(|source| io_error("inspect", path, source))?;
+    if mode & 0o077 == 0 {
+        return Ok(());
+    }
+    Err(ConfigFileError::NotPrivate {
+        path: path.to_path_buf(),
+        mode,
+    })
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature for every platform; only the Unix check can fail"
+)]
+fn check_private(
+    _path: &Path,
+    _file: &File,
+    _hooks: &dyn RewriteHooks,
+) -> Result<(), ConfigFileError> {
+    Ok(())
 }
 
 /// `<dir>/<file name><suffix>`.
