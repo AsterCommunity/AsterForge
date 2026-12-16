@@ -369,6 +369,7 @@ pub struct LiveRequest {
     account: Account,
     session: SessionId,
     restriction: Restriction,
+    recent_until: Option<DateTime<Utc>>,
 }
 
 impl LiveRequest {
@@ -388,6 +389,25 @@ impl LiveRequest {
     #[must_use]
     pub const fn restriction(&self) -> Restriction {
         self.restriction
+    }
+
+    /// Until when the session counts as recent ([`Recency::Recent`]): its sign-in time plus
+    /// [`RECENT_SIGN_IN`], or `None` when it no longer does. A product reads it before it opens a
+    /// form for an action that asks for a recent sign-in (adding a passkey, linking a login,
+    /// changing the address) and asks the user to confirm who they are
+    /// (`AccountStore::reverify`) first when it is `None` or about to pass.
+    ///
+    /// It is a display value only. [`Sessions::live`] reads it without a lock, on this instance's
+    /// clock: the action judges recency again under the account's lock, on the clock read after
+    /// the lock ([`AccountStore::lock_session`](crate::accounts::AccountStore::lock_session)), so
+    /// a window that ends in between still answers `SignInAgain`, and the product keeps its
+    /// confirm-and-retry path. The window is judged as the lock judges it: a sign-in stamped by
+    /// another instance whose clock runs ahead counts while it lies within [`RECENT_SIGN_IN`] of
+    /// this clock either way, and the window always ends at `signed_in_at + RECENT_SIGN_IN`.
+    /// Compare it with the server's time: a browser's clock may differ from both.
+    #[must_use]
+    pub const fn recent_until(&self) -> Option<DateTime<Utc>> {
+        self.recent_until
     }
 
     fn parts(&self) -> (&Account, &SessionId, Restriction) {
@@ -566,6 +586,7 @@ impl Sessions {
             account,
             session: claims.sid,
             restriction,
+            recent_until: lock::recent_until(row.signed_in_at, now),
         }))
     }
 

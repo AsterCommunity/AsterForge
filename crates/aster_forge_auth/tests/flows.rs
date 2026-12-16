@@ -676,7 +676,7 @@ database_support::backend_tests! {
         a_refused_change_writes_nothing,
         a_change_after_sessions_ended_is_refused,
         a_change_ends_every_other_way_in,
-        a_stale_session_spends_no_backoff,
+        a_stale_session_proves_itself_with_the_current_password,
         #[cfg(feature = "external")]
         an_unproven_reset_removes_the_external_identities,
         the_purge_runs_the_products_batches_until_done,
@@ -935,7 +935,9 @@ use password::{
     a_change_after_sessions_ended_is_refused, a_change_keeps_this_session_and_ends_the_rest,
     a_refused_change_writes_nothing, a_restricted_session_goes_on_unrestricted,
 };
-use password_others::{a_change_ends_every_other_way_in, a_stale_session_spends_no_backoff};
+use password_others::{
+    a_change_ends_every_other_way_in, a_stale_session_proves_itself_with_the_current_password,
+};
 use purge::{
     a_failing_batch_rolls_back_and_is_retried, a_fatal_batch_ends_the_purge_failed,
     a_purge_of_a_live_or_unknown_account_runs_no_batch,

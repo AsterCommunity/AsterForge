@@ -40,9 +40,9 @@ pub enum PasswordChange {
     /// The verifier's password policy refused the new password, checked before the current
     /// password is: nothing was hashed, recorded or written.
     PasswordRejected(PasswordRejected),
-    /// The session ended, the account may no longer sign in, its password or sessions changed
-    /// meanwhile, or the sign-in is not recent: confirm who you are
-    /// (`AccountStore::reverify`) or sign in again, then change it. Nothing was written.
+    /// The session ended, the account may no longer sign in, or its password or sessions
+    /// changed meanwhile: sign in again. Nothing was written. A sign-in that is not recent is not
+    /// refused: the current password proves who asks.
     SignInAgain,
 }
 
@@ -92,15 +92,19 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// temporary password) uses it too, and goes on unrestricted. Before any lock:
     ///
     /// 1. the new password differs from `current`, as typed ([`PasswordChange::SamePassword`]);
-    /// 2. the session's sign-in is recent, read without a lock ([`PasswordChange::SignInAgain`]):
-    ///    a stale or stolen session spends none of the owner's sign-in backoff and no hash;
-    /// 3. `current` is the account's password, checked by the product's verifier with its backoff
+    /// 2. `current` is the account's password, checked by the product's verifier with its backoff
     ///    and one hash, as a sign-in would;
-    /// 4. the new one is hashed by the verifier, within its password limit (the one new-password
+    /// 3. the new one is hashed by the verifier, within its password limit (the one new-password
     ///    path, shared with the reset and the temporary password).
     ///
-    /// Then one transaction under the account's lock (`lock_session` with `Recency::Recent`: the
-    /// session is live, still at the version its proof names, and its sign-in recent, else
+    /// The change needs no recent sign-in (#861): the live session counts as one factor and the
+    /// current password as another, as a confirmation (`AccountStore::reverify`) counts them, so
+    /// a confirmation first would only make the user prove themselves twice. A stolen session's
+    /// wrong passwords are counted by the same backoff as a sign-in's, which anyone may try
+    /// without a session.
+    ///
+    /// Then one transaction under the account's lock (`lock_session` with `Recency::Any`: the
+    /// session is live and still at the version its proof names, else
     /// [`PasswordChange::SignInAgain`]: a change, a reset or a sign-out everywhere since the
     /// proof refuses it), which carries out the lifecycle's
     /// [`Event::ChangeOwnPassword`]:
@@ -157,15 +161,6 @@ impl<H: AccountHooks> Inner<H> {
         // The plaintexts: the current one is checked only afterwards.
         if request.current == request.new {
             return Ok(PasswordChange::SamePassword);
-        }
-        // Before the password check: a stale or stolen session spends none of the owner's
-        // sign-in backoff, and no hash. The lock judges it again.
-        if !self
-            .accounts
-            .signed_in_recently_unlocked(self.db(), request.proof)
-            .await?
-        {
-            return Ok(PasswordChange::SignInAgain);
         }
         let Some(account) = self
             .accounts
@@ -244,7 +239,7 @@ impl<H: AccountHooks> Inner<H> {
         } = checked;
         let SessionLock::Held(held) = self
             .accounts
-            .lock_session(auth, proof, Recency::Recent)
+            .lock_session(auth, proof, Recency::Any)
             .await?
         else {
             return Ok(None);

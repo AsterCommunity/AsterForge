@@ -239,7 +239,7 @@ pub(super) async fn a_restricted_session_goes_on_unrestricted(backend: Backend) 
 }
 
 /// Every refusal writes nothing: the same password, a wrong current one, a new one outside the
-/// password policy (too long or too short), a sign-in that is not recent.
+/// password policy (too long or too short).
 pub(super) async fn a_refused_change_writes_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -264,16 +264,6 @@ pub(super) async fn a_refused_change_writes_nothing(backend: Backend) {
             expected
         );
     }
-    // The proof from a request made now; the change asked eleven minutes after the sign-in.
-    let asked = proof(&sessions, &token).await;
-    world.clock.set(at(T0 + 11 * 60));
-    assert_eq!(
-        change_by(&flows, &sessions, &asked, CURRENT, NEW)
-            .await
-            .as_str(),
-        "sign_in_again",
-        "a sign-in ten minutes old is not recent"
-    );
     assert_eq!(find_account(&world, 33).await.session_version().value(), 1);
     let revoked = world
         .db
