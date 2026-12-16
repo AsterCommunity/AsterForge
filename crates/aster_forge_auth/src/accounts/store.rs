@@ -136,7 +136,9 @@ impl AccountStore {
     /// an account a provider vouched for, and invitations). First it claims the username in the
     /// hold table (a placeholder row, locked: a concurrent creation of the name waits for this
     /// transaction), and a live hold answers [`CreatedRow::UsernameTaken`]; then it inserts the
-    /// account without reading first. With both the name and the address taken it reports the
+    /// account, and the insert decides. It reads the name and the address first and skips the
+    /// insert when one is taken: on `MySQL` a refused insert would make unrelated creations wait
+    /// for this transaction (#663). With both the name and the address taken it reports the
     /// username. When neither is taken but the insert was refused, a key the store generated was
     /// (the id behind a lagging sequence, or the public id): it tries once more with new ones.
     /// The first account created here also records that an account existed
@@ -147,8 +149,9 @@ impl AccountStore {
     /// (`AccountFlows::create_account_in`) locks the acting administrator's account and session
     /// first (`lock_actor_in`, which leaves the witness here), and the external sign-in tries its
     /// next name in the transaction a taken one left, which keeps that try's claim or its shared
-    /// lock on the account that has the name. Their claim, and their shared read after a refused
-    /// insert, then wait with an account locked: waits outside the lock order, which the database
+    /// lock on the account that has the name. Their claim, and their shared read of the account
+    /// that has the name or the address (before the insert, and after a refused one), then wait
+    /// with an account locked: waits outside the lock order, which the database
     /// breaks with a retryable error when they close a cycle (see "Waits outside the order" on
     /// [`AuthTxn`]).
     ///

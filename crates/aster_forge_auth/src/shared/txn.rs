@@ -315,9 +315,9 @@ impl Precedes<Identity> for Provider {}
 /// also wait for a username's hold or for another account's row, which the order does not place:
 ///
 /// - an administrator's creation (`AccountFlows::create_account_in` with `Actor::Session`):
-///   holding the administrator's account, it claims the new name's hold, and when the insert is
-///   refused it reads the account that has the name or the address with a shared lock (on
-///   `MySQL` the refused insert itself locks that row);
+///   holding the administrator's account, it claims the new name's hold and reads the account
+///   that has the name or the address with a shared lock (before the insert, and again after a
+///   refused one, which on `MySQL` locks that row itself);
 /// - the external sign-in's creation (the callback's and the mail step's): after a taken name it
 ///   keeps what that try locked (the name's claim, or the shared lock on the account that has
 ///   it) and claims its next candidate;

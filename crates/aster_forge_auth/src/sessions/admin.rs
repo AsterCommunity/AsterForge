@@ -235,9 +235,10 @@ impl AccountStore {
     /// `PostgreSQL` sequence or the insert's retry with new keys can make it lower. That order does
     /// not matter: the new row is this transaction's own insert, which no other transaction can
     /// hold before it commits, so the creation never waits for it. What the creation does wait for
-    /// under this lock is outside the lock order: the new name's hold, and after a refused insert
-    /// a shared lock on the account that has the name or the address, which may have a lower id
-    /// and be held by a transaction that waits for this one (`lock_for_admin` over both, say).
+    /// under this lock is outside the lock order: the new name's hold, and a shared lock on the
+    /// account that has the name or the address (`create_row` reads it before the insert, and
+    /// after a refused one), which may have a lower id and be held by a transaction that waits
+    /// for this one (`lock_for_admin` over both, say).
     /// The database breaks such a cycle and one side fails with a retryable error ("Waits outside
     /// the order" on [`AuthTxn`]).
     pub(crate) async fn lock_actor_in(
