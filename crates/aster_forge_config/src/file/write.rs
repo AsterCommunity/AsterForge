@@ -22,7 +22,11 @@
 //!   resolved target, so every spelling of the path (relative, absolute, through a symlink)
 //!   shares it.
 //! - On Unix the written file and the lock file are exactly mode `0600`, set through the handle
-//!   whatever the umask. On Windows the file inherits the directory's ACL; restrict the directory
+//!   whatever the umask. Each file Forge creates or writes (the temporary file that becomes the
+//!   configuration, the lock, a backup) is checked right after: where the filesystem ignores the
+//!   mode (FAT or exFAT mounted without a private mask), the write is refused with
+//!   [`ConfigFileError::NotPrivate`] before anything is written to it, never left readable by
+//!   others. On Windows the file inherits the directory's ACL; restrict the directory
 //!   instead. Windows has no directory sync (std cannot open a directory there); the file itself
 //!   is still synced.
 //! - When nothing is written the file is only read: no lock file is created, and read-only
@@ -31,11 +35,17 @@
 //! - What a missing file means is the change's decision: migrations have nothing to do,
 //!   generated secrets create it from the product's template. Missing directories on its path are
 //!   then created too, with the process's default permissions, and (on Unix) synced into their
-//!   parents. A new file is published with a hard link, which never replaces anything: if
-//!   something outside Forge (a deployment script, an older binary) created the file meanwhile,
-//!   that file stays and the change is applied to it instead. Where the filesystem has no hard
-//!   links (FAT, many SMB and FUSE mounts), a new file is refused with
-//!   [`ConfigFileError::HardLinksUnsupported`] (creating it there is #497).
+//!   parents. A new file is published in a way that never replaces anything: if something
+//!   outside Forge (a deployment script, an older binary) created the file meanwhile, that file
+//!   stays and the change is applied to it instead (once; a second such file fails the call). The
+//!   publication is a no-replace rename (Linux `renameat2(RENAME_NOREPLACE)`, macOS
+//!   `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`), and a
+//!   hard link where the filesystem refuses that rename with `EINVAL` or the kernel lacks it
+//!   (on Linux: NFS, FUSE without `rename2`; macOS reports an unsupported flag as `ENOTSUP`, which
+//!   is not retried) or on other Unix systems; it is atomic either way, so a reader without
+//!   the lock sees no file or the whole file. Where the filesystem has neither (exFAT on macOS;
+//!   possibly some FUSE and SMB mounts), a new file is refused with
+//!   [`ConfigFileError::CreateUnsupported`] rather than written over whatever might appear.
 //! - A writer removes, best effort, the temporary files an interrupted writer left
 //!   (`<file>.tmp-<pid>-<uuid>`, nothing else), under the lock and before it checks the file, so
 //!   a file a crash left with a second name is writable again.
@@ -105,23 +115,42 @@ pub enum ConfigFileError {
         /// The configuration file.
         path: PathBuf,
     },
-    /// The configuration is missing, and it cannot be created safely where it belongs: a new file
-    /// is put in place with a hard link, which never replaces a file created meanwhile, and the
-    /// link failed (FAT, many SMB and FUSE mounts have none). Create the file from the product's
-    /// default configuration, or keep it on a filesystem with hard links. Creating it on such
-    /// filesystems is tracked in #497.
+    /// The configuration is missing, and a new file could not be put in place: that is done only
+    /// with a no-replace rename (or a hard link where the rename is unsupported), which never
+    /// replaces a file created meanwhile, and it failed. The source says why; a filesystem that
+    /// supports neither (exFAT on macOS) fails this way on every start. Create the file from the
+    /// product's default configuration, or keep it on another filesystem.
     #[error(
-        "{} is missing and cannot be created safely, because its filesystem refused a hard link: \
-         create it from the product's default configuration, or keep it on a filesystem that \
-         supports hard links",
+        "{} is missing, and a new file could not be put in place without the risk of replacing \
+         one (a no-replace rename, or a hard link where that is unsupported, failed): if its \
+         filesystem supports neither, create it from the product's default configuration, or \
+         keep it on another filesystem",
         path.display()
     )]
-    HardLinksUnsupported {
+    CreateUnsupported {
         /// The configuration file.
         path: PathBuf,
-        /// The link's failure.
+        /// The filesystem's refusal.
         #[source]
         source: std::io::Error,
+    },
+    /// A file Forge creates or writes (the new configuration, its lock or a backup) still gives
+    /// its group or other users access after Forge set its mode to `0600`: its filesystem ignores
+    /// the mode (FAT or exFAT mounted without a private mask, bind mounts that drop modes).
+    /// Nothing was written to it. Mount it with options that keep modes private (`fmask=0077` or
+    /// `umask=0077` for FAT), or keep the configuration on a filesystem that keeps permissions.
+    #[error(
+        "{} keeps mode {mode:04o} after it was set to 0600: its filesystem ignores file modes, so \
+         the configuration's secrets would be readable by others; mount it with options that \
+         keep modes private (fmask=0077 or umask=0077 for FAT), or keep the configuration on a \
+         filesystem that keeps permissions",
+        path.display()
+    )]
+    NotPrivate {
+        /// The file whose mode did not take.
+        path: PathBuf,
+        /// Its permission bits after the change, such as `0o755`.
+        mode: u32,
     },
     /// The configuration was replaced, but syncing its directory failed: whether the new file
     /// survives a crash is unknown, so what it holds must not be used yet. Restarting retries the
@@ -261,6 +290,10 @@ pub(crate) trait RewriteHooks {
     /// After the temporary file is written and synced, before it is renamed or linked into place.
     fn before_publish(&mut self) {}
 
+    /// After a new file found its path taken by a file created outside the lock, before the path
+    /// is read again.
+    fn path_taken(&mut self) {}
+
     /// After the file is in place, before the directory sync, while the lock is held.
     fn after_rename(&mut self) {}
 
@@ -270,6 +303,13 @@ pub(crate) trait RewriteHooks {
     /// Syncs `directory`, making a rename in it durable.
     fn sync_directory(&self, directory: &Path) -> std::io::Result<()> {
         sync_directory(directory)
+    }
+
+    /// The permission bits of `file` (at `path`), which Forge has just set to `0600`.
+    #[cfg(unix)]
+    fn file_mode(&self, _path: &Path, file: &File) -> std::io::Result<u32> {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(file.metadata()?.mode() & 0o7777)
     }
 }
 
@@ -336,13 +376,8 @@ pub(crate) fn rewrite<R: Rewrite>(
     hooks.before_lock();
     create_directory(parent_dir(path), hooks)?;
     let lock_path = lock_path(path)?;
-    let lock = match open_private(&lock_path, PrivateOpen::CreateOrOpen) {
-        Ok(lock) => lock,
-        Err(source) => {
-            let error = io_error("open lock", &lock_path, source);
-            return Err(classify_lock_failure(path, change, error));
-        }
-    };
+    let lock = open_private(&lock_path, PrivateOpen::CreateOrOpen, "open lock", hooks)
+        .map_err(|error| classify_lock_failure(path, change, error))?;
     lock.lock()
         .map_err(|source| io_error("lock", &lock_path, source))?;
     // No other writer runs now: any temporary file was left by an interrupted writer.
@@ -364,7 +399,9 @@ pub(crate) fn rewrite<R: Rewrite>(
 
         let (document, applied) = change.apply(document, path)?;
         let backup = match (backup, &existing) {
-            (Some(clock), Some(previous)) => Some(write_backup(path, &previous.content, clock)?),
+            (Some(clock), Some(previous)) => {
+                Some(write_backup(path, &previous.content, clock, hooks)?)
+            }
             _ => None,
         };
         let content = document.to_string();
@@ -375,7 +412,10 @@ pub(crate) fn rewrite<R: Rewrite>(
         };
         match persist(path, &content, publish, hooks)? {
             Published::InPlace => {}
-            Published::PathTaken => continue,
+            Published::PathTaken => {
+                hooks.path_taken();
+                continue;
+            }
         }
         // Held until after the directory sync, so lock-free readers wait for a durable file (see
         // the fast path).
@@ -654,6 +694,7 @@ fn write_backup(
     path: &Path,
     previous: &str,
     clock: &dyn aster_forge_utils::time::TimeSource,
+    hooks: &dyn RewriteHooks,
 ) -> Result<PathBuf, ConfigFileError> {
     #[expect(
         clippy::disallowed_methods,
@@ -661,11 +702,14 @@ fn write_backup(
     )]
     let reading = clock.now();
     let backup = sidecar(path, &format!(".bak-{}", reading.format("%Y%m%dT%H%M%SZ")));
-    let mut file = open_private(&backup, PrivateOpen::CreateNew)
-        .map_err(|source| io_error("create backup", &backup, source))?;
-    file.write_all(previous.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|source| io_error("write backup", &backup, source))?;
+    let mut file = open_private(&backup, PrivateOpen::CreateNew, "create backup", hooks)?;
+    let written = file
+        .write_all(previous.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(source) = written {
+        remove_temporary(&backup);
+        return Err(io_error("write backup", &backup, source));
+    }
     Ok(backup)
 }
 
@@ -674,8 +718,8 @@ fn write_backup(
 enum Publish {
     /// Renames it over the existing file.
     Replace,
-    /// Links it in only where there is nothing, then removes the temporary name: a file someone
-    /// created meanwhile, outside the lock, is never replaced.
+    /// Puts it in place only where there is nothing (see [`publish_new`]): a file someone created
+    /// meanwhile, outside the lock, is never replaced.
     CreateNew,
 }
 
@@ -709,45 +753,31 @@ fn persist(
             aster_forge_utils::id::new_uuid()
         ),
     );
-    // A name clash fails here before anything is ours to clean up; only a file this call created
-    // is removed on a later failure.
-    let mut file = open_private(&temporary, PrivateOpen::CreateNew)
-        .map_err(|source| io_error("create", &temporary, source))?;
+    // A name clash fails here before anything is ours to clean up; a file this call created is
+    // removed on a later failure (by `open_private` itself when it cannot be made private).
+    let mut file = open_private(&temporary, PrivateOpen::CreateNew, "create", hooks)?;
     let written = file
         .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|source| io_error("write", &temporary, source));
-    if let Err(error) = written {
+        .and_then(|()| file.sync_all());
+    if let Err(source) = written {
         remove_temporary(&temporary);
-        return Err(error);
+        return Err(io_error("write", &temporary, source));
     }
+    // Written and synced: closed before it moves, so no open handle can stand in the rename's way
+    // (Windows).
+    drop(file);
     hooks.before_publish();
     let published = match publish {
         Publish::Replace => std::fs::rename(&temporary, path)
             .map(|()| Published::InPlace)
-            .map_err(|source| io_error("replace", path, source)),
-        Publish::CreateNew => match std::fs::hard_link(&temporary, path) {
-            // The file is in place; a temporary name that cannot be removed below is removed by
-            // the next write (`remove_leftovers`).
-            Ok(()) => Ok(Published::InPlace),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Ok(Published::PathTaken)
-            }
-            Err(source) => Err(ConfigFileError::HardLinksUnsupported {
-                path: path.to_path_buf(),
-                source,
+            .map_err(|source| {
+                remove_temporary(&temporary);
+                io_error("replace", path, source)
             }),
-        },
+        Publish::CreateNew => publish_new(&temporary, path),
     };
-    // A hard link leaves the temporary name behind whatever happened, and a failed rename leaves
-    // the temporary file; a successful rename consumed it.
-    if matches!(publish, Publish::CreateNew) || published.is_err() {
-        remove_temporary(&temporary);
-    }
-    match published {
-        Ok(Published::InPlace) => {}
-        Ok(Published::PathTaken) => return Ok(Published::PathTaken),
-        Err(error) => return Err(error),
+    if let Published::PathTaken = published? {
+        return Ok(Published::PathTaken);
     }
     hooks.after_rename();
     let directory = parent_dir(path);
@@ -759,6 +789,33 @@ fn persist(
         })?;
     hooks.after_sync();
     Ok(Published::InPlace)
+}
+
+/// Moves `temporary` to `path` only where nothing is (#497), with tempfile's no-replace rename:
+/// `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on macOS, falling back
+/// to a hard link and unlinking the temporary name only when the filesystem refuses the flag with
+/// `EINVAL` or the kernel lacks the call (`ENOSYS`; macOS's `ENOTSUP` is not retried); `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on
+/// Windows; a hard link elsewhere. Each fails on an existing name, which is
+/// [`Published::PathTaken`]; any other failure is [`ConfigFileError::CreateUnsupported`], and
+/// the temporary file is removed. A temporary name the hard link fallback could not unlink is
+/// removed by the next write ([`remove_leftovers`]).
+fn publish_new(temporary: &Path, path: &Path) -> Result<Published, ConfigFileError> {
+    // A relative name is made absolute, which fails only without a current directory.
+    let owned = tempfile::TempPath::try_from_path(temporary).map_err(|source| {
+        remove_temporary(temporary);
+        io_error("resolve", temporary, source)
+    })?;
+    // On a failure, dropping `failed.path` removes the temporary file.
+    match owned.persist_noclobber(path) {
+        Ok(()) => Ok(Published::InPlace),
+        Err(failed) if failed.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(Published::PathTaken)
+        }
+        Err(failed) => Err(ConfigFileError::CreateUnsupported {
+            path: path.to_path_buf(),
+            source: failed.error,
+        }),
+    }
 }
 
 /// Creates `directory` and its missing ancestors, then syncs each new one's parent, so a crash
@@ -822,10 +879,18 @@ enum PrivateOpen {
 }
 
 /// Opens a private file for reading and writing: a new one ([`PrivateOpen::CreateNew`]) or an
-/// existing or new one. On Unix it is set to exactly `0600` through the handle before anything is written, so a
-/// restrictive umask can neither widen nor narrow it (a file the owner cannot read would fail the
-/// next start). On Windows the file inherits the directory's ACL.
-fn open_private(path: &Path, open: PrivateOpen) -> std::io::Result<File> {
+/// existing or new one (the lock). On Unix it is set to exactly `0600` through the handle before
+/// anything is written, so a restrictive umask can neither widen nor narrow it (a file the owner
+/// cannot read would fail the next start), and its mode is read back: where the filesystem
+/// ignores it, the file is refused with [`ConfigFileError::NotPrivate`] (#497). A new file is
+/// removed when it cannot be made private. On Windows the file inherits the directory's ACL.
+/// Failing to open is [`ConfigFileError::Io`] with `operation`.
+fn open_private(
+    path: &Path,
+    open: PrivateOpen,
+    operation: &'static str,
+    hooks: &dyn RewriteHooks,
+) -> Result<File, ConfigFileError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     match open {
@@ -839,16 +904,52 @@ fn open_private(path: &Path, open: PrivateOpen) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        use std::os::unix::fs::PermissionsExt as _;
         options.mode(0o600);
-        let file = options.open(path)?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        Ok(file)
     }
-    #[cfg(not(unix))]
-    {
-        options.open(path)
+    let file = options
+        .open(path)
+        .map_err(|source| io_error(operation, path, source))?;
+    if let Err(error) = make_private(path, &file, hooks) {
+        if matches!(open, PrivateOpen::CreateNew) {
+            remove_temporary(path);
+        }
+        return Err(error);
     }
+    Ok(file)
+}
+
+/// Sets `file` to exactly `0600` and refuses it ([`ConfigFileError::NotPrivate`]) when its mode
+/// still gives its group or other users access: its filesystem ignores the mode.
+#[cfg(unix)]
+fn make_private(path: &Path, file: &File, hooks: &dyn RewriteHooks) -> Result<(), ConfigFileError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    const GROUP_AND_OTHERS: u32 = 0o077;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|source| io_error("set the mode of", path, source))?;
+    let mode = hooks
+        .file_mode(path, file)
+        .map_err(|source| io_error("inspect", path, source))?;
+    if mode & GROUP_AND_OTHERS == 0 {
+        return Ok(());
+    }
+    Err(ConfigFileError::NotPrivate {
+        path: path.to_path_buf(),
+        mode,
+    })
+}
+
+/// Windows: the file has its directory's ACL; nothing is set or checked.
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature for every platform; only the Unix change can fail"
+)]
+fn make_private(
+    _path: &Path,
+    _file: &File,
+    _hooks: &dyn RewriteHooks,
+) -> Result<(), ConfigFileError> {
+    Ok(())
 }
 
 /// `<dir>/<file name><suffix>`.

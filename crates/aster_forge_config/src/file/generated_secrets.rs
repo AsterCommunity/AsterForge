@@ -188,7 +188,10 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 /// Returns [`GeneratedSecretsError::Template`] when the template is unusable, before anything is
 /// read or created, and [`GeneratedSecretsError::File`] when the file cannot be read, locked,
 /// parsed, created or replaced, is a link or read-only and has to be rewritten,
-/// or a table on a secret's path is not a table. The configuration file is not replaced in that
+/// or a table on a secret's path is not a table. A missing file that cannot be put in place
+/// without the risk of replacing one is [`ConfigFileError::CreateUnsupported`], and a filesystem
+/// that ignores file modes is [`ConfigFileError::NotPrivate`]. The configuration file is not
+/// replaced in that
 /// case; directories created for a new file and the sidecar `<file>.lock` may already exist and
 /// are left in place.
 /// The one exception is [`ConfigFileError::DirectorySync`]: the file was

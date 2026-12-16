@@ -224,3 +224,61 @@ fn umask_child() {
     )
     .unwrap();
 }
+
+/// Where the filesystem ignores modes (FAT or exFAT without a private mask), the files Forge
+/// writes would keep their group's and other users' access: the write is refused before a secret
+/// reaches them, the configuration is left as it was, and the error says how to fix the mount
+/// (#497). Each case is a new file, or a rewrite through the temporary file or the lock.
+#[cfg(unix)]
+#[test]
+fn a_filesystem_that_ignores_modes_refuses_the_write() {
+    for (case, existing, ignored) in [
+        ("new file", None, ".tmp-"),
+        ("rewrite", Some("[auth]\n"), ".tmp-"),
+        ("lock", Some("[auth]\n"), ".lock"),
+    ] {
+        let dir = TestTempDir::new("generated-secrets-mode-ignored");
+        let path = dir.join("config.toml");
+        if let Some(existing) = existing {
+            std::fs::write(&path, existing).unwrap();
+        }
+        let error = ensure_noting_with_hooks(
+            &path,
+            &[mfa(fixed!("generated-value"))],
+            "",
+            no_env,
+            &mut StartupNotes::without_config_file(),
+            &mut Pauses {
+                mode_ignored: Some(ignored),
+                ..Pauses::default()
+            },
+        )
+        .unwrap_err();
+        let GeneratedSecretsError::File(ConfigFileError::NotPrivate { path: named, mode }) = &error
+        else {
+            panic!("{case}: {error:?}");
+        };
+        assert_eq!(*mode, 0o755, "{case}");
+        let name = named.file_name().unwrap().to_string_lossy();
+        assert!(
+            name.starts_with("config.toml") && name.contains(ignored),
+            "{case}: {name}"
+        );
+        let text = error.to_string();
+        assert!(text.contains("keeps mode 0755"), "{case}: {text}");
+        assert!(text.contains("fmask=0077"), "{case}: {text}");
+        assert!(!text.contains("generated-value"), "{case}: {text}");
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            existing,
+            "{case}"
+        );
+        let mut others: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "config.toml")
+            .collect();
+        others.sort();
+        assert_eq!(others, ["config.toml.lock"], "{case}: no temporary file");
+    }
+}

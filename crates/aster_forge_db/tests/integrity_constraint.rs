@@ -11,7 +11,6 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
-use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 
 /// The classification of `sql`'s failure.
@@ -88,9 +87,11 @@ async fn refusals(
     }
 }
 
+// `database-container-tests` brings the network drivers only: the SQLite case needs `sqlite`.
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_refusals() {
-    let database = SqliteTestDatabase::new("integrity-constraint");
+    let database = aster_forge_test::temp::SqliteTestDatabase::new("integrity-constraint");
     let db = Database::connect(database.url()).await.expect("connect");
     // RAISE(ABORT) is SQLITE_CONSTRAINT_TRIGGER, like the RESTRICT key. Every RAISE is: SQLite
     // has no trigger error of another class.

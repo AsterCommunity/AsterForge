@@ -1,8 +1,8 @@
 //! Keeping a configuration file that holds secrets private to the service user (#479).
 //!
 //! Only an existing file that no key was added to needs this: a file Forge writes is `0600`
-//! already. Unix only. On Windows nothing is checked or changed: the file has its directory's
-//! ACL, so restrict the directory.
+//! already, or the write is refused (`ConfigFileError::NotPrivate`). Unix only. On Windows
+//! nothing is checked or changed: the file has its directory's ACL, so restrict the directory.
 //!
 //! What is changed is the file, not a name: a hard-linked file is private under every name, and
 //! a symlink counts as the file it leads to. Only the permission bits of the group and other users

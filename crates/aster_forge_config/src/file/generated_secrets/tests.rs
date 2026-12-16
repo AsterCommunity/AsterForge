@@ -41,6 +41,10 @@ pub(super) struct Pauses<'a> {
     pub(super) shared_lock_contended: Option<Box<dyn FnOnce() + 'a>>,
     /// Makes every directory sync fail, to test both failure policies.
     pub(super) fail_directory_sync: bool,
+    /// Files whose name contains this keep mode `0755` after Forge sets `0600`, as on a
+    /// filesystem that ignores modes.
+    #[cfg(unix)]
+    pub(super) mode_ignored: Option<&'static str>,
 }
 
 fn run(pause: &mut Option<Box<dyn FnOnce() + '_>>) {
@@ -75,6 +79,23 @@ impl RewriteHooks for Pauses<'_> {
             return Err(std::io::Error::other("injected directory sync failure"));
         }
         NoHooks.sync_directory(directory)
+    }
+
+    #[cfg(unix)]
+    fn file_mode(&self, path: &std::path::Path, file: &std::fs::File) -> std::io::Result<u32> {
+        assert_eq!(
+            file.metadata()?.len(),
+            0,
+            "the mode is checked before writing"
+        );
+        let ignored = self.mode_ignored.is_some_and(|name| {
+            path.file_name()
+                .is_some_and(|file_name| file_name.to_string_lossy().contains(name))
+        });
+        if ignored {
+            return Ok(0o755);
+        }
+        NoHooks.file_mode(path, file)
     }
 }
 
