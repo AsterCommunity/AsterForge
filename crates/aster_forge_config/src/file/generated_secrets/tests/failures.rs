@@ -273,12 +273,12 @@ fn a_filesystem_that_ignores_modes_refuses_the_write() {
             existing,
             "{case}"
         );
-        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+        let mut others: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .filter(|name| name != "config.toml")
             .collect();
-        names.sort();
-        assert_eq!(names, ["config.toml.lock"], "{case}: no temporary file");
+        others.sort();
+        assert_eq!(others, ["config.toml.lock"], "{case}: no temporary file");
     }
 }

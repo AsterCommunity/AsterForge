@@ -926,10 +926,11 @@ fn check_private(
     file: &File,
     hooks: &dyn RewriteHooks,
 ) -> Result<(), ConfigFileError> {
+    const GROUP_AND_OTHERS: u32 = 0o077;
     let mode = hooks
         .file_mode(path, file)
         .map_err(|source| io_error("inspect", path, source))?;
-    if mode & 0o077 == 0 {
+    if mode & GROUP_AND_OTHERS == 0 {
         return Ok(());
     }
     Err(ConfigFileError::NotPrivate {
