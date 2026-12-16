@@ -178,6 +178,7 @@ pub(super) async fn pending_flow(
 }
 
 /// Starts a login flow in a transaction that then rolls back.
+#[cfg(feature = "database-container-tests")]
 async fn start_rolled_back(
     db: &DatabaseConnection,
     store: &ExternalAuthFlowStore,
@@ -317,48 +318,31 @@ fn flow_keys_are_hashes() {
 
 // --- Backends ------------------------------------------------------------------------------------
 
-async fn contract(backend: Backend) {
-    login_flows_are_bound_and_single_use(backend).await;
-    login_expiry_has_microsecond_precision(backend).await;
-    concurrent_callbacks_have_one_winner(backend).await;
-    independent_pools_consume_once(backend).await;
-    if backend != Backend::Sqlite {
-        a_callback_reads_the_clock_after_the_lock(backend).await;
-        a_login_insert_reads_the_clock_after_the_insert(backend).await;
-        a_pending_insert_reads_the_clock_after_the_insert(backend).await;
-        #[cfg(feature = "database-container-tests")]
-        {
-            sweep::a_cleanup_skips_a_held_flow(backend).await;
-            sweep::a_cleanup_skips_a_batch_another_cleanup_holds(backend).await;
-        }
-    }
-    a_consumption_rolls_back_with_the_transaction(backend).await;
-    pending_flows_follow_their_browser(backend).await;
-    an_extension_stops_at_the_cap(backend).await;
-    pending_expiry_has_microsecond_precision(backend).await;
-    pending_flows_expire_and_are_consumed_once(backend).await;
-    delete_expired_honours_the_limit(backend).await;
-    the_external_upkeep_deletes_expired_flows(backend).await;
-    a_failed_pending_read_keeps_the_login_cleanup(backend).await;
-    values_are_refused_before_writing(backend).await;
-    an_expiry_past_the_stored_range_fails_after_the_insert(backend).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_flows() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_flows() {
-    contract(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_flows() {
-    contract(Backend::MySql).await;
+crate::testing::backend_tests! {
+    every: [
+        login_flows_are_bound_and_single_use,
+        login_expiry_has_microsecond_precision,
+        concurrent_callbacks_have_one_winner,
+        independent_pools_consume_once,
+        a_consumption_rolls_back_with_the_transaction,
+        pending_flows_follow_their_browser,
+        an_extension_stops_at_the_cap,
+        pending_expiry_has_microsecond_precision,
+        pending_flows_expire_and_are_consumed_once,
+        delete_expired_honours_the_limit,
+        the_external_upkeep_deletes_expired_flows,
+        a_failed_pending_read_keeps_the_login_cleanup,
+        values_are_refused_before_writing,
+        an_expiry_past_the_stored_range_fails_after_the_insert,
+    ],
+    // The clock read after a lock wait, and the locks a second connection can see.
+    servers: [
+        a_callback_reads_the_clock_after_the_lock,
+        a_login_insert_reads_the_clock_after_the_insert,
+        a_pending_insert_reads_the_clock_after_the_insert,
+        a_cleanup_skips_a_held_flow,
+        a_cleanup_skips_a_batch_another_cleanup_holds,
+    ],
 }
 
 mod cleanup;
@@ -372,13 +356,20 @@ use cleanup::{
     an_expiry_past_the_stored_range_fails_after_the_insert, delete_expired_honours_the_limit,
     the_external_upkeep_deletes_expired_flows, values_are_refused_before_writing,
 };
+#[cfg(feature = "database-container-tests")]
 use login::{
-    a_callback_reads_the_clock_after_the_lock, a_consumption_rolls_back_with_the_transaction,
-    a_login_insert_reads_the_clock_after_the_insert, concurrent_callbacks_have_one_winner,
+    a_callback_reads_the_clock_after_the_lock, a_login_insert_reads_the_clock_after_the_insert,
+};
+use login::{
+    a_consumption_rolls_back_with_the_transaction, concurrent_callbacks_have_one_winner,
     login_expiry_has_microsecond_precision, login_flows_are_bound_and_single_use,
 };
+#[cfg(feature = "database-container-tests")]
+use pending::a_pending_insert_reads_the_clock_after_the_insert;
 use pending::{
-    a_pending_insert_reads_the_clock_after_the_insert, an_extension_stops_at_the_cap,
-    independent_pools_consume_once, pending_expiry_has_microsecond_precision,
-    pending_flows_expire_and_are_consumed_once, pending_flows_follow_their_browser,
+    an_extension_stops_at_the_cap, independent_pools_consume_once,
+    pending_expiry_has_microsecond_precision, pending_flows_expire_and_are_consumed_once,
+    pending_flows_follow_their_browser,
 };
+#[cfg(feature = "database-container-tests")]
+use sweep::{a_cleanup_skips_a_batch_another_cleanup_holds, a_cleanup_skips_a_held_flow};

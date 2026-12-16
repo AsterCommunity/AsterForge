@@ -255,6 +255,7 @@ pub(super) async fn pending_expiry_has_microsecond_precision(backend: Backend) {
 
 /// D1 for the pending insert (`PostgreSQL` and `MySQL`), as for login flows: a pending flow whose
 /// insert waited for another transaction's insert of the same key is dated after the wait.
+#[cfg(feature = "database-container-tests")]
 pub(super) async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let (database, db) = backend.open().await;
     let (_, store) = stores(&db, SecondsClock::at(T0)).await;

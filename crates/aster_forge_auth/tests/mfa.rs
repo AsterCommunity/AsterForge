@@ -711,82 +711,64 @@ fn placeholder(backend: DatabaseBackend, index: usize) -> String {
 
 // --- Backends ----------------------------------------------------------------------------------------------
 
-async fn contract(backend: Backend) {
-    the_mfa_set_makes_the_store_ready(backend).await;
-    without_the_mfa_domain_the_store_names_both_tables(backend).await;
-    the_auth_and_mfa_domains_extend_together(backend).await;
-    the_factor_tables_reference_accounts(backend).await;
-    mfa_without_accounts_is_refused(backend).await;
-    totp_window_edges_and_replay(backend).await;
-    shared_digits_are_not_accepted_again_when_the_window_moves(backend).await;
-    enrolment_expires_exactly_at_300_seconds(backend).await;
-    re_enrolment_replaces_the_secret_only_when_confirmed(backend).await;
-    a_confirmation_and_new_recovery_codes_share_a_transaction(backend).await;
-    secrets_are_bound_to_their_account_and_slot(backend).await;
-    key_rotation_reseals_on_acceptance(backend).await;
-    concurrent_verifications_of_one_code_have_one_winner(backend).await;
-    the_import_judges_every_record_before_writing(backend).await;
-    a_product_secret_is_imported(backend).await;
-    no_secret_leaves_the_import(backend).await;
-    drive_factors_are_imported_from_its_tables(backend).await;
-    an_imported_secret_keeps_the_product_replay_state(backend).await;
-    invalid_labels_write_nothing(backend).await;
-    timestamps_stay_in_the_stored_range(backend).await;
-    recovery_codes_are_single_use_and_per_account(backend).await;
-    recovery_code_counts_are_1_to_32(backend).await;
-    concurrent_recovery_code_use_has_one_winner(backend).await;
-    deleting_an_account_removes_its_factors_only(backend).await;
-    recovery_codes_alone_are_no_totp_factor(backend).await;
-    a_rolled_back_check_spends_nothing(backend).await;
-    auth_transactions_commit_or_roll_back(backend).await;
-    an_exhausted_budget_never_touches_the_store(backend).await;
-    a_full_budget_map_is_not_admitted(backend).await;
-    a_failed_write_rolls_back_its_earlier_writes(backend).await;
-    each_budget_fallback_applies_while_redis_is_down(backend).await;
-    // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
-    // `confirmation_reads_the_clock_after_the_lock_wait`): on SQLite the order is structural.
-    compared_columns_are_byte_exact(backend).await;
-    the_spent_step_is_bound_to_the_secret_read(backend).await;
-    a_totp_account_needs_its_second_factor(backend).await;
-    without_totp_a_first_factor_signs_in_alone(backend).await;
-    the_step_keeps_the_budget_and_the_version(backend).await;
-    a_dropped_pending_sign_in_completes_nothing(backend).await;
-    a_pending_sign_in_completes_once(backend).await;
-    a_continued_sign_in_whose_totp_is_gone_starts_over(backend).await;
-    a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(backend).await;
-    an_account_keeps_its_newest_pending_sign_ins(backend).await;
-    the_newest_pending_cookie_is_checked_first(backend).await;
-    // After the cap's own test, so a cap mutant fails there first.
-    a_row_gone_after_the_lookup_signs_nobody_in(backend).await;
-    the_cleanup_deletes_expired_pending_sign_ins(backend).await;
-    no_second_factors_is_refused_with_the_mfa_tables(backend).await;
-    reverify_takes_the_code_on_a_totp_account(backend).await;
-    reverify_without_totp_takes_a_first_factor(backend).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_mfa() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_mfa() {
-    contract(Backend::Postgres).await;
-    confirmation_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
-    a_first_enrolment_reads_the_clock_after_its_insert(Backend::Postgres).await;
-    a_replacement_holds_no_other_accounts_codes(Backend::Postgres).await;
-    an_account_deletion_holds_no_other_accounts_codes(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_mfa() {
-    contract(Backend::MySql).await;
-    confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
-    a_first_enrolment_reads_the_clock_after_its_insert(Backend::MySql).await;
-    a_replacement_holds_no_other_accounts_codes(Backend::MySql).await;
-    an_account_deletion_holds_no_other_accounts_codes(Backend::MySql).await;
+database_support::backend_tests! {
+    every: [
+        the_mfa_set_makes_the_store_ready,
+        without_the_mfa_domain_the_store_names_both_tables,
+        the_auth_and_mfa_domains_extend_together,
+        the_factor_tables_reference_accounts,
+        mfa_without_accounts_is_refused,
+        totp_window_edges_and_replay,
+        shared_digits_are_not_accepted_again_when_the_window_moves,
+        enrolment_expires_exactly_at_300_seconds,
+        re_enrolment_replaces_the_secret_only_when_confirmed,
+        a_confirmation_and_new_recovery_codes_share_a_transaction,
+        secrets_are_bound_to_their_account_and_slot,
+        key_rotation_reseals_on_acceptance,
+        concurrent_verifications_of_one_code_have_one_winner,
+        the_import_judges_every_record_before_writing,
+        a_product_secret_is_imported,
+        no_secret_leaves_the_import,
+        drive_factors_are_imported_from_its_tables,
+        an_imported_secret_keeps_the_product_replay_state,
+        invalid_labels_write_nothing,
+        timestamps_stay_in_the_stored_range,
+        recovery_codes_are_single_use_and_per_account,
+        recovery_code_counts_are_1_to_32,
+        concurrent_recovery_code_use_has_one_winner,
+        deleting_an_account_removes_its_factors_only,
+        recovery_codes_alone_are_no_totp_factor,
+        a_rolled_back_check_spends_nothing,
+        auth_transactions_commit_or_roll_back,
+        an_exhausted_budget_never_touches_the_store,
+        a_full_budget_map_is_not_admitted,
+        a_failed_write_rolls_back_its_earlier_writes,
+        each_budget_fallback_applies_while_redis_is_down,
+        compared_columns_are_byte_exact,
+        the_spent_step_is_bound_to_the_secret_read,
+        a_totp_account_needs_its_second_factor,
+        without_totp_a_first_factor_signs_in_alone,
+        the_step_keeps_the_budget_and_the_version,
+        a_dropped_pending_sign_in_completes_nothing,
+        a_pending_sign_in_completes_once,
+        a_continued_sign_in_whose_totp_is_gone_starts_over,
+        a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry,
+        an_account_keeps_its_newest_pending_sign_ins,
+        the_newest_pending_cookie_is_checked_first,
+        a_row_gone_after_the_lookup_signs_nobody_in,
+        the_cleanup_deletes_expired_pending_sign_ins,
+        no_second_factors_is_refused_with_the_mfa_tables,
+        reverify_takes_the_code_on_a_totp_account,
+        reverify_without_totp_takes_a_first_factor,
+    ],
+    // D1, the clock read after the lock wait, and the locks a second connection can see: on
+    // `SQLite` the order is structural.
+    servers: [
+        confirmation_reads_the_clock_after_the_lock_wait,
+        a_first_enrolment_reads_the_clock_after_its_insert,
+        a_replacement_holds_no_other_accounts_codes,
+        an_account_deletion_holds_no_other_accounts_codes,
+    ],
 }
 
 #[path = "mfa/adoption.rs"]

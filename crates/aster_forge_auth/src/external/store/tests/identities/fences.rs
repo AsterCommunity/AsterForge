@@ -118,6 +118,7 @@ pub(super) async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
 /// D1 (`PostgreSQL` and `MySQL`): a sign-in that waited for the identity's row lock records the
 /// time after the wait. Another transaction holds the row; the clock reads `T0 + 1` while it is
 /// held and `T0 + 9` after.
+#[cfg(feature = "database-container-tests")]
 pub(super) async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
     let (database, db) = backend.open().await;
     let (store, _) = stores(&db, SecondsClock::at(T0)).await;

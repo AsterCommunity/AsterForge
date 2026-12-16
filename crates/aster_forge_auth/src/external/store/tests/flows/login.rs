@@ -117,6 +117,7 @@ pub(super) async fn concurrent_callbacks_have_one_winner(backend: Backend) {
 /// D1 (`PostgreSQL` and `MySQL`): a callback that waited for the flow's row lock judges expiry
 /// by the time after the wait. The clock reads one second before expiry while another
 /// transaction holds the row and the expiry itself after; the waiting callback gets nothing.
+#[cfg(feature = "database-container-tests")]
 pub(super) async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
     let (database, db) = backend.open().await;
     let (_, store) = stores(&db, SecondsClock::at(T0)).await;
@@ -237,6 +238,7 @@ pub(super) async fn login_expiry_has_microsecond_precision(backend: Backend) {
 /// the lock-wait view) while the clock reads `T0`. The clock then moves to `T0 + 60` and the
 /// first rolls back; the second, paused right after its insert, has read no clock yet, and its
 /// flow is created at `T0 + 60`.
+#[cfg(feature = "database-container-tests")]
 pub(super) async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let (database, db) = backend.open().await;
     let (_, store) = stores(&db, SecondsClock::at(T0)).await;

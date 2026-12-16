@@ -133,7 +133,7 @@ async fn complete(world: &World, by: &SessionProof, link: &PendingLink) -> LinkC
 
 /// A recent session links the identity (a notice mailed), and the repeat answers "already
 /// linked"; the identity then signs that account in.
-async fn a_recent_session_links(backend: Backend) {
+pub(super) async fn a_recent_session_links(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let owner = account_by(&world, "user4@example.com").await;
@@ -182,7 +182,7 @@ async fn a_recent_session_links(backend: Backend) {
 
 /// What links nothing: an old sign-in, another browser, an off provider, the provider's or the
 /// account's address outside the domain list; another account's address is shown.
-async fn the_link_is_refused(backend: Backend) {
+pub(super) async fn the_link_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let owner = account_by(&world, "user5@example.com").await;
@@ -258,7 +258,7 @@ async fn the_link_is_refused(backend: Backend) {
 
 /// The sign-in admission and the flow: a disabled account's or one awaiting activation's session
 /// holds nothing, and a declined flow links nothing later.
-async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
+pub(super) async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let owner = account_by(&world, "user5@example.com").await;
@@ -318,7 +318,7 @@ async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
 
 /// The snapshot follows the provider (`NULL` when it reports none) and never links: a new
 /// identity reporting an address another identity's snapshot shows goes through the mail step.
-async fn the_snapshot_follows_and_never_links(backend: Backend) {
+pub(super) async fn the_snapshot_follows_and_never_links(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let _created = finish(&world, &profile("s1", Some("ivy@mail.example"), Verified)).await;
@@ -349,7 +349,7 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
 /// A linked identity signs in through the provider as one factor, which waits, like any sign-in
 /// but the reset's, while the account's access review is due (47, 2026-12-11): refused with its
 /// own answer, nothing written; once the review is finished, it signs in.
-async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
+pub(super) async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let _created = finish(&world, &profile("r1", Some("rita@mail.example"), Verified)).await;
@@ -434,12 +434,4 @@ async fn footprint(world: &World, id: AccountId) -> (i64, i64, i64, i64) {
         )
         .await,
     )
-}
-
-pub(super) async fn contract(backend: Backend) {
-    Box::pin(a_recent_session_links(backend)).await;
-    Box::pin(a_provider_sign_in_waits_for_the_review(backend)).await;
-    Box::pin(the_link_is_refused(backend)).await;
-    Box::pin(the_account_and_the_flow_must_allow_it(backend)).await;
-    Box::pin(the_snapshot_follows_and_never_links(backend)).await;
 }

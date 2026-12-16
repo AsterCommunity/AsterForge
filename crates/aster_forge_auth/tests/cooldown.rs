@@ -344,68 +344,47 @@ async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
 
 // --- Backends -----------------------------------------------------------------------------------
 
-async fn contract(backend: Backend) {
-    // First: every later case takes plain cooldowns, which a take beyond the count would also
-    // let through, before this case's own check of the count.
-    a_window_admits_its_count_per_period(backend).await;
-    the_set_makes_the_store_ready(backend).await;
-    a_cooldown_refuses_until_the_period_ends(backend).await;
-    a_changed_period_is_another_window(backend).await;
-    a_cooldown_ends_exactly_at_the_microsecond(backend).await;
-    a_clock_stepping_back_waits_at_most_the_period(backend).await;
-    a_rollback_leaves_no_cooldown(backend).await;
-    purposes_and_subjects_are_independent(backend).await;
-    addresses_cool_down_without_an_account_and_are_never_stored(backend).await;
-    account_subjects_need_their_account_held(backend).await;
-    several_subjects_start_all_or_nothing(backend).await;
-    the_clock_stays_within_what_backends_store(backend).await;
-    concurrent_starts_have_one_winner(backend).await;
-    overlapping_starts_in_opposite_orders_queue(backend).await;
-    separate_starts_in_one_order_queue(backend).await;
-    // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
-    // `the_clock_is_read_after_the_lock`): on SQLite the order is structural.
-    delete_expired_honours_the_limit(backend).await;
-    deleting_an_account_removes_its_cooldowns(backend).await;
-    a_restart_during_cleanup_survives_clock_skew(backend).await;
-    database_errors_hide_driver_text(backend).await;
-    find_reads_when_a_cooldown_ends(backend).await;
-    every_window_needs_a_free_slot(backend).await;
-    every_subject_needs_a_free_slot(backend).await;
-    windows_of_one_period_share_their_slots(backend).await;
-    a_changed_count_keeps_the_taken_slots(backend).await;
-    clearing_frees_a_purpose_for_its_subjects(backend).await;
-    pairs_limit_one_requester_to_one_address(backend).await;
-    the_upkeep_deletes_free_slots(backend).await;
-    multi_window_takes_in_opposite_orders_queue(backend).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_cooldowns() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_cooldowns() {
-    contract(Backend::Postgres).await;
-    the_clock_is_read_after_the_lock(Backend::Postgres).await;
-    the_clock_is_read_after_the_last_slot_lock(Backend::Postgres).await;
-    clearing_and_taking_the_same_addresses_queue(Backend::Postgres).await;
-    the_upkeep_skips_what_a_take_holds(Backend::Postgres).await;
-    separate_starts_in_opposite_orders_can_deadlock(Backend::Postgres).await;
-    an_account_deletion_holds_no_other_accounts_slots(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_cooldowns() {
-    contract(Backend::MySql).await;
-    the_clock_is_read_after_the_lock(Backend::MySql).await;
-    the_clock_is_read_after_the_last_slot_lock(Backend::MySql).await;
-    clearing_and_taking_the_same_addresses_queue(Backend::MySql).await;
-    the_upkeep_skips_what_a_take_holds(Backend::MySql).await;
-    separate_starts_in_opposite_orders_can_deadlock(Backend::MySql).await;
-    an_account_deletion_holds_no_other_accounts_slots(Backend::MySql).await;
+database_support::backend_tests! {
+    every: [
+        a_window_admits_its_count_per_period,
+        the_set_makes_the_store_ready,
+        a_cooldown_refuses_until_the_period_ends,
+        a_changed_period_is_another_window,
+        a_cooldown_ends_exactly_at_the_microsecond,
+        a_clock_stepping_back_waits_at_most_the_period,
+        a_rollback_leaves_no_cooldown,
+        purposes_and_subjects_are_independent,
+        addresses_cool_down_without_an_account_and_are_never_stored,
+        account_subjects_need_their_account_held,
+        several_subjects_start_all_or_nothing,
+        the_clock_stays_within_what_backends_store,
+        concurrent_starts_have_one_winner,
+        overlapping_starts_in_opposite_orders_queue,
+        separate_starts_in_one_order_queue,
+        delete_expired_honours_the_limit,
+        deleting_an_account_removes_its_cooldowns,
+        a_restart_during_cleanup_survives_clock_skew,
+        database_errors_hide_driver_text,
+        find_reads_when_a_cooldown_ends,
+        every_window_needs_a_free_slot,
+        every_subject_needs_a_free_slot,
+        windows_of_one_period_share_their_slots,
+        a_changed_count_keeps_the_taken_slots,
+        clearing_frees_a_purpose_for_its_subjects,
+        pairs_limit_one_requester_to_one_address,
+        the_upkeep_deletes_free_slots,
+        multi_window_takes_in_opposite_orders_queue,
+    ],
+    // D1, the clock read after the lock wait, and the locks a second connection can see: on
+    // `SQLite` the order is structural.
+    servers: [
+        the_clock_is_read_after_the_lock,
+        the_clock_is_read_after_the_last_slot_lock,
+        clearing_and_taking_the_same_addresses_queue,
+        the_upkeep_skips_what_a_take_holds,
+        separate_starts_in_opposite_orders_can_deadlock,
+        an_account_deletion_holds_no_other_accounts_slots,
+    ],
 }
 
 #[path = "cooldown/allowances.rs"]

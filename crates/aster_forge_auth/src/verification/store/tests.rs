@@ -472,61 +472,43 @@ async fn has_table(db: &DatabaseConnection) -> bool {
 
 // --- Backends -----------------------------------------------------------------------------------
 
-async fn contract(backend: Backend) {
-    the_set_makes_the_store_ready(backend).await;
-    links_are_single_use_and_never_stored(backend).await;
-    #[cfg(feature = "mfa")]
-    codes_are_keyed_and_single_use(backend).await;
-    issuing_again_supersedes(backend).await;
-    a_consumed_token_is_issued_again(backend).await;
-    // Before the half-life test: its repeat with an equal lifetime would otherwise be the first
-    // check a repeat that extends its expiry meets.
-    a_repeat_only_ever_shortens_the_expiry(backend).await;
-    a_live_link_is_mailed_again_until_half_its_lifetime(backend).await;
-    a_changed_target_issues_a_new_link(backend).await;
-    a_key_change_issues_a_new_link(backend).await;
-    a_dead_link_is_never_mailed_again(backend).await;
-    a_stale_plan_mails_the_link_on_the_row(backend).await;
-    purpose_and_subject_bind_tokens(backend).await;
-    account_subjects_need_their_account_held(backend).await;
-    tokens_expire_exactly_at_expires_at(backend).await;
-    tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend).await;
-    the_lifetime_cap_bounds_the_expiry(backend).await;
-    #[cfg(feature = "mfa")]
-    codes_count_attempts(backend).await;
-    concurrent_consumers_have_one_winner(backend).await;
-    concurrent_issues_all_complete(backend).await;
-    // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
-    // `the_clock_is_read_after_the_lock`): on SQLite the order is structural.
-    a_consumer_holds_the_row_against_a_re_issue(backend).await;
-    a_re_issue_fences_a_waiting_consumer(backend).await;
-    revocation_removes_tokens(backend).await;
-    delete_expired_honours_the_limit(backend).await;
-    delete_expired_spares_a_re_issue_from_a_lagging_clock(backend).await;
-    database_errors_hide_driver_text(backend).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_verification() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_verification() {
-    contract(Backend::Postgres).await;
-    the_clock_is_read_after_the_lock(Backend::Postgres).await;
-    concurrent_resends_share_one_link(Backend::Postgres).await;
-    an_account_deletion_holds_no_other_accounts_tokens(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_verification() {
-    contract(Backend::MySql).await;
-    the_clock_is_read_after_the_lock(Backend::MySql).await;
-    concurrent_resends_share_one_link(Backend::MySql).await;
-    an_account_deletion_holds_no_other_accounts_tokens(Backend::MySql).await;
+crate::testing::backend_tests! {
+    every: [
+        the_set_makes_the_store_ready,
+        links_are_single_use_and_never_stored,
+        #[cfg(feature = "mfa")]
+        codes_are_keyed_and_single_use,
+        issuing_again_supersedes,
+        a_consumed_token_is_issued_again,
+        a_repeat_only_ever_shortens_the_expiry,
+        a_live_link_is_mailed_again_until_half_its_lifetime,
+        a_changed_target_issues_a_new_link,
+        a_key_change_issues_a_new_link,
+        a_dead_link_is_never_mailed_again,
+        a_stale_plan_mails_the_link_on_the_row,
+        purpose_and_subject_bind_tokens,
+        account_subjects_need_their_account_held,
+        tokens_expire_exactly_at_expires_at,
+        tokens_expire_at_the_microsecond_and_survive_a_backward_step,
+        the_lifetime_cap_bounds_the_expiry,
+        #[cfg(feature = "mfa")]
+        codes_count_attempts,
+        concurrent_consumers_have_one_winner,
+        concurrent_issues_all_complete,
+        a_consumer_holds_the_row_against_a_re_issue,
+        a_re_issue_fences_a_waiting_consumer,
+        revocation_removes_tokens,
+        delete_expired_honours_the_limit,
+        delete_expired_spares_a_re_issue_from_a_lagging_clock,
+        database_errors_hide_driver_text,
+    ],
+    // D1, the clock read after the lock wait, and the locks a second connection can see: on
+    // `SQLite` the order is structural.
+    servers: [
+        the_clock_is_read_after_the_lock,
+        concurrent_resends_share_one_link,
+        an_account_deletion_holds_no_other_accounts_tokens,
+    ],
 }
 
 // The schema snapshots of every auth table are checked in `src/external/store/migrations/tests.rs`

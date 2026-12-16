@@ -1,12 +1,12 @@
-//! The stack budget of the flows' futures: the flows contract runs in the 2 MiB test stack, and a
-//! product's request handler nests these futures in its own. Since #759 the shared lock
+//! The stack budget of the flows' futures: each flows case runs in a 2 MiB test thread's stack, and
+//! a product's request handler nests these futures in its own. Since #759 the shared lock
 //! primitives of `aster_forge_db::lock` build their statements before their futures exist and
 //! run them through the connection's own call, so the audit log's and the outbox's row writes
 //! take about 1.9 KiB each (6.5 KiB before); the largest awaits are now auth's own reads and
 //! writes, which still go through sea-orm's executor futures (#759's second part). Measured in the
-//! build the contract runs in (debug, the pinned 1.95.0 toolchain CI runs), each bound is the size
+//! build the cases run in (debug, the pinned 1.95.0 toolchain CI runs), each bound is the size
 //! reached plus a small margin: growth fails here, loudly. The invitation flows' budgets live
-//! beside their own tests (`invitations.rs`), which run as tokio tests of their own.
+//! beside their own tests (`invitations.rs`).
 
 use aster_forge_auth::accounts::lifecycle::{AdminChange, NameAfterDeletion};
 use aster_forge_auth::accounts::{Created, NewAccount};

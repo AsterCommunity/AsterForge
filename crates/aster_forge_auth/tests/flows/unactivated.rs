@@ -317,7 +317,8 @@ pub(super) async fn a_referenced_account_is_skipped(backend: Backend) {
 
 /// A product trigger that refuses an account's delete with an integrity error (`SQLite`'s
 /// `RAISE(ABORT)`, the same code as its `RESTRICT` keys) skips that account, and the run goes on.
-pub(super) async fn a_refusing_trigger_is_skipped() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusing_trigger_is_skipped() {
     let (database, db) = Backend::Sqlite.open().await;
     let world = world(db).await;
     registered(&world, "alice").await;

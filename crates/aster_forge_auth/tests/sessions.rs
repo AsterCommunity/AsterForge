@@ -50,61 +50,40 @@ use sea_orm_migration::prelude::*;
 
 use kernel_support::*;
 
-async fn contract(backend: Backend) {
-    a_session_is_live_until_it_ends(backend).await;
-    refresh_rotates_with_one_grace_window(backend).await;
-    a_clock_behind_the_rotation_is_inside_the_window(backend).await;
-    revokes_end_one_the_others_or_this_one(backend).await;
-    the_cleanup_deletes_only_what_ended(backend).await;
-    a_bearer_session_is_live_until_it_ends(backend).await;
-    a_rotation_replaces_the_token_once(backend).await;
-    the_cap_revokes_the_oldest_bearer_sessions(backend).await;
-    bearer_and_browser_sessions_end_apart(backend).await;
-    a_restricted_account_gets_no_bearer_session(backend).await;
-    #[cfg(feature = "test-support")]
-    a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
-    extras_go_with_their_session(backend).await;
-    the_count_is_what_live_accepts(backend).await;
-    browser::the_session_cookies_are_forges_on_both_transports(backend).await;
-    browser::a_cookie_request_needs_its_source_and_token(backend).await;
-    browser::a_refresh_reads_only_the_cookie(backend).await;
-    browser::the_browser_answers_carry_the_account_and_restriction(backend).await;
-    browser::the_cookies_need_a_checked_source(backend).await;
-    browser::sign_out_revokes_with_an_expired_access_token(backend).await;
-    browser::sign_out_revokes_the_live_access_cookies_session(backend).await;
-    browser::a_sign_out_needs_the_sessions_own_subject_and_a_database(backend).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_sessions() {
-    contract(Backend::Sqlite).await;
-}
-
-/// Everything a `PostgreSQL` or `MySQL` server runs: the contract, then the tests that need row
-/// locks a second connection can see.
-#[cfg(feature = "database-container-tests")]
-async fn on_a_server(backend: Backend) {
-    contract(backend).await;
-    concurrent_refreshes_get_one_pair(backend).await;
-    the_cleanup_and_a_bump_never_wait_for_each_other(backend).await;
-    a_cleanup_batch_holds_no_other_accounts_sessions(backend).await;
-    a_revocation_holds_no_other_accounts_sessions(backend).await;
-    concurrent_rotations_get_one_token(backend).await;
-    another_accounts_token_is_never_locked(backend).await;
-}
-
-// Boxed: in a debug build these futures are larger than a test thread's 2 MiB stack holds once
-// the test pins them on it.
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_sessions() {
-    Box::pin(on_a_server(Backend::Postgres)).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_sessions() {
-    Box::pin(on_a_server(Backend::MySql)).await;
+database_support::backend_tests! {
+    every: [
+        a_session_is_live_until_it_ends,
+        refresh_rotates_with_one_grace_window,
+        a_clock_behind_the_rotation_is_inside_the_window,
+        revokes_end_one_the_others_or_this_one,
+        the_cleanup_deletes_only_what_ended,
+        a_bearer_session_is_live_until_it_ends,
+        a_rotation_replaces_the_token_once,
+        the_cap_revokes_the_oldest_bearer_sessions,
+        bearer_and_browser_sessions_end_apart,
+        a_restricted_account_gets_no_bearer_session,
+        #[cfg(feature = "test-support")]
+        a_refresh_during_the_cleanup_survives_clock_skew,
+        extras_go_with_their_session,
+        the_count_is_what_live_accepts,
+        the_session_cookies_are_forges_on_both_transports,
+        a_cookie_request_needs_its_source_and_token,
+        a_refresh_reads_only_the_cookie,
+        the_browser_answers_carry_the_account_and_restriction,
+        the_cookies_need_a_checked_source,
+        sign_out_revokes_with_an_expired_access_token,
+        sign_out_revokes_the_live_access_cookies_session,
+        a_sign_out_needs_the_sessions_own_subject_and_a_database,
+    ],
+    // The tests that need row locks a second connection can see.
+    servers: [
+        concurrent_refreshes_get_one_pair,
+        the_cleanup_and_a_bump_never_wait_for_each_other,
+        a_cleanup_batch_holds_no_other_accounts_sessions,
+        a_revocation_holds_no_other_accounts_sessions,
+        concurrent_rotations_get_one_token,
+        another_accounts_token_is_never_locked,
+    ],
 }
 
 #[path = "sessions/bearer.rs"]
@@ -123,6 +102,14 @@ use bearer::{
 };
 #[cfg(feature = "database-container-tests")]
 use bearer::{another_accounts_token_is_never_locked, concurrent_rotations_get_one_token};
+use browser::{
+    a_cookie_request_needs_its_source_and_token, a_refresh_reads_only_the_cookie,
+    a_sign_out_needs_the_sessions_own_subject_and_a_database,
+    sign_out_revokes_the_live_access_cookies_session,
+    sign_out_revokes_with_an_expired_access_token,
+    the_browser_answers_carry_the_account_and_restriction, the_cookies_need_a_checked_source,
+    the_session_cookies_are_forges_on_both_transports,
+};
 use count::the_count_is_what_live_accepts;
 #[cfg(feature = "test-support")]
 use store::a_refresh_during_the_cleanup_survives_clock_skew;

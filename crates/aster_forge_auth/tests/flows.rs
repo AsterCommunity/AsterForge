@@ -16,7 +16,6 @@
 //!   mail after the commit, the activation with the password.
 #![expect(
     clippy::indexing_slicing,
-    clippy::let_underscore_must_use,
     clippy::wildcard_enum_match_arm,
     reason = "test code: a panic fails the test"
 )]
@@ -601,46 +600,6 @@ impl World {
     }
 }
 
-/// A running worker and the signal that ends it.
-struct Running {
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
-}
-
-fn start(worker: DeferredMailWorker<Hooks>) -> Running {
-    let (stop, stopped) = oneshot::channel::<()>();
-    let task = tokio::spawn(worker.run(async move {
-        let _ = stopped.await;
-    }));
-    Running { stop, task }
-}
-
-impl Running {
-    /// Shuts the worker down and waits until it delivered every waiting request.
-    async fn drain(self) {
-        let _ = self.stop.send(());
-        self.task.await.expect("the worker ends");
-    }
-}
-
-/// Runs `requests` (flow, identifier) through a fresh worker and waits until it delivered them.
-async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
-    let (flows, worker) = world.flows();
-    let running = start(worker);
-    for (flow, identifier) in requests {
-        let queued = match flow {
-            MailFlow::PasswordReset => {
-                flows.request_password_reset(identifier, &REQUEST, "request")
-            }
-            MailFlow::Activation => flows.request_activation(identifier, &REQUEST, "request"),
-            MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
-            MailFlow::EmailChange => panic!("an email change is asked for in a session"),
-        };
-        queued.expect("queued");
-    }
-    running.drain().await;
-}
-
 // --- Backends -----------------------------------------------------------------------------------
 
 /// One in-memory `SQLite` database.
@@ -650,215 +609,163 @@ async fn memory_db() -> DatabaseConnection {
     sea_orm::Database::connect(options).await.expect("sqlite")
 }
 
-/// The address flows' part of the contract: the email change and email codes. Called beside
-/// [`contract::cases`], not from it: one more level of nested polls overflows the test thread's stack
-/// on `MySQL` in a debug build.
-async fn email_contract(backend: Backend) {
-    Box::pin(email_change::a_change_is_confirmed_in_the_accounts_session(
-        backend,
-    ))
-    .await;
-    Box::pin(email_change::a_taken_address_answers_alike(backend)).await;
-    Box::pin(email_change::a_new_address_needs_a_recent_sign_in(backend)).await;
-    Box::pin(email_change::only_the_accounts_session_confirms(backend)).await;
-    Box::pin(email_change::an_address_taken_meanwhile_spends_the_link(
-        backend,
-    ))
-    .await;
-    Box::pin(email_change_more::the_policy_and_the_allowance_decide(
-        backend,
-    ))
-    .await;
-    Box::pin(email_change_more::a_reset_ends_a_pending_change(backend)).await;
-    Box::pin(email_change_more::an_administrator_changes_the_address(
-        backend,
-    ))
-    .await;
-    // Email codes are a second factor: feature `mfa`.
-    #[cfg(feature = "mfa")]
-    email_codes::cases(backend).await;
-}
-
-/// The access review's part of the contract (#689). Called beside [`contract::cases`], not from it,
-/// as [`email_contract`] is: one more level of nested polls overflows the test thread's stack on
-/// `PostgreSQL` in a debug build.
-async fn access_review_contract(backend: Backend) {
-    Box::pin(access_review::a_finished_review_goes_on_unrestricted(
-        backend,
-    ))
-    .await;
-    Box::pin(access_review::a_due_password_change_keeps_its_restriction(
-        backend,
-    ))
-    .await;
-    Box::pin(access_review::no_review_due_writes_nothing(backend)).await;
-    Box::pin(access_review::a_proof_from_before_a_finish_signs_in_again(
-        backend,
-    ))
-    .await;
-    Box::pin(access_review::no_other_sign_in_while_the_review_is_due(
-        backend,
-    ))
-    .await;
-    #[cfg(feature = "mfa")]
-    Box::pin(access_review::a_sign_in_opened_otherwise_stays_so(backend)).await;
-    Box::pin(access_review::a_second_reset_moves_the_review_to_its_session(backend)).await;
-    #[cfg(feature = "mfa")]
-    Box::pin(access_review::a_reset_sign_in_waiting_for_its_code_stays_the_resets(backend)).await;
-    Box::pin(access_review::a_temporary_password_ends_the_review(backend)).await;
-}
-
 /// The flows' futures fit the stack budget (`flows/stack.rs`).
 #[tokio::test]
 async fn sqlite_stack_budget() {
     Box::pin(stack::the_flow_futures_fit_the_stack_budget()).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_flows() {
-    // First: every later case delivers by draining the worker on shutdown.
-    worker::the_worker_drains_on_shutdown().await;
-    contract::cases(Backend::Sqlite).await;
-    creation::cases(Backend::Sqlite).await;
-    admin::an_administrator_waives_a_password_change(Backend::Sqlite).await;
-    admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Sqlite).await;
-    email_contract(Backend::Sqlite).await;
-    access_review_contract(Backend::Sqlite).await;
-    worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
-    origins::every_link_points_at_the_origin_its_request_named().await;
-    origins::a_queued_link_keeps_its_origin_across_a_policy_change().await;
-    origins::no_origin_refuses_every_link_and_writes_nothing().await;
-    worker::one_entry_per_waiting_address().await;
-    worker::a_full_queue_answers_alike_and_warns_once().await;
-    worker::malformed_input_is_refused().await;
-    worker::the_request_path_does_no_store_work().await;
-    worker::password_sign_in_off_refuses_resets_at_once().await;
-    worker::a_queued_reset_is_dropped_once_password_sign_in_is_off().await;
-    worker::refusals_log_once_per_episode().await;
-    losses::a_delivery_past_the_deadline_is_rolled_back().await;
-    Box::pin(unactivated::a_refusing_trigger_is_skipped()).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_flows() {
-    contract::cases(Backend::Postgres).await;
-    creation::cases(Backend::Postgres).await;
-    email_contract(Backend::Postgres).await;
-    access_review_contract(Backend::Postgres).await;
-    races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
-    races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
-    activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
-    activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
-    activation::two_confirmations_of_one_link_activate_once(Backend::Postgres).await;
-    Box::pin(holds::a_concurrent_create_of_a_held_name_waits(
-        Backend::Postgres,
-    ))
-    .await;
-    Box::pin(holds::registrations_with_one_taken_address_do_not_deadlock(
-        Backend::Postgres,
-    ))
-    .await;
-    reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
-    reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
-    reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
-    Box::pin(access_review::two_finishes_of_one_review_finish_once(
-        Backend::Postgres,
-    ))
-    .await;
-    Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
-        Backend::Postgres,
-    ))
-    .await;
-    Box::pin(
-        email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::Postgres),
-    )
-    .await;
-    Box::pin(email_change::a_held_owner_row_does_not_delay_a_request(
-        Backend::Postgres,
-    ))
-    .await;
-    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
-        .await;
-    Box::pin(
-        read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile(
-            Backend::Postgres,
-        ),
-    )
-    .await;
-    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
-        Backend::Postgres,
-    ))
-    .await;
-    Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
-        Backend::Postgres,
-    ))
-    .await;
-    admin::an_administrator_waives_a_password_change(Backend::Postgres).await;
-    admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Postgres).await;
-    Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::Postgres))
-        .await;
-    Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::Postgres))
-        .await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_flows() {
-    contract::cases(Backend::MySql).await;
-    creation::cases(Backend::MySql).await;
-    email_contract(Backend::MySql).await;
-    access_review_contract(Backend::MySql).await;
-    races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
-    races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
-    activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
-    activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
-    activation::two_confirmations_of_one_link_activate_once(Backend::MySql).await;
-    Box::pin(holds::a_concurrent_create_of_a_held_name_waits(
-        Backend::MySql,
-    ))
-    .await;
-    Box::pin(holds::registrations_with_one_taken_address_do_not_deadlock(
-        Backend::MySql,
-    ))
-    .await;
-    reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
-    reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
-    reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
-    Box::pin(access_review::two_finishes_of_one_review_finish_once(
-        Backend::MySql,
-    ))
-    .await;
-    Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
-        Backend::MySql,
-    ))
-    .await;
-    Box::pin(
-        email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::MySql),
-    )
-    .await;
-    Box::pin(email_change::a_held_owner_row_does_not_delay_a_request(
-        Backend::MySql,
-    ))
-    .await;
-    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
-    Box::pin(
-        read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile(
-            Backend::MySql,
-        ),
-    )
-    .await;
-    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
-    Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
-        Backend::MySql,
-    ))
-    .await;
-    admin::an_administrator_waives_a_password_change(Backend::MySql).await;
-    admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::MySql).await;
-    Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::MySql))
-        .await;
-    Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::MySql))
-        .await;
+database_support::backend_tests! {
+    every: [
+        password_reset_rows,
+        activation_rows,
+        the_allowance_of_new_links_and_repeats,
+        a_failing_request_is_dropped_and_takes_nothing,
+        a_panicking_request_is_dropped_and_the_worker_goes_on,
+        a_request_retried_once_mails_and_audits_once,
+        a_dropped_worker_rolls_its_delivery_back,
+        a_failing_audit_rolls_the_mail_back,
+        a_mailed_link_writes_its_outbox_and_audit_rows,
+        a_declined_audit_still_mails,
+        forge_owns_the_key_and_the_recipient,
+        a_second_reset_supersedes_the_unsent_first,
+        a_delivered_mail_wakes_the_outbox_consumer,
+        registration_mails_the_link_after_the_commit,
+        a_stopped_worker_still_registers_and_a_resend_mails,
+        an_assumed_registration_mails_and_holds_nothing,
+        an_assumed_registration_signs_in_with_its_first_factor,
+        password_sign_in_off_refuses_every_registration,
+        the_registration_window_follows_the_policy,
+        a_taken_address_answers_as_a_free_one,
+        taken_address_notices_have_their_own_allowance,
+        a_hold_answers_as_an_account_would,
+        the_activation_needs_the_password,
+        the_activation_clears_the_allowance,
+        a_live_link_is_refused_for_a_changed_account,
+        password_sign_in_off_activates_without_a_sign_in,
+        a_dead_link_checks_no_password,
+        an_unparseable_username_cannot_activate,
+        a_reset_sets_the_password,
+        each_password_change_keeps_its_notice,
+        an_unproven_reset_removes_credentials,
+        a_refused_reset_writes_only_its_audit,
+        links_issued_before_a_reset_die_with_it,
+        password_sign_in_off_refuses_the_reset,
+        a_reset_proves_an_account_awaiting_activation,
+        a_required_password_change_signs_out_everywhere,
+        a_temporary_password_ends_the_reset_links,
+        a_temporary_password_keeps_the_standing,
+        disabling_ends_the_reset_links,
+        activation_by_an_administrator_ends_the_window,
+        removing_second_factors_ends_sessions,
+        a_rename_claims_the_name,
+        the_product_decides_and_the_actor_is_audited,
+        new_passwords_meet_the_policy_and_are_hashed_as_typed,
+        stored_passwords_outside_the_policy_still_sign_in,
+        the_validator_and_the_hash_agree,
+        a_batch_is_applied_in_order,
+        a_refused_batch_writes_nothing,
+        the_checks_read_the_batch_so_far,
+        a_deletion_leaves_nothing_that_reaches_the_account,
+        the_purge_task_commits_with_the_deletion,
+        a_kept_name_is_released_on_demand,
+        nothing_deletes_or_hands_over_an_account_by_itself,
+        ids_are_never_reused,
+        a_change_keeps_this_session_and_ends_the_rest,
+        a_restricted_session_goes_on_unrestricted,
+        a_refused_change_writes_nothing,
+        a_change_after_sessions_ended_is_refused,
+        a_change_ends_every_other_way_in,
+        a_stale_session_spends_no_backoff,
+        #[cfg(feature = "external")]
+        an_unproven_reset_removes_the_external_identities,
+        the_purge_runs_the_products_batches_until_done,
+        a_purge_of_a_live_or_unknown_account_runs_no_batch,
+        a_failing_batch_rolls_back_and_is_retried,
+        a_fatal_batch_ends_the_purge_failed,
+        five_retryable_failures_end_the_purge_failed,
+        a_failed_purge_is_retried_until_it_finishes,
+        a_canceled_purge_is_queued_again,
+        a_live_purge_is_not_duplicated,
+        the_reconcile_is_bounded,
+        a_reset_past_the_window_is_refused,
+        an_unactivated_account_is_removed_after_its_window,
+        the_account_upkeep_removes_an_expired_registration,
+        activation_links_end_with_the_window,
+        a_window_change_applies_to_later_links,
+        an_account_activated_meanwhile_stays,
+        a_referenced_account_is_skipped,
+        kept_and_failing_accounts_do_not_stall_the_removal,
+        an_imported_account_is_never_removed,
+        a_store_error_ends_the_run,
+        the_last_removal_keeps_setup_closed,
+        a_name_is_freed_alike_behind_a_backlog,
+        a_hold_taken_while_placeholders_go_survives,
+        the_command_line_creates_an_assumed_account,
+        the_administrator_is_judged_and_audited,
+        the_product_chooses_the_recency_of_the_sign_in,
+        password_sign_in_off_refuses_a_creation,
+        a_refused_creation_writes_no_account,
+        the_product_decides_who_may_create,
+        an_administrator_waives_a_password_change,
+        a_waiver_with_a_temporary_password_ends_a_due_review,
+        a_change_is_confirmed_in_the_accounts_session,
+        a_taken_address_answers_alike,
+        a_new_address_needs_a_recent_sign_in,
+        only_the_accounts_session_confirms,
+        an_address_taken_meanwhile_spends_the_link,
+        the_policy_and_the_allowance_decide,
+        a_reset_ends_a_pending_change,
+        an_administrator_changes_the_address,
+        #[cfg(feature = "mfa")]
+        a_code_signs_in_and_proves_an_assumed_address,
+        #[cfg(feature = "mfa")]
+        codes_go_only_to_vouched_addresses,
+        #[cfg(feature = "mfa")]
+        a_stored_address_that_does_not_parse_is_a_corrupt_row,
+        #[cfg(feature = "mfa")]
+        a_registration_factor_needs_the_second_factor,
+        #[cfg(feature = "mfa")]
+        the_allowances_and_attempts_hold,
+        #[cfg(feature = "mfa")]
+        a_code_to_a_former_address_is_refused,
+        #[cfg(feature = "mfa")]
+        email_codes_answers_belong_to_their_sign_in,
+        a_finished_review_goes_on_unrestricted,
+        a_due_password_change_keeps_its_restriction,
+        no_review_due_writes_nothing,
+        a_proof_from_before_a_finish_signs_in_again,
+        no_other_sign_in_while_the_review_is_due,
+        #[cfg(feature = "mfa")]
+        a_sign_in_opened_otherwise_stays_so,
+        a_second_reset_moves_the_review_to_its_session,
+        #[cfg(feature = "mfa")]
+        a_reset_sign_in_waiting_for_its_code_stays_the_resets,
+        a_temporary_password_ends_the_review,
+    ],
+    // The races, with row locks a second connection can see.
+    servers: [
+        an_account_renamed_meanwhile_gets_nothing,
+        a_profile_wait_is_cancelled_at_the_deadline,
+        a_session_version_moved_meanwhile_refuses,
+        a_link_spent_meanwhile_rolls_back,
+        two_confirmations_of_one_link_activate_once,
+        a_concurrent_create_of_a_held_name_waits,
+        registrations_with_one_taken_address_do_not_deadlock,
+        password_sign_in_off_meanwhile_refuses,
+        the_window_passing_meanwhile_refuses,
+        two_confirmations_of_one_link_reset_once,
+        two_finishes_of_one_review_finish_once,
+        concurrent_renames_to_one_name_answer_taken,
+        an_address_taken_during_the_confirmation_spends_the_link,
+        a_held_owner_row_does_not_delay_a_request,
+        a_held_account_delays_the_release_without_skipping,
+        a_release_after_its_plain_read_removes_rows_written_meanwhile,
+        the_upkeep_skips_a_claimed_name,
+        a_release_waits_no_longer_than_the_deadline,
+        a_creation_meeting_the_release_of_its_name_is_retryable,
+        a_creation_meeting_an_administrators_lock_is_retryable,
+    ],
 }
 
 #[path = "flows/access_review.rs"]
@@ -873,8 +780,6 @@ mod admin;
 mod admin_batch;
 #[path = "flows/connect.rs"]
 mod connect;
-#[path = "flows/contract.rs"]
-mod contract;
 #[cfg(feature = "mfa")]
 mod cookie_support;
 #[path = "flows/creation.rs"]
@@ -936,3 +841,147 @@ mod unactivated;
 mod upkeep;
 #[path = "flows/worker.rs"]
 mod worker;
+use worker::{Running, deliver, start};
+
+#[cfg(feature = "database-container-tests")]
+use access_review::two_finishes_of_one_review_finish_once;
+use access_review::{
+    a_due_password_change_keeps_its_restriction, a_finished_review_goes_on_unrestricted,
+    a_proof_from_before_a_finish_signs_in_again, a_second_reset_moves_the_review_to_its_session,
+    a_temporary_password_ends_the_review, no_other_sign_in_while_the_review_is_due,
+    no_review_due_writes_nothing,
+};
+#[cfg(feature = "mfa")]
+use access_review::{
+    a_reset_sign_in_waiting_for_its_code_stays_the_resets, a_sign_in_opened_otherwise_stays_so,
+};
+use activation::{
+    a_dead_link_checks_no_password, a_live_link_is_refused_for_a_changed_account,
+    an_unparseable_username_cannot_activate, password_sign_in_off_activates_without_a_sign_in,
+    the_activation_clears_the_allowance, the_activation_needs_the_password,
+};
+#[cfg(feature = "database-container-tests")]
+use activation::{
+    a_link_spent_meanwhile_rolls_back, a_session_version_moved_meanwhile_refuses,
+    two_confirmations_of_one_link_activate_once,
+};
+use activation_lifetime::{
+    a_window_change_applies_to_later_links, activation_links_end_with_the_window,
+};
+use admin::{
+    a_rename_claims_the_name, a_required_password_change_signs_out_everywhere,
+    a_temporary_password_ends_the_reset_links, a_temporary_password_keeps_the_standing,
+    a_waiver_with_a_temporary_password_ends_a_due_review,
+    activation_by_an_administrator_ends_the_window, an_administrator_waives_a_password_change,
+    disabling_ends_the_reset_links, new_passwords_meet_the_policy_and_are_hashed_as_typed,
+    removing_second_factors_ends_sessions, stored_passwords_outside_the_policy_still_sign_in,
+    the_product_decides_and_the_actor_is_audited, the_validator_and_the_hash_agree,
+};
+#[cfg(feature = "database-container-tests")]
+use admin_batch::concurrent_renames_to_one_name_answer_taken;
+use admin_batch::{
+    a_batch_is_applied_in_order, a_refused_batch_writes_nothing, the_checks_read_the_batch_so_far,
+};
+#[cfg(feature = "database-container-tests")]
+use creation::{
+    a_creation_meeting_an_administrators_lock_is_retryable,
+    a_creation_meeting_the_release_of_its_name_is_retryable,
+};
+use creation::{
+    a_refused_creation_writes_no_account, password_sign_in_off_refuses_a_creation,
+    the_administrator_is_judged_and_audited, the_command_line_creates_an_assumed_account,
+    the_product_chooses_the_recency_of_the_sign_in, the_product_decides_who_may_create,
+};
+use deletion::{
+    a_deletion_leaves_nothing_that_reaches_the_account, a_kept_name_is_released_on_demand,
+    ids_are_never_reused, nothing_deletes_or_hands_over_an_account_by_itself,
+    the_purge_task_commits_with_the_deletion,
+};
+use email_change::{
+    a_change_is_confirmed_in_the_accounts_session, a_new_address_needs_a_recent_sign_in,
+    a_taken_address_answers_alike, an_address_taken_meanwhile_spends_the_link,
+    only_the_accounts_session_confirms,
+};
+#[cfg(feature = "database-container-tests")]
+use email_change::{
+    a_held_owner_row_does_not_delay_a_request,
+    an_address_taken_during_the_confirmation_spends_the_link,
+};
+use email_change_more::{
+    a_reset_ends_a_pending_change, an_administrator_changes_the_address,
+    the_policy_and_the_allowance_decide,
+};
+#[cfg(feature = "mfa")]
+use email_codes::{
+    a_code_signs_in_and_proves_an_assumed_address, a_code_to_a_former_address_is_refused,
+    a_registration_factor_needs_the_second_factor,
+    a_stored_address_that_does_not_parse_is_a_corrupt_row, codes_go_only_to_vouched_addresses,
+    email_codes_answers_belong_to_their_sign_in, the_allowances_and_attempts_hold,
+};
+use holds::a_hold_answers_as_an_account_would;
+#[cfg(feature = "database-container-tests")]
+use holds::{
+    a_concurrent_create_of_a_held_name_waits, registrations_with_one_taken_address_do_not_deadlock,
+};
+use losses::{
+    a_declined_audit_still_mails, a_delivered_mail_wakes_the_outbox_consumer,
+    a_dropped_worker_rolls_its_delivery_back, a_failing_audit_rolls_the_mail_back,
+    a_failing_request_is_dropped_and_takes_nothing, a_mailed_link_writes_its_outbox_and_audit_rows,
+    a_panicking_request_is_dropped_and_the_worker_goes_on,
+    a_request_retried_once_mails_and_audits_once, a_second_reset_supersedes_the_unsent_first,
+    forge_owns_the_key_and_the_recipient,
+};
+use password::{
+    a_change_after_sessions_ended_is_refused, a_change_keeps_this_session_and_ends_the_rest,
+    a_refused_change_writes_nothing, a_restricted_session_goes_on_unrestricted,
+};
+use password_others::{a_change_ends_every_other_way_in, a_stale_session_spends_no_backoff};
+use purge::{
+    a_failing_batch_rolls_back_and_is_retried, a_fatal_batch_ends_the_purge_failed,
+    a_purge_of_a_live_or_unknown_account_runs_no_batch,
+    five_retryable_failures_end_the_purge_failed, the_purge_runs_the_products_batches_until_done,
+};
+use purge_reconcile::{
+    a_canceled_purge_is_queued_again, a_failed_purge_is_retried_until_it_finishes,
+    a_live_purge_is_not_duplicated, the_reconcile_is_bounded,
+};
+#[cfg(feature = "database-container-tests")]
+use races::{
+    a_profile_wait_is_cancelled_at_the_deadline, an_account_renamed_meanwhile_gets_nothing,
+};
+#[cfg(feature = "database-container-tests")]
+use read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile;
+use registration::{
+    a_stopped_worker_still_registers_and_a_resend_mails, a_taken_address_answers_as_a_free_one,
+    an_assumed_registration_mails_and_holds_nothing,
+    an_assumed_registration_signs_in_with_its_first_factor,
+    password_sign_in_off_refuses_every_registration, registration_mails_the_link_after_the_commit,
+    taken_address_notices_have_their_own_allowance, the_registration_window_follows_the_policy,
+};
+#[cfg(feature = "external")]
+use reset::an_unproven_reset_removes_the_external_identities;
+use reset::{
+    a_refused_reset_writes_only_its_audit, a_reset_past_the_window_is_refused,
+    a_reset_proves_an_account_awaiting_activation, a_reset_sets_the_password,
+    an_unproven_reset_removes_credentials, each_password_change_keeps_its_notice,
+    links_issued_before_a_reset_die_with_it, password_sign_in_off_refuses_the_reset,
+};
+#[cfg(feature = "database-container-tests")]
+use reset::{
+    password_sign_in_off_meanwhile_refuses, the_window_passing_meanwhile_refuses,
+    two_confirmations_of_one_link_reset_once,
+};
+use rows::{activation_rows, password_reset_rows, the_allowance_of_new_links_and_repeats};
+#[cfg(feature = "database-container-tests")]
+use unactivated::{
+    a_held_account_delays_the_release_without_skipping,
+    a_release_waits_no_longer_than_the_deadline, the_upkeep_skips_a_claimed_name,
+};
+use unactivated::{
+    a_hold_taken_while_placeholders_go_survives, a_name_is_freed_alike_behind_a_backlog,
+    a_referenced_account_is_skipped, a_store_error_ends_the_run,
+    an_account_activated_meanwhile_stays, an_imported_account_is_never_removed,
+    an_unactivated_account_is_removed_after_its_window,
+    kept_and_failing_accounts_do_not_stall_the_removal, the_last_removal_keeps_setup_closed,
+};
+use upkeep::the_account_upkeep_removes_an_expired_registration;

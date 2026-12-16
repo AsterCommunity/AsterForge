@@ -31,6 +31,7 @@ use crate::testing::{
     Backend, NoProduct, SecondsClock, accounts_of, hold, independent_connections, lock,
     racing_connections, seed_accounts, stores,
 };
+#[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::clock::LockAwareClock;
 use aster_forge_external_auth::ExternalAuthFieldProblem;
 
@@ -311,16 +312,20 @@ async fn link_outcomes_follow_the_unique_keys(backend: Backend) {
 }
 
 mod fences;
+#[cfg(feature = "database-container-tests")]
+use fences::a_sign_in_reads_the_clock_after_the_lock;
 use fences::{
     a_link_rolls_back_with_the_transaction, a_sign_in_is_fenced_on_the_found_identity,
-    a_sign_in_reads_the_clock_after_the_lock, a_sign_in_waits_for_an_unlink,
-    a_waiting_link_reads_the_winner, concurrent_links_of_one_identity, the_provider_fence,
+    a_sign_in_waits_for_an_unlink, a_waiting_link_reads_the_winner,
+    concurrent_links_of_one_identity, the_provider_fence,
 };
 
 mod keys;
 #[cfg(feature = "database-container-tests")]
 mod order;
 use keys::{identity_keys_are_exact, key_lengths_are_limited};
+#[cfg(feature = "database-container-tests")]
+use order::identity_deletes_queue_in_key_order;
 
 mod pages;
 use pages::{
@@ -328,45 +333,30 @@ use pages::{
     pages_are_stable, the_total_and_the_page_share_one_snapshot,
 };
 
-async fn contract(backend: Backend) {
-    the_set_makes_the_store_ready(backend).await;
-    link_and_sign_in_round_trip(backend).await;
-    link_outcomes_follow_the_unique_keys(backend).await;
-    identity_keys_are_exact(backend).await;
-    key_lengths_are_limited(backend).await;
-    the_provider_fence(backend).await;
-    a_sign_in_is_fenced_on_the_found_identity(backend).await;
-    a_sign_in_waits_for_an_unlink(backend).await;
-    if backend != Backend::Sqlite {
-        a_sign_in_reads_the_clock_after_the_lock(backend).await;
-        #[cfg(feature = "database-container-tests")]
-        order::identity_deletes_queue_in_key_order(backend).await;
-    }
-    concurrent_links_of_one_identity(backend).await;
-    a_waiting_link_reads_the_winner(backend).await;
-    a_link_rolls_back_with_the_transaction(backend).await;
-    pages_are_stable(backend).await;
-    an_oversized_page_is_clamped(backend).await;
-    the_total_and_the_page_share_one_snapshot(backend).await;
-    deletes_replace_the_cascades(backend).await;
-    database_errors_hide_driver_text(backend).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqlite_identities() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_identities() {
-    contract(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_identities() {
-    contract(Backend::MySql).await;
+crate::testing::backend_tests! {
+    every: [
+        the_set_makes_the_store_ready,
+        link_and_sign_in_round_trip,
+        link_outcomes_follow_the_unique_keys,
+        identity_keys_are_exact,
+        key_lengths_are_limited,
+        the_provider_fence,
+        a_sign_in_is_fenced_on_the_found_identity,
+        a_sign_in_waits_for_an_unlink,
+        concurrent_links_of_one_identity,
+        a_waiting_link_reads_the_winner,
+        a_link_rolls_back_with_the_transaction,
+        pages_are_stable,
+        an_oversized_page_is_clamped,
+        the_total_and_the_page_share_one_snapshot,
+        deletes_replace_the_cascades,
+        database_errors_hide_driver_text,
+    ],
+    // The clock read after a lock wait, and the locks a second connection can see.
+    servers: [
+        a_sign_in_reads_the_clock_after_the_lock,
+        identity_deletes_queue_in_key_order,
+    ],
 }
 
 /// Everything the error prints: its `Debug` and the `Display` of every error in its chain.

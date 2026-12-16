@@ -7,7 +7,7 @@ use crate::accounts::lifecycle::NameAfterDeletion;
 use crate::flows::{AccountDeletion, FlowError};
 use crate::sessions::{Actor, AdminLock, Recency};
 
-async fn a_deletion_removes_the_accounts_identities(backend: Backend) {
+pub(super) async fn a_deletion_removes_the_accounts_identities(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let _rita = finish(&world, &profile("r1", Some("rita@mail.example"), Verified)).await;
@@ -40,8 +40,4 @@ async fn a_deletion_removes_the_accounts_identities(backend: Backend) {
     assert_eq!(links_of(&world, "s1").await, 1, "sam's stays");
     world.db.close().await.expect("close");
     database.cleanup().await;
-}
-
-pub(super) async fn contract(backend: Backend) {
-    Box::pin(a_deletion_removes_the_accounts_identities(backend)).await;
 }

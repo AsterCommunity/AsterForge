@@ -243,30 +243,15 @@ use adoption::{
     identities_reference_accounts,
 };
 
-async fn contract(backend: Backend) {
-    identities_reference_accounts(backend).await;
-    schema_equals_entity(backend).await;
-    #[cfg(feature = "mfa")]
-    schema_snapshot(backend).await;
-    adoption_moves_identities(backend).await;
-    adoption_refuses_conflicts_and_resumes(backend).await;
-    adoption_refuses_duplicates_on_a_derived_key(backend).await;
-    adoption_before_the_accounts_names_them(backend).await;
-}
-
-#[tokio::test]
-async fn sqlite_migrations() {
-    contract(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test]
-async fn postgres_migrations() {
-    contract(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test]
-async fn mysql_migrations() {
-    contract(Backend::MySql).await;
+crate::testing::backend_tests! {
+    every: [
+        identities_reference_accounts,
+        schema_equals_entity,
+        #[cfg(feature = "mfa")]
+        schema_snapshot,
+        adoption_moves_identities,
+        adoption_refuses_conflicts_and_resumes,
+        adoption_refuses_duplicates_on_a_derived_key,
+        adoption_before_the_accounts_names_them,
+    ],
 }

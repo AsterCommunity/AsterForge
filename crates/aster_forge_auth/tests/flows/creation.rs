@@ -2,8 +2,6 @@
 //! external sign-in, through the lifecycle, refused while password sign-in is off, the actor
 //! judged under its lock, the creation audited.
 
-use std::pin::Pin;
-
 use aster_forge_auth::accounts::{AccountStatus, Created, EmailStanding, NewAccount};
 use aster_forge_auth::flows::{AdminOutcome, FlowError};
 use aster_forge_auth::sessions::{Actor, Recency, SessionProof};
@@ -12,20 +10,6 @@ use super::admin::{administer, sessions, sign_in};
 use super::registration::{PASSWORD, find};
 use super::reset::signs_in;
 use super::*;
-
-/// Every case, boxed where it is built, as each group of `contract.rs`: a debug build keeps a
-/// stack slot for each future a poll function builds, so an `async fn` awaiting many cases has a
-/// frame of the sum of theirs, on the 2 MiB test stack. The caller's frame holds only this box.
-pub(super) fn cases(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
-    Box::pin(async move {
-        the_command_line_creates_an_assumed_account(backend).await;
-        the_administrator_is_judged_and_audited(backend).await;
-        the_product_chooses_the_recency_of_the_sign_in(backend).await;
-        password_sign_in_off_refuses_a_creation(backend).await;
-        a_refused_creation_writes_no_account(backend).await;
-        the_product_decides_who_may_create(backend).await;
-    })
-}
 
 /// What a creation did, outside its transaction.
 #[derive(Debug)]
@@ -121,7 +105,7 @@ async fn rows(world: &World) -> (i64, i64) {
 /// The server's command line creates the first administrator: active, assumed (nobody proved
 /// the address), its password set and a change of it due as asked, locked in the creating
 /// transaction, recorded as the first account (setup stays closed) and audited with no actor.
-async fn the_command_line_creates_an_assumed_account(backend: Backend) {
+pub(super) async fn the_command_line_creates_an_assumed_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -191,7 +175,7 @@ async fn the_command_line_creates_an_assumed_account(backend: Backend) {
 
 /// A signed-in administrator creates an account, audited as the actor; once its sessions have
 /// ended, it is asked to sign in again and nothing is written.
-async fn the_administrator_is_judged_and_audited(backend: Backend) {
+pub(super) async fn the_administrator_is_judged_and_audited(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 9, "proven", "active").await;
@@ -269,7 +253,7 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
 /// (`lock_for_admin`): a fresh session creates with `Recent`; an hour later the same session is
 /// asked to sign in again with `Recent`, nothing written (no row, no claim, no audit), and still
 /// creates with `Any`.
-async fn the_product_chooses_the_recency_of_the_sign_in(backend: Backend) {
+pub(super) async fn the_product_chooses_the_recency_of_the_sign_in(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 9, "proven", "active").await;
@@ -331,7 +315,7 @@ async fn the_product_chooses_the_recency_of_the_sign_in(backend: Backend) {
 /// before the name is claimed: asked with the actor; a refusal is `Refused`, audited as a refused
 /// creation naming the username it asked for, with no account id, and nothing else is written
 /// (no account, no claim).
-async fn the_product_decides_who_may_create(backend: Backend) {
+pub(super) async fn the_product_decides_who_may_create(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 9, "proven", "active").await;
@@ -438,7 +422,7 @@ async fn refused_entities(world: &World) -> Vec<(Option<i64>, Option<String>)> {
 
 /// While password sign-in is off there is no local creation, as there is no registration:
 /// refused before anything (no lock, no claim, no audit).
-async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
+pub(super) async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows_with(policy(PasswordSignIn::Disabled));
@@ -462,7 +446,7 @@ async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
 
 /// A taken name or address answers so and writes nothing but the claim's placeholder: no
 /// account, no audit. A failing audit rolls the whole creation back.
-async fn a_refused_creation_writes_no_account(backend: Backend) {
+pub(super) async fn a_refused_creation_writes_no_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 9, "proven", "active").await;

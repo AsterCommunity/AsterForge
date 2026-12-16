@@ -8,6 +8,11 @@ use aster_forge_test::database::TestDatabase;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
+// The unit tests' macro, one file for both.
+#[path = "../../src/testing/backend_tests.rs"]
+mod backend_tests;
+pub(crate) use backend_tests::backend_tests;
+
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug)]
 pub enum Backend {
@@ -69,6 +74,13 @@ impl MigratorTrait for NoProduct {
     }
 }
 
+/// The migration lock of one run, its own: `MySQL`'s lock (`GET_LOCK`) is one per server, so a
+/// shared name would make the cases' migrations, each on its own database, wait for each other.
 pub fn lock() -> MigrationLockOptions {
-    MigrationLockOptions::new("aster-forge-auth-test")
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    MigrationLockOptions::new(format!(
+        "aster-forge-auth-test-{}-{run}",
+        std::process::id()
+    ))
 }

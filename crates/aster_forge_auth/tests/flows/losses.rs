@@ -304,7 +304,8 @@ pub(super) async fn a_second_reset_supersedes_the_unsent_first(backend: Backend)
 /// on the network, say) is rolled back and dropped, with one WARN naming the stage, and not
 /// retried: the account is free again, and no slot, link, outbox row or audit row is left. The
 /// next request is delivered (`SQLite`: the deadline is real time).
-pub(super) async fn a_delivery_past_the_deadline_is_rolled_back() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivery_past_the_deadline_is_rolled_back() {
     let (database, db) = Backend::Sqlite.open().await;
     let world = world(db).await;
     seed(&world.db, 1, "assumed", "active").await;

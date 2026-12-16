@@ -13,6 +13,46 @@ use aster_forge_logging::test_support::CapturedLogs;
 
 use super::*;
 
+/// A running worker and the signal that ends it.
+pub(super) struct Running {
+    pub(super) stop: oneshot::Sender<()>,
+    pub(super) task: JoinHandle<()>,
+}
+
+pub(super) fn start(worker: DeferredMailWorker<Hooks>) -> Running {
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(worker.run(async move {
+        let _ = stopped.await;
+    }));
+    Running { stop, task }
+}
+
+impl Running {
+    /// Shuts the worker down and waits until it delivered every waiting request.
+    pub(super) async fn drain(self) {
+        let _ = self.stop.send(());
+        self.task.await.expect("the worker ends");
+    }
+}
+
+/// Runs `requests` (flow, identifier) through a fresh worker and waits until it delivered them.
+pub(super) async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
+    let (flows, worker) = world.flows();
+    let running = start(worker);
+    for (flow, identifier) in requests {
+        let queued = match flow {
+            MailFlow::PasswordReset => {
+                flows.request_password_reset(identifier, &REQUEST, "request")
+            }
+            MailFlow::Activation => flows.request_activation(identifier, &REQUEST, "request"),
+            MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
+            MailFlow::EmailChange => panic!("an email change is asked for in a session"),
+        };
+        queued.expect("queued");
+    }
+    running.drain().await;
+}
+
 async fn sqlite_world() -> (aster_forge_test::database::TestDatabase, World) {
     let (database, db) = Backend::Sqlite.open().await;
     (database, world(db).await)
@@ -31,7 +71,8 @@ pub(super) async fn profile_locks_reach(hooks: &Hooks, count: u32) {
 
 /// Before the worker runs, after it ends, and once its future is dropped unpolled, every request
 /// is refused alike; while it runs, accepted.
-pub(super) async fn the_worker_refuses_until_it_runs_and_after_it_ends() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_worker_refuses_until_it_runs_and_after_it_ends() {
     let (database, world) = sqlite_world().await;
     let (flows, worker) = world.flows();
     assert_eq!(
@@ -62,7 +103,8 @@ pub(super) async fn the_worker_refuses_until_it_runs_and_after_it_ends() {
 }
 
 /// Requests waiting when the shutdown comes are delivered before the worker ends.
-pub(super) async fn the_worker_drains_on_shutdown() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_worker_drains_on_shutdown() {
     let (database, world) = sqlite_world().await;
     for id in 1..=5 {
         seed(&world.db, id, "assumed", "active").await;
@@ -90,7 +132,8 @@ pub(super) async fn the_worker_drains_on_shutdown() {
 }
 
 /// A request for an address that already waits is not queued again: one delivery for it.
-pub(super) async fn one_entry_per_waiting_address() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_entry_per_waiting_address() {
     let (database, world) = sqlite_world().await;
     for id in 1..=3 {
         seed(&world.db, id, "assumed", "active").await;
@@ -124,7 +167,8 @@ pub(super) async fn one_entry_per_waiting_address() {
 
 /// With the worker busy and the queue full, a request is answered as accepted and dropped, and
 /// the first such answer of the episode logs one WARN.
-pub(super) async fn a_full_queue_answers_alike_and_warns_once() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_queue_answers_alike_and_warns_once() {
     let (database, world) = sqlite_world().await;
     seed(&world.db, 1, "assumed", "active").await;
     seed(&world.db, 2, "assumed", "active").await;
@@ -169,7 +213,8 @@ pub(super) async fn a_full_queue_answers_alike_and_warns_once() {
 }
 
 /// An address or identifier that does not parse is refused at once, worker or not.
-pub(super) async fn malformed_input_is_refused() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn malformed_input_is_refused() {
     let (database, world) = sqlite_world().await;
     let (flows, worker) = world.flows();
     assert_eq!(
@@ -194,7 +239,8 @@ pub(super) async fn malformed_input_is_refused() {
 /// The request path makes no store call: with the database closed it still queues, for known and
 /// unknown addresses alike, and it takes the same time for both beyond noise (the median of 200
 /// each, within a millisecond).
-pub(super) async fn the_request_path_does_no_store_work() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_request_path_does_no_store_work() {
     let (database, world) = sqlite_world().await;
     for id in 1..=200 {
         seed(&world.db, id, "assumed", "active").await;
@@ -233,7 +279,8 @@ pub(super) async fn the_request_path_does_no_store_work() {
 
 /// With password sign-in off, a reset request is refused at once for every input, an address
 /// or not, worker or not; so are the activation mail and the taken-address notice.
-pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn password_sign_in_off_refuses_resets_at_once() {
     let (database, world) = sqlite_world().await;
     let (flows, worker) = world.flows_with(policy(PasswordSignIn::Disabled));
     for input in ["user1@example.com", "nobody@example.com", "not an address"] {
@@ -263,7 +310,8 @@ pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
 
 /// A reset queued before password sign-in is switched off is dropped by the worker; one already
 /// being delivered goes on. New requests are refused.
-pub(super) async fn a_queued_reset_is_dropped_once_password_sign_in_is_off() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_reset_is_dropped_once_password_sign_in_is_off() {
     let (database, world) = sqlite_world().await;
     for id in 1..=3 {
         seed(&world.db, id, "assumed", "active").await;
@@ -305,7 +353,8 @@ pub(super) async fn a_queued_reset_is_dropped_once_password_sign_in_is_off() {
 
 /// Requests refused for want of a worker log one ERROR when the refusals begin, not one each;
 /// the worker's start logs an INFO with how many were refused.
-pub(super) async fn refusals_log_once_per_episode() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refusals_log_once_per_episode() {
     let (database, world) = sqlite_world().await;
     let (flows, worker) = world.flows();
     let logs = CapturedLogs::new();

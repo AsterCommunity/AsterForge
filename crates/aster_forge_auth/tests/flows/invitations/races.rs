@@ -3,21 +3,10 @@
 
 use super::*;
 
-/// The races, each boxed.
-pub(super) async fn races(backend: Backend) {
-    Box::pin(a_revocation_meanwhile_rolls_the_acceptance_back(backend)).await;
-    Box::pin(two_acceptances_of_one_link_create_one_account(backend)).await;
-    Box::pin(an_invitation_expiring_while_awaited_is_not_accepted(
-        backend,
-    ))
-    .await;
-    Box::pin(an_issue_waiting_for_another_finds_the_minute_taken(backend)).await;
-}
-
 /// An invitation revoked while an acceptance waits for its row (`PostgreSQL`, `MySQL`): the
 /// acceptance read it pending, created the account and waits for the invitation's lock; once
 /// the revocation commits it finds the invitation revoked and rolls back, account included.
-async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
+pub(super) async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
@@ -106,7 +95,7 @@ async fn acceptor_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hoo
 
 /// Two acceptances of one link at once (`PostgreSQL`, `MySQL`): the second waits for the first's
 /// account on the address's key and, once the first commits, finds the address taken; one account.
-async fn two_acceptances_of_one_link_create_one_account(backend: Backend) {
+pub(super) async fn two_acceptances_of_one_link_create_one_account(backend: Backend) {
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
@@ -203,7 +192,7 @@ async fn two_acceptances_of_one_link_create_one_account(backend: Backend) {
 /// An invitation that expires while its acceptance waits for its row (`PostgreSQL`, `MySQL`): the
 /// acceptance judges it by the clock read after the lock, so it ended meanwhile, account rolled
 /// back. A reading before the lock would have taken it as pending.
-async fn an_invitation_expiring_while_awaited_is_not_accepted(backend: Backend) {
+pub(super) async fn an_invitation_expiring_while_awaited_is_not_accepted(backend: Backend) {
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
@@ -273,7 +262,7 @@ async fn an_invitation_expiring_while_awaited_is_not_accepted(backend: Backend) 
 /// Two issues to one address at once (`PostgreSQL`, `MySQL`): the second's hook reads before
 /// the first commits, then it waits for the first's allowance slot; once the first commits, the minute's slot is taken: `AllowanceUsedUp`, one
 /// invitation, one mail.
-async fn an_issue_waiting_for_another_finds_the_minute_taken(backend: Backend) {
+pub(super) async fn an_issue_waiting_for_another_finds_the_minute_taken(backend: Backend) {
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
