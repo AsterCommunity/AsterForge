@@ -74,6 +74,9 @@ pub enum EmailChangeCancel {
 pub enum EmailChangeConfirmation {
     /// The account has the new address, proven; the former one got a notice.
     Changed,
+    /// The link was for the account's own address: it is proven now, unchanged, and no notice
+    /// went out (#865). Nothing is pending any more.
+    Proven,
     /// The new address was taken meanwhile: "choose another address". The link is spent and
     /// nothing is pending any more.
     ChooseAnother,
@@ -263,7 +266,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// may have it (a locking read). Then the address is the account's, proven now, nothing is
     /// pending, the change's allowance is cleared, the link is spent, the former address gets a
     /// notice ([`FlowMail::EmailChanged`]) and the change is audited
-    /// ([`AccountEvent::EmailChanged`]). The session version does not move: the password is
+    /// ([`AccountEvent::EmailChanged`]). A link for the account's own address (asked for to
+    /// prove it) proves it the same way without a change: [`EmailChangeConfirmation::Proven`],
+    /// audited as [`AccountEvent::ProvenByEmailChange`], no notice (#865). The session version does not move: the password is
     /// unchanged. A reset link to the former address dies with it, as its address no longer
     /// matches. An address taken meanwhile spends the link and clears the pending change
     /// ([`EmailChangeConfirmation::ChooseAnother`]); one the unique index refuses, as another
@@ -311,7 +316,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             },
         )
         .await;
-        // The notice committed, or may have: wake the outbox consumer.
+        // The notice committed, or may have: wake the outbox consumer. A proof mails nothing.
         if matches!(&confirmed, Ok(EmailChangeConfirmation::Changed))
             || matches!(&confirmed, Err(Abort::Failed(FlowError::Database(error))) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
@@ -624,7 +629,7 @@ impl<H: AccountHooks> Inner<H> {
             admitted: None,
             check: None,
         };
-        let mut taken = false;
+        let mut checked = None;
         let decision = loop {
             match lifecycle::next(state, &mut event) {
                 Decision::Need(Need::AdmitsNewAddress { address, ask }) => ask.answer(
@@ -640,24 +645,35 @@ impl<H: AccountHooks> Inner<H> {
                     },
                 ),
                 Decision::Need(Need::CheckAddress { address, ask }) => {
-                    taken = self.accounts.address_taken_in(&held, address).await?;
-                    ask.answer(if taken {
+                    let check = if address.as_str() == held.account().email() {
+                        AddressCheck::Same
+                    } else if self.accounts.address_taken_in(&held, address).await? {
                         AddressCheck::Taken
                     } else {
                         AddressCheck::Free
-                    });
+                    };
+                    checked = Some(check);
+                    ask.answer(check);
                 }
                 decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
                     break decision;
                 }
             }
         };
-        let (transition, answer) = match decision {
-            Decision::Next(transition) if taken => {
+        let (transition, answer) = match (decision, checked) {
+            (Decision::Next(transition), Some(AddressCheck::Taken)) => {
                 (transition, EmailChangeConfirmation::ChooseAnother)
             }
-            Decision::Next(transition) => (transition, EmailChangeConfirmation::Changed),
-            Decision::Refused(refusal) => (
+            (Decision::Next(transition), Some(AddressCheck::Same)) => {
+                (transition, EmailChangeConfirmation::Proven)
+            }
+            (Decision::Next(transition), Some(AddressCheck::Free)) => {
+                (transition, EmailChangeConfirmation::Changed)
+            }
+            (Decision::Next(_), None) | (Decision::Need(_), _) => {
+                return Err(FlowError::LifecycleMismatch.into());
+            }
+            (Decision::Refused(refusal), _) => (
                 Transition {
                     state,
                     effects: Effects {
@@ -667,7 +683,6 @@ impl<H: AccountHooks> Inner<H> {
                 },
                 EmailChangeConfirmation::LinkNotValid,
             ),
-            Decision::Need(_) => return Err(FlowError::LifecycleMismatch.into()),
         };
         match self.execute_in(held, None, transition, Some(context)).await {
             Ok(Executed::Kept { .. }) => Ok(answer),

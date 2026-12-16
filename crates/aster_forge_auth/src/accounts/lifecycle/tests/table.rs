@@ -327,6 +327,11 @@ fn email_change_rows(inputs: &Inputs) -> Vec<Row<'_>> {
         ),
         (
             true,
+            checked(AddressCheck::Same),
+            "Confirm an email change, admitted, the address the account's own",
+        ),
+        (
+            true,
             checked(AddressCheck::Taken),
             "Confirm an email change, admitted, the address taken meanwhile",
         ),

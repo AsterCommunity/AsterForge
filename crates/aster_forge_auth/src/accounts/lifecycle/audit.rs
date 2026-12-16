@@ -150,6 +150,9 @@ pub enum AccountEvent {
     EmailChangeCancelled,
     /// The account's address changed by its owner's confirmation: the new address is proven.
     EmailChanged,
+    /// The owner confirmed an email change to the account's own address: the address did not
+    /// change, and its mailbox proved it (#865). No notice goes out.
+    ProvenByEmailChange,
     /// An external provider created the account (the external sign-in, `crate::external`),
     /// without a password: proven when the provider is authoritative for the address, else
     /// assumed.
@@ -208,6 +211,7 @@ impl AccountEvent {
             Self::EmailChangeRequested => "email_change_requested",
             Self::EmailChangeCancelled => "email_change_cancelled",
             Self::EmailChanged => "email_changed",
+            Self::ProvenByEmailChange => "proven_by_email_change",
             Self::EmailChangeRefused => "email_change_refused",
             #[cfg(feature = "mfa")]
             Self::EmailCodeSent => "email_code_sent",

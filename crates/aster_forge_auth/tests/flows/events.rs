@@ -18,6 +18,7 @@ const EVENTS: &[AccountEvent] = &[
     AccountEvent::EmailChangeRequested,
     AccountEvent::EmailChangeCancelled,
     AccountEvent::EmailChanged,
+    AccountEvent::ProvenByEmailChange,
     AccountEvent::EmailChangeRefused,
     #[cfg(feature = "mfa")]
     AccountEvent::EmailCodeSent,
