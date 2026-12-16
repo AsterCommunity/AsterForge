@@ -1044,9 +1044,12 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
 - **加锁且收到时钟参数的函数接收 `&TxnClock`**（#849）：它只有锁之后的两种读法（`now(&held)`、`Inserted::stamp`），没有
   `now_unlocked`，所以在那里读时钟必须拿着锁的见证，丢掉见证（`Locked::into_row`）再读的 helper 编译不过。状态和
   store 持有 `Clock`、照旧传 `&Clock`，它 deref 成 `&TxnClock`，调用点不用改。时钟参数只在传不出见证时保留 `&Clock`
-  （审计批量插入前的读数；旧账号导入修复用裸语句加锁、没有见证，#622），并在代码里写明原因。store 方法加锁后读
-  自己的 `self.clock` 不在类型能管到的范围内（那里仍能调 `now_unlocked`），由共享 CI 守卫（aster-automation #48）覆盖。只有纯函数接收 `DateTime` 参数。产品实现的
-  Forge trait 只收到时长，在自己的锁之后读自己的 `Clock`。
+  （审计批量插入前的读数；旧账号导入修复用裸语句加锁、没有见证，#622），并在代码里写明原因。只有纯函数接收
+  `DateTime` 参数。产品实现的 Forge trait 只收到时长，在自己的锁之后读自己的 `Clock`。
+- **store 方法加锁时，把加锁的工作交给收 `&TxnClock` 的函数**（#852）：store 持有 `Clock`（多数 store 还有不加锁的
+  读取，如 `SKIP LOCKED` 认领、清理），方法把 `&self.clock` 传给一个没有 `self` 的函数（store 的关联函数或自由函数），
+  由它加锁再读，那里没有 `now_unlocked`。类型管不到的只剩这个调用外面的方法体和捕获了 `Clock` 的闭包：在那里加一次
+  不加锁的读取仍能编译，由共享 CI 守卫（aster-automation #48）覆盖。
 - 见证证明的是“在某个锁之后”，不是“在最后一个锁之后”：传最后一次加锁的见证（Forge 的 store 同样如此）。
 
 把读取挪到锁之前就编译不过：`clock.now()` 少参数（E0061），`clock.now(txn)` 不是 `Held`（E0277），在 `&TxnClock`

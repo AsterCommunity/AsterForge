@@ -1,5 +1,5 @@
 //! [`Clock`] and [`TxnClock`]: the one way Forge and products read the wall clock, and only
-//! after their locks (#286, #404, #849).
+//! after their locks (#286, #404, #849, #852).
 //!
 //! A write that locks a row and then checks time (an expiry, a cooldown, a claim deadline, a
 //! session) must read the clock **after** the lock is held ("D1"): a reading taken before it
@@ -33,24 +33,39 @@
 //! ([`Locked::into_row`](crate::lock::Locked::into_row)) before the reading no longer compiles.
 //! State and stores hold a [`Clock`] and pass `&Clock`, which derefs to `&TxnClock`. A clock
 //! parameter stays `&Clock` only where no witness can be passed (a reading before the lock, or a
-//! lock taken by a raw statement, #622), with a comment saying why. Types don't reach a method
-//! that locks and reads its own store's [`Clock`] (`self.clock`): there `now_unlocked` still
-//! compiles, and the shared CI guard (aster-automation #48) covers it.
+//! lock taken by a raw statement, #622), with a comment saying why.
+//!
+//! **A store method that takes a lock does the locked work in a function given `&TxnClock`**
+//! (#852): the store holds a [`Clock`], since most stores also read without a lock (a
+//! `SKIP LOCKED` claim, a cleanup), so the method passes `&self.clock` to a function without
+//! `self` (an associated function of the store, or a free one) that locks and then reads, where
+//! `now_unlocked` does not exist. The types don't reach the method around that call, nor a
+//! closure that captures a [`Clock`]: an unlocked reading added there still compiles, and the
+//! shared CI guard (aster-automation #48) covers it.
 //!
 //! ```
-//! use aster_forge_db::clock::{Clock, TxnClock};
+//! use aster_forge_db::clock::{Clock, TxnClock, WaitBound};
 //! use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 //! use aster_forge_db::transaction::InTransaction;
 //!
-//! async fn lock_and_read<E: sea_orm::EntityTrait>(txn: &impl InTransaction, clock: &TxnClock) {
-//!     if let Ok(LockedOne::Found(row)) = E::find().one_for_update(txn).await {
-//!         let _ = clock.now(&row);
-//!     }
+//! struct Store {
+//!     clock: Clock,
 //! }
 //!
-//! async fn caller<E: sea_orm::EntityTrait>(txn: &impl InTransaction, clock: &Clock) {
-//!     lock_and_read::<E>(txn, clock).await; // `&Clock` derefs to `&TxnClock`
-//!     let _ = clock.now_unlocked(aster_forge_db::clock::WaitBound::NoLock);
+//! impl Store {
+//!     async fn touch_in<E: sea_orm::EntityTrait>(&self, txn: &impl InTransaction) {
+//!         Self::touch_row::<E>(txn, &self.clock).await; // `&Clock` derefs to `&TxnClock`
+//!     }
+//!
+//!     async fn touch_row<E: sea_orm::EntityTrait>(txn: &impl InTransaction, clock: &TxnClock) {
+//!         if let Ok(LockedOne::Found(row)) = E::find().one_for_update(txn).await {
+//!             let _ = clock.now(&row);
+//!         }
+//!     }
+//!
+//!     fn cleanup_cutoff(&self) {
+//!         let _ = self.clock.now_unlocked(WaitBound::NoLock); // no lock precedes it
+//!     }
 //! }
 //! ```
 //!
@@ -70,7 +85,7 @@
 //! }
 //! ```
 //!
-//! a function that takes a lock has no unlocked reading:
+//! a function that takes a lock, a store's locked work among them, has no unlocked reading:
 //!
 //! ```compile_fail,E0599
 //! use aster_forge_db::clock::{TxnClock, WaitBound};
