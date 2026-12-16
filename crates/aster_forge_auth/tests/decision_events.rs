@@ -10,6 +10,8 @@
 mod account_support;
 #[expect(
     dead_code,
+    unused_imports,
+    unused_macros,
     reason = "the shared support module serves the other store targets too"
 )]
 mod database_support;

@@ -16,7 +16,6 @@
 //!   mail after the commit, the activation with the password.
 #![expect(
     clippy::indexing_slicing,
-    clippy::let_underscore_must_use,
     clippy::wildcard_enum_match_arm,
     reason = "test code: a panic fails the test"
 )]
