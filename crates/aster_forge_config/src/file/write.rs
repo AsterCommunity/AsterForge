@@ -31,11 +31,16 @@
 //! - What a missing file means is the change's decision: migrations have nothing to do,
 //!   generated secrets create it from the product's template. Missing directories on its path are
 //!   then created too, with the process's default permissions, and (on Unix) synced into their
-//!   parents. A new file is published with a hard link, which never replaces anything: if
-//!   something outside Forge (a deployment script, an older binary) created the file meanwhile,
-//!   that file stays and the change is applied to it instead. Where the filesystem has no hard
-//!   links (FAT, many SMB and FUSE mounts), a new file is refused with
-//!   [`ConfigFileError::HardLinksUnsupported`] (creating it there is #497).
+//!   parents. A new file is published in a way that never replaces anything: if something
+//!   outside Forge (a deployment script, an older binary) created the file meanwhile, that file
+//!   stays and the change is applied to it instead (once; a second such file fails the call). The
+//!   publication is a no-replace rename (Linux `renameat2(RENAME_NOREPLACE)`, macOS
+//!   `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`), and a
+//!   hard link where a Linux or macOS filesystem refuses that rename with `EINVAL` (NFS, FUSE
+//!   without `rename2`) or on other Unix systems; it is atomic either way, so a reader without
+//!   the lock sees no file or the whole file. Where the filesystem has neither (exFAT on macOS;
+//!   possibly some FUSE and SMB mounts), a new file is refused with
+//!   [`ConfigFileError::CreateUnsupported`] rather than written over whatever might appear.
 //! - A writer removes, best effort, the temporary files an interrupted writer left
 //!   (`<file>.tmp-<pid>-<uuid>`, nothing else), under the lock and before it checks the file, so
 //!   a file a crash left with a second name is writable again.
@@ -106,20 +111,20 @@ pub enum ConfigFileError {
         path: PathBuf,
     },
     /// The configuration is missing, and it cannot be created safely where it belongs: a new file
-    /// is put in place with a hard link, which never replaces a file created meanwhile, and the
-    /// link failed (FAT, many SMB and FUSE mounts have none). Create the file from the product's
-    /// default configuration, or keep it on a filesystem with hard links. Creating it on such
-    /// filesystems is tracked in #497.
+    /// is put in place only with a no-replace rename or a hard link, which never replace a file
+    /// created meanwhile, and the filesystem refused them (exFAT on macOS; possibly some FUSE and
+    /// SMB mounts). Create the file from the product's default configuration, or keep it on
+    /// another filesystem.
     #[error(
-        "{} is missing and cannot be created safely, because its filesystem refused a hard link: \
-         create it from the product's default configuration, or keep it on a filesystem that \
-         supports hard links",
+        "{} is missing and cannot be created safely, because its filesystem refused both a \
+         no-replace rename and a hard link: create it from the product's default configuration, \
+         or keep it on another filesystem",
         path.display()
     )]
-    HardLinksUnsupported {
+    CreateUnsupported {
         /// The configuration file.
         path: PathBuf,
-        /// The link's failure.
+        /// The filesystem's refusal.
         #[source]
         source: std::io::Error,
     },
@@ -261,6 +266,10 @@ pub(crate) trait RewriteHooks {
     /// After the temporary file is written and synced, before it is renamed or linked into place.
     fn before_publish(&mut self) {}
 
+    /// After a new file found its path taken by a file created outside the lock, before the path
+    /// is read again.
+    fn path_taken(&mut self) {}
+
     /// After the file is in place, before the directory sync, while the lock is held.
     fn after_rename(&mut self) {}
 
@@ -375,7 +384,10 @@ pub(crate) fn rewrite<R: Rewrite>(
         };
         match persist(path, &content, publish, hooks)? {
             Published::InPlace => {}
-            Published::PathTaken => continue,
+            Published::PathTaken => {
+                hooks.path_taken();
+                continue;
+            }
         }
         // Held until after the directory sync, so lock-free readers wait for a durable file (see
         // the fast path).
@@ -674,8 +686,8 @@ fn write_backup(
 enum Publish {
     /// Renames it over the existing file.
     Replace,
-    /// Links it in only where there is nothing, then removes the temporary name: a file someone
-    /// created meanwhile, outside the lock, is never replaced.
+    /// Puts it in place only where there is nothing (see [`publish_new`]): a file someone created
+    /// meanwhile, outside the lock, is never replaced.
     CreateNew,
 }
 
@@ -721,33 +733,21 @@ fn persist(
         remove_temporary(&temporary);
         return Err(error);
     }
+    // Written and synced: closed before it moves, so no open handle can stand in the rename's way
+    // (Windows).
+    drop(file);
     hooks.before_publish();
     let published = match publish {
         Publish::Replace => std::fs::rename(&temporary, path)
             .map(|()| Published::InPlace)
-            .map_err(|source| io_error("replace", path, source)),
-        Publish::CreateNew => match std::fs::hard_link(&temporary, path) {
-            // The file is in place; a temporary name that cannot be removed below is removed by
-            // the next write (`remove_leftovers`).
-            Ok(()) => Ok(Published::InPlace),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Ok(Published::PathTaken)
-            }
-            Err(source) => Err(ConfigFileError::HardLinksUnsupported {
-                path: path.to_path_buf(),
-                source,
+            .map_err(|source| {
+                remove_temporary(&temporary);
+                io_error("replace", path, source)
             }),
-        },
+        Publish::CreateNew => publish_new(&temporary, path),
     };
-    // A hard link leaves the temporary name behind whatever happened, and a failed rename leaves
-    // the temporary file; a successful rename consumed it.
-    if matches!(publish, Publish::CreateNew) || published.is_err() {
-        remove_temporary(&temporary);
-    }
-    match published {
-        Ok(Published::InPlace) => {}
-        Ok(Published::PathTaken) => return Ok(Published::PathTaken),
-        Err(error) => return Err(error),
+    if let Published::PathTaken = published? {
+        return Ok(Published::PathTaken);
     }
     hooks.after_rename();
     let directory = parent_dir(path);
@@ -759,6 +759,28 @@ fn persist(
         })?;
     hooks.after_sync();
     Ok(Published::InPlace)
+}
+
+/// Moves `temporary` to `path` only where nothing is (#497), with tempfile's no-replace rename:
+/// `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on macOS, falling back
+/// to a hard link and unlinking the temporary name when the filesystem refuses the flag with
+/// `EINVAL` (or the kernel lacks the call); `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on
+/// Windows; a hard link elsewhere. Each fails on an existing name, which is
+/// [`Published::PathTaken`]; any other failure is [`ConfigFileError::CreateUnsupported`], and
+/// the temporary file is removed. A temporary name the hard link fallback could not unlink is
+/// removed by the next write ([`remove_leftovers`]).
+fn publish_new(temporary: &Path, path: &Path) -> Result<Published, ConfigFileError> {
+    // On a failure, dropping `failed.path` removes the temporary file.
+    match tempfile::TempPath::from_path(temporary).persist_noclobber(path) {
+        Ok(()) => Ok(Published::InPlace),
+        Err(failed) if failed.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(Published::PathTaken)
+        }
+        Err(failed) => Err(ConfigFileError::CreateUnsupported {
+            path: path.to_path_buf(),
+            source: failed.error,
+        }),
+    }
 }
 
 /// Creates `directory` and its missing ancestors, then syncs each new one's parent, so a crash

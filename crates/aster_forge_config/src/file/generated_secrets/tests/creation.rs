@@ -317,7 +317,8 @@ fn an_unusable_template_is_refused_when_the_file_exists_too() {
 }
 
 /// A file something outside Forge creates while a start publishes a new one (a deployment script,
-/// an older binary) is never replaced: the start uses it and adds only the missing secrets.
+/// an older binary) is never replaced: the no-replace publication finds the path taken, and the
+/// start uses that file and adds only the missing secrets.
 #[test]
 fn a_file_created_outside_the_lock_while_publishing_is_kept() {
     let dir = TestTempDir::new("generated-secrets-create-outside");
@@ -362,8 +363,9 @@ fn a_file_created_outside_the_lock_while_publishing_is_kept() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
-/// Removes the start's temporary file before it is linked into place, so the link fails the way
-/// it does where the filesystem has no hard links.
+/// Removes the start's temporary file before it is published, so the publication fails with
+/// something else than an existing file, as it does where the filesystem supports neither a
+/// no-replace rename nor a hard link.
 fn remove_temporary_files(dir: &Path) {
     for name in file_names(dir) {
         if name.contains(".tmp-") {
@@ -372,10 +374,11 @@ fn remove_temporary_files(dir: &Path) {
     }
 }
 
-/// Where the link fails for another reason than an existing file (no hard links on FAT, SMB and
-/// many FUSE mounts), the file is not created, and the error tells the operator what to do (#497).
+/// Where the publication fails for another reason than an existing file (exFAT on macOS has
+/// neither a no-replace rename nor hard links), the file is not created, nothing replaces it, and
+/// the error tells the operator what to do (#497).
 #[test]
-fn without_a_link_a_new_file_is_refused_with_what_to_do() {
+fn a_new_file_the_filesystem_cannot_publish_is_refused_with_what_to_do() {
     let dir = TestTempDir::new("generated-secrets-create-no-link");
     let path = dir.join("config.toml");
     let generate = fixed!("generated-value");
@@ -391,7 +394,7 @@ fn without_a_link_a_new_file_is_refused_with_what_to_do() {
         },
     )
     .unwrap_err();
-    let GeneratedSecretsError::File(ConfigFileError::HardLinksUnsupported { path: named, .. }) =
+    let GeneratedSecretsError::File(ConfigFileError::CreateUnsupported { path: named, .. }) =
         &error
     else {
         panic!("{error:?}");
@@ -402,7 +405,7 @@ fn without_a_link_a_new_file_is_refused_with_what_to_do() {
         text.contains("create it from the product's default configuration"),
         "{text}"
     );
-    assert!(text.contains("supports hard links"), "{text}");
+    assert!(text.contains("no-replace rename and a hard link"), "{text}");
     assert!(std::error::Error::source(&error).is_some());
     assert!(!text.contains("generated-value"), "{text}");
     assert_eq!(file_names(dir.path()), ["config.toml.lock"]);
@@ -449,4 +452,182 @@ fn an_interrupted_writers_temporary_files_are_removed_before_writing() {
             "other.toml.tmp-3-0f8fad5b-d9cb-469f-a165-70867728950e",
         ]
     );
+}
+
+/// Through a symlinked directory (another spelling of the path), a file created meanwhile through
+/// the real spelling is kept, and a new file lands in the real directory next to the one lock.
+#[cfg(unix)]
+#[test]
+fn a_file_created_through_another_spelling_while_publishing_is_kept() {
+    let dir = TestTempDir::new("generated-secrets-create-spelling");
+    let real = dir.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let alias = dir.join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let (path, real_path) = (alias.join("config.toml"), real.join("config.toml"));
+    assert_eq!(lock_path(&path).unwrap(), lock_path(&real_path).unwrap());
+    let operator = "[auth]\nmfa_secret_key = \"operator\"\n";
+    let report = ensure_noting_with_hooks(
+        &path,
+        &[mfa(fixed!("generated-value"))],
+        TEMPLATE,
+        no_env,
+        &mut StartupNotes::without_config_file(),
+        &mut Pauses {
+            before_publish: Some(Box::new(|| std::fs::write(&real_path, operator).unwrap())),
+            ..Pauses::default()
+        },
+    )
+    .unwrap();
+    assert!(!report.created());
+    assert_eq!(report.content, operator);
+    assert_eq!(std::fs::read_to_string(&real_path).unwrap(), operator);
+    assert_eq!(file_names(&real), ["config.toml", "config.toml.lock"]);
+
+    std::fs::remove_file(&real_path).unwrap();
+    let created = ensure_noting(
+        &path,
+        &[mfa(fixed!("generated-value"))],
+        TEMPLATE,
+        no_env,
+        &mut StartupNotes::without_config_file(),
+    )
+    .unwrap();
+    assert!(created.created());
+    assert_eq!(
+        std::fs::read_to_string(&real_path).unwrap(),
+        created.content
+    );
+    assert_eq!(file_names(&real), ["config.toml", "config.toml.lock"]);
+}
+
+/// The path taken from outside the lock at every publication: the start reads the path again
+/// once, then fails instead of looping, and replaces nothing.
+#[test]
+fn a_path_taken_at_every_publication_fails_after_one_retry() {
+    /// Creates the file just before each publication, and removes the first one before the start
+    /// reads the path again, so the start finds nothing to use.
+    struct TakenFromOutside<'a> {
+        path: &'a Path,
+        publications: usize,
+    }
+
+    impl RewriteHooks for TakenFromOutside<'_> {
+        fn before_publish(&mut self) {
+            self.publications += 1;
+            std::fs::write(self.path, format!("# outside {}\n", self.publications)).unwrap();
+        }
+
+        fn path_taken(&mut self) {
+            if self.publications == 1 {
+                std::fs::remove_file(self.path).unwrap();
+            }
+        }
+    }
+
+    let dir = TestTempDir::new("generated-secrets-create-taken-twice");
+    let path = dir.join("config.toml");
+    let mut hooks = TakenFromOutside {
+        path: &path,
+        publications: 0,
+    };
+    let error = ensure_noting_with_hooks(
+        &path,
+        &[mfa(fixed!("generated-value"))],
+        TEMPLATE,
+        no_env,
+        &mut StartupNotes::without_config_file(),
+        &mut hooks,
+    )
+    .unwrap_err();
+    assert_eq!(hooks.publications, 2);
+    let GeneratedSecretsError::File(ConfigFileError::Io {
+        operation: "create",
+        path: named,
+        source,
+    }) = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(named, &path);
+    assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# outside 2\n");
+    assert_eq!(file_names(dir.path()), ["config.toml", "config.toml.lock"]);
+}
+
+/// A start that dies at any step of creating the file leaves no file or the whole file, and the
+/// next start finishes: it creates the file (removing the dead start's temporary file) or uses
+/// the one in place, without generating the secret again.
+#[test]
+fn a_start_dying_at_any_step_of_a_creation_leaves_no_file_or_the_whole_file() {
+    const DIES: &str = "the start dies here";
+    let die = || -> Option<Box<dyn FnOnce()>> { Some(Box::new(|| std::panic::panic_any(DIES))) };
+    for (step, published, mut pauses) in [
+        (
+            "before the publication",
+            false,
+            Pauses {
+                before_publish: die(),
+                ..Pauses::default()
+            },
+        ),
+        (
+            "after the publication",
+            true,
+            Pauses {
+                after_rename: die(),
+                ..Pauses::default()
+            },
+        ),
+        (
+            "after the directory sync",
+            true,
+            Pauses {
+                after_sync: die(),
+                ..Pauses::default()
+            },
+        ),
+    ] {
+        let dir = TestTempDir::new("generated-secrets-create-dies");
+        let path = dir.join("config.toml");
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure_noting_with_hooks(
+                &path,
+                &[mfa(fixed!("first"))],
+                TEMPLATE,
+                no_env,
+                &mut StartupNotes::without_config_file(),
+                &mut pauses,
+            )
+        }))
+        .unwrap_err();
+        assert_eq!(died.downcast_ref::<&str>(), Some(&DIES), "{step}");
+        assert_eq!(path.exists(), published, "{step}");
+        let temporary = file_names(dir.path())
+            .iter()
+            .any(|name| name.contains(".tmp-"));
+        assert_eq!(temporary, !published, "{step}");
+
+        let restart = ensure_noting(
+            &path,
+            &[mfa(fixed!("second"))],
+            TEMPLATE,
+            no_env,
+            &mut StartupNotes::without_config_file(),
+        )
+        .unwrap();
+        assert_eq!(restart.created(), !published, "{step}");
+        let secret = if published { "first" } else { "second" };
+        assert_eq!(
+            restart.content,
+            format!("{TEMPLATE}mfa_secret_key = \"{secret}\"\n"),
+            "{step}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), restart.content);
+        assert_eq!(
+            file_names(dir.path()),
+            ["config.toml", "config.toml.lock"],
+            "{step}"
+        );
+    }
 }
