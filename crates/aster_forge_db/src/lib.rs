@@ -48,7 +48,7 @@ pub mod transaction;
 
 pub use connection::{
     DEFAULT_POOL_SIZE, DEFAULT_RETRY_COUNT, DatabaseConfig, DatabaseConfigInput, DatabaseOpen,
-    DbHandles, DbWriter, ServerVersion, UnsupportedServer,
+    DbHandles, DbWriter, ServerVersion, UnsupportedServer, check_server,
 };
 pub use driver::{DriverCode, DriverError, DriverStage, SqlState};
 pub use metrics::{
@@ -493,12 +493,11 @@ impl DbErrorKind {
     }
 }
 
-/// Opening a database failed (#611): [`DatabaseConfig::validate`]
-/// and [`DatabaseConfigInput`] refused the configuration,
-/// [`DatabaseOpen::open`] could not connect or refused the server, or
-/// [`DbWriter::attach_reader`] could not connect the reader. These happen at startup and stop it:
-/// none is retried by Forge after its connection retries, and `Display` says what the operator
-/// changes.
+/// Opening a database failed (#611): [`DatabaseConfig::validate`] and [`DatabaseConfigInput`]
+/// refused the configuration, [`DatabaseOpen::open`] could not connect or refused the server,
+/// [`check_server`] refused the server or could not query it, or [`DbWriter::attach_reader`]
+/// could not connect the reader. These happen at startup and stop it: none is retried by Forge
+/// after its connection retries, and `Display` says what the operator changes.
 ///
 /// Branch on [`Self::kind`]. The enum is not `#[non_exhaustive]` (root `AGENTS.md` R7).
 #[derive(Debug, thiserror::Error)]
@@ -509,7 +508,7 @@ pub enum DbOpenError {
     /// No connection could be made once the configured retries ran out, the driver refused an
     /// option of the URL (not retried; [`Self::kind`] is then
     /// [`DbOpenErrorKind::Misconfigured`]), or the session setup (`SQLite` PRAGMAs, reading the
-    /// `MySQL` version) failed on it.
+    /// `MySQL` version, also in [`check_server`]) failed on it.
     #[error("the database connection could not be opened")]
     Connect(#[source] DriverError),
     /// The server is one Forge does not support (#536).
@@ -611,8 +610,8 @@ pub enum DbConfigProblem {
     TlsNotCompiled(#[source] aster_forge_tls::TlsNotCompiled),
 }
 
-/// A `MySQL` server Forge refuses at [`DatabaseOpen::open`], once it connected (#536):
-/// [`DbOpenError::Server`].
+/// A `MySQL` server Forge refuses at [`DatabaseOpen::open`], once it connected, or at
+/// [`check_server`] (#536): [`DbOpenError::Server`].
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ServerProblem {
     /// The `MySQL` server is older than the oldest version Forge supports: an older one ignores

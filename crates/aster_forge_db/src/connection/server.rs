@@ -1,7 +1,7 @@
-//! The server check of [`DatabaseOpen::open`](super::DatabaseOpen::open) (#536): a `MySQL`
-//! server older than [`MYSQL_MINIMUM`], a `MariaDB` or `TiDB` server, or one whose version cannot
-//! be read is refused at startup, before any migration or store runs on it. `PostgreSQL` and `SQLite` are
-//! not checked here.
+//! The server check, [`check_server`] (#536): a `MySQL` server older than [`MYSQL_MINIMUM`], a
+//! `MariaDB` or `TiDB` server, one whose version cannot be read, or one that logs statements is
+//! refused at startup, before any migration or store runs on it. `PostgreSQL` and `SQLite` are not
+//! checked here.
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 
@@ -102,12 +102,12 @@ impl std::fmt::Display for UnsupportedServer {
     }
 }
 
-/// Which server is behind a `mysql://` URL: [`check`]'s first query. It reads nothing a server
-/// Forge refuses might lack (`TiDB` has no `@@log_bin`), so the refusal names the server.
+/// Which server is behind a `mysql://` URL: [`check_server`]'s first query. It reads nothing a
+/// server Forge refuses might lack (`TiDB` has no `@@log_bin`), so the refusal names the server.
 const MYSQL_VERSION_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
      information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED)";
 
-/// How a supported server logs writes: [`check`]'s second query. The settings are the
+/// How a supported server logs writes: [`check_server`]'s second query. The settings are the
 /// session's, which are what this pool's writes are logged with.
 const MYSQL_BINLOG_QUERY: &str = "SELECT CAST(@@log_bin AS SIGNED), @@binlog_format";
 
@@ -192,16 +192,20 @@ pub(super) fn mysql_refusal(version: Option<&str>, aria: AriaEngine) -> Option<S
     }
 }
 
-/// Refuses a server behind a `mysql://` URL that Forge does not support; other backends pass
-/// without a query. Two statements on each call, the second only for a server the first accepts:
-/// [`DatabaseOpen::open`](super::DatabaseOpen::open) calls it once per pool it opens.
+/// Refuses a server Forge does not support, with the same answers as
+/// [`DatabaseOpen::open`](super::DatabaseOpen::open), which calls it once per pool it opens. A
+/// product calls it on a connection it opened itself (an offline tool that needs a read-only
+/// source or a single-session pool) before anything runs on it (#866).
+///
+/// Only a `mysql://` server is checked, with two statements, the second only for a server the
+/// first accepts; `PostgreSQL` and `SQLite` pass without a query.
 ///
 /// # Errors
 ///
-/// [`ServerProblem::TooOld`], [`ServerProblem::Unsupported`],
-/// [`ServerProblem::VersionUnreadable`] or [`ServerProblem::StatementBinlog`]; or the driver
-/// error of the query.
-pub(super) async fn check(db: &DatabaseConnection) -> Result<(), DbOpenError> {
+/// [`DbOpenError::Server`] with [`ServerProblem::TooOld`], [`ServerProblem::Unsupported`],
+/// [`ServerProblem::VersionUnreadable`] or [`ServerProblem::StatementBinlog`]; or
+/// [`DbOpenError::Connect`] with the driver error of a query. Never [`DbOpenError::Config`].
+pub async fn check_server(db: &DatabaseConnection) -> Result<(), DbOpenError> {
     let backend = db.get_database_backend();
     if backend != DatabaseBackend::MySql {
         return Ok(());
