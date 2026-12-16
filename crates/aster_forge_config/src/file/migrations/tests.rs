@@ -131,6 +131,53 @@ fn rename_moves_the_value_and_backs_up_the_file() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
 }
 
+/// Where the filesystem ignores modes, the backup would keep the old file (and its secrets)
+/// readable by others: the migration is refused before the old content is copied, the backup is
+/// removed, and the configuration is left as it was (#497).
+#[cfg(unix)]
+#[test]
+fn a_backup_on_a_filesystem_that_ignores_modes_is_refused() {
+    /// Reports mode `0755` for the backup, as a filesystem that ignores modes does.
+    struct BackupModeIgnored;
+
+    impl write::RewriteHooks for BackupModeIgnored {
+        fn file_mode(&self, path: &Path, file: &std::fs::File) -> std::io::Result<u32> {
+            assert_eq!(
+                file.metadata()?.len(),
+                0,
+                "the mode is checked before writing"
+            );
+            if path.to_string_lossy().ends_with(BACKUP_SUFFIX) {
+                return Ok(0o755);
+            }
+            NoHooks.file_mode(path, file)
+        }
+    }
+
+    let directory = TestTempDir::new("config-migrations-backup-mode-ignored");
+    let before = "[auth]\nmfa_secret_key = \"k\"\n";
+    let path = config(&directory, before);
+    let error = write::rewrite(
+        &path,
+        &Migrations(&plan(&[RENAME])),
+        Some(&clock()),
+        &mut BackupModeIgnored,
+    )
+    .err()
+    .unwrap();
+    let ConfigMigrationError::File(ConfigFileError::NotPrivate { path: named, mode }) = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        named,
+        &directory.join(format!("config.toml{BACKUP_SUFFIX}"))
+    );
+    assert_eq!(*mode, 0o755);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(backups(&directory), [] as [String; 0]);
+}
+
 /// A rename creates the new key's tables, and moves a whole table.
 #[test]
 fn rename_moves_tables_and_creates_the_target_table() {
