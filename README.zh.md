@@ -209,7 +209,7 @@ cd docs && bun install && bun run docs:build
 
 ## 安全
 
-请不要在公开的 issue 或 pull request 中报告漏洞。请发邮件到 `report@esaps.net`，标题以 `[AsterForge Security]` 开头。
+请不要在公开的 issue 或 pull request 中报告漏洞。请发邮件到 `report@astercosm.com`，标题以 `[AsterForge Security]` 开头。
 
 ## 许可证
 

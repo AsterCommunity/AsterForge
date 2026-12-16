@@ -210,7 +210,7 @@ cd docs && bun install && bun run docs:build
 
 ## Security
 
-Do not report vulnerabilities in public issues or pull requests. Email `report@esaps.net` with a subject starting with `[AsterForge Security]`.
+Do not report vulnerabilities in public issues or pull requests. Email `report@astercosm.com` with a subject starting with `[AsterForge Security]`.
 
 ## License
 
