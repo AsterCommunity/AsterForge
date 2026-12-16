@@ -123,8 +123,15 @@ impl MigratorTrait for NoProduct {
     }
 }
 
+/// The migration lock of one run, its own: `MySQL`'s lock (`GET_LOCK`) is one per server, so a
+/// shared name would make the cases' migrations, each on its own database, wait for each other.
 pub(crate) fn lock() -> MigrationLockOptions {
-    MigrationLockOptions::new("aster-forge-auth-store-test")
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    MigrationLockOptions::new(format!(
+        "aster-forge-auth-store-test-{}-{run}",
+        std::process::id()
+    ))
 }
 
 /// The product startup with the external auth domain extended, its stores reading `clock`.
