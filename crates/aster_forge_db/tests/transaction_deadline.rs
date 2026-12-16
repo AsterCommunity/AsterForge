@@ -19,7 +19,6 @@ use aster_forge_db::{DatabaseErrorKind, DbError, DeadlineCut, ExecuteSql as _};
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
-use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
 };
@@ -264,9 +263,11 @@ async fn mysql_a_cut_transaction_frees_its_locks() {
     database.cleanup().await;
 }
 
+// `database-container-tests` brings the network drivers only: the SQLite case needs `sqlite`.
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_a_cut_transaction_holds_nothing() {
-    let database = SqliteTestDatabase::new("transaction-deadline");
+    let database = aster_forge_test::temp::SqliteTestDatabase::new("transaction-deadline");
     let db = Database::connect(database.url()).await.expect("connect");
     tables(&db).await;
     let holder = session(database.url()).await;
