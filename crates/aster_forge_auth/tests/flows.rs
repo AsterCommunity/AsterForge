@@ -945,9 +945,11 @@ use purge_reconcile::{
     a_canceled_purge_is_queued_again, a_failed_purge_is_retried_until_it_finishes,
     a_live_purge_is_not_duplicated, the_reconcile_is_bounded,
 };
+#[cfg(feature = "database-container-tests")]
 use races::{
     a_profile_wait_is_cancelled_at_the_deadline, an_account_renamed_meanwhile_gets_nothing,
 };
+#[cfg(feature = "database-container-tests")]
 use read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile;
 use registration::{
     a_stopped_worker_still_registers_and_a_resend_mails, a_taken_address_answers_as_a_free_one,

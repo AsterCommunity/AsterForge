@@ -31,6 +31,7 @@ use crate::testing::{
     Backend, NoProduct, SecondsClock, accounts_of, hold, independent_connections, lock,
     racing_connections, seed_accounts, stores,
 };
+#[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::clock::LockAwareClock;
 use aster_forge_external_auth::ExternalAuthFieldProblem;
 

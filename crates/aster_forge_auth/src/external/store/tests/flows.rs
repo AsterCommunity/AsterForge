@@ -178,6 +178,7 @@ pub(super) async fn pending_flow(
 }
 
 /// Starts a login flow in a transaction that then rolls back.
+#[cfg(feature = "database-container-tests")]
 async fn start_rolled_back(
     db: &DatabaseConnection,
     store: &ExternalAuthFlowStore,
