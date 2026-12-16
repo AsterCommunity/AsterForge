@@ -770,8 +770,13 @@ fn persist(
 /// the temporary file is removed. A temporary name the hard link fallback could not unlink is
 /// removed by the next write ([`remove_leftovers`]).
 fn publish_new(temporary: &Path, path: &Path) -> Result<Published, ConfigFileError> {
+    // A relative name is made absolute, which fails only without a current directory.
+    let owned = tempfile::TempPath::try_from_path(temporary).map_err(|source| {
+        remove_temporary(temporary);
+        io_error("resolve", temporary, source)
+    })?;
     // On a failure, dropping `failed.path` removes the temporary file.
-    match tempfile::TempPath::from_path(temporary).persist_noclobber(path) {
+    match owned.persist_noclobber(path) {
         Ok(()) => Ok(Published::InPlace),
         Err(failed) if failed.error.kind() == std::io::ErrorKind::AlreadyExists => {
             Ok(Published::PathTaken)
