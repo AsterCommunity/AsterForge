@@ -713,14 +713,6 @@ database_support::backend_tests! {
         the_product_decides_who_may_create,
         an_administrator_waives_a_password_change,
         a_waiver_with_a_temporary_password_ends_a_due_review,
-        a_change_is_confirmed_in_the_accounts_session,
-        a_taken_address_answers_alike,
-        a_new_address_needs_a_recent_sign_in,
-        only_the_accounts_session_confirms,
-        an_address_taken_meanwhile_spends_the_link,
-        the_policy_and_the_allowance_decide,
-        a_reset_ends_a_pending_change,
-        an_administrator_changes_the_address,
         #[cfg(feature = "mfa")]
         a_code_signs_in_and_proves_an_assumed_address,
         #[cfg(feature = "mfa")]
@@ -761,8 +753,6 @@ database_support::backend_tests! {
         two_confirmations_of_one_link_reset_once,
         two_finishes_of_one_review_finish_once,
         concurrent_renames_to_one_name_answer_taken,
-        an_address_taken_during_the_confirmation_spends_the_link,
-        a_held_owner_row_does_not_delay_a_request,
         a_held_account_delays_the_release_without_skipping,
         a_release_after_its_plain_read_removes_rows_written_meanwhile,
         the_upkeep_skips_a_claimed_name,
@@ -796,6 +786,9 @@ mod deletion_tables;
 mod email_change;
 #[path = "flows/email_change_more.rs"]
 mod email_change_more;
+// The email change cases, registered on every backend in a group of their own.
+#[path = "flows/email_change_cases.rs"]
+mod email_change_cases;
 #[cfg(feature = "mfa")]
 #[path = "flows/email_codes.rs"]
 mod email_codes;
@@ -903,20 +896,6 @@ use deletion::{
     a_deletion_leaves_nothing_that_reaches_the_account, a_kept_name_is_released_on_demand,
     ids_are_never_reused, nothing_deletes_or_hands_over_an_account_by_itself,
     the_purge_task_commits_with_the_deletion,
-};
-use email_change::{
-    a_change_is_confirmed_in_the_accounts_session, a_new_address_needs_a_recent_sign_in,
-    a_taken_address_answers_alike, an_address_taken_meanwhile_spends_the_link,
-    only_the_accounts_session_confirms,
-};
-#[cfg(feature = "database-container-tests")]
-use email_change::{
-    a_held_owner_row_does_not_delay_a_request,
-    an_address_taken_during_the_confirmation_spends_the_link,
-};
-use email_change_more::{
-    a_reset_ends_a_pending_change, an_administrator_changes_the_address,
-    the_policy_and_the_allowance_decide,
 };
 #[cfg(feature = "mfa")]
 use email_codes::{

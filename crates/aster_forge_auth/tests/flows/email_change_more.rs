@@ -1,5 +1,6 @@
 //! The rest of K6: the product's address policy and the allowances of an email change, a reset
-//! that recovers the account from a pending change, and an administrator's new address.
+//! that recovers the account from a pending change, an administrator's new address, and a
+//! confirmation that proves the account's own address (#865).
 
 use aster_forge_auth::accounts::EmailStanding;
 use aster_forge_auth::flows::{
@@ -178,6 +179,70 @@ pub(super) async fn an_administrator_changes_the_address(backend: Backend) {
         confirm(&flows, &change, &fresh).await,
         EmailChangeConfirmation::LinkNotValid,
         "the pending change ended"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// How many mails of any template are in the outbox.
+async fn outbox_rows(world: &World) -> i64 {
+    world
+        .db
+        .query_one_raw(Statement::from_string(
+            world.db.get_database_backend(),
+            "SELECT COUNT(*) FROM aster_forge_mail_outbox",
+        ))
+        .await
+        .expect("count")
+        .expect("a row")
+        .try_get_by_index::<i64>(0)
+        .expect("count")
+}
+
+/// An email change asked for the account's own unproven address (to prove it) and confirmed:
+/// `Proven`, the address proven and unchanged, nothing pending, the proof audited and no
+/// `EmailChanged`, no mail at all, the link spent (#865).
+pub(super) async fn confirming_the_own_address_proves_it_without_a_change_notice(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 58, "assumed", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 58).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        request(&flows, &proof, "user58@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let link = last_link(&world, "user58@example.com").await;
+    let mailed = outbox_rows(&world).await;
+    assert_eq!(
+        confirm(&flows, &link, &proof).await,
+        EmailChangeConfirmation::Proven
+    );
+    let account = find_account(&world, 58).await;
+    assert!(account.standing().is_proven());
+    assert_eq!(account.email(), "user58@example.com");
+    assert_eq!(pending_of(&world, 58).await, None);
+    let audits = world.audits().await;
+    let audited = |event| {
+        audits
+            .iter()
+            .any(|(audited, id, _)| *audited == event && id.get() == 58)
+    };
+    assert!(
+        audited(AccountEvent::ProvenByEmailChange),
+        "the proof is audited"
+    );
+    assert!(!audited(AccountEvent::EmailChanged), "no change is audited");
+    assert!(
+        sent_to(&world, "email_changed").await.is_empty(),
+        "no change notice"
+    );
+    assert_eq!(outbox_rows(&world).await, mailed, "nothing was mailed");
+    assert_eq!(
+        confirm(&flows, &link, &proof).await,
+        EmailChangeConfirmation::LinkNotValid,
+        "spent"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;

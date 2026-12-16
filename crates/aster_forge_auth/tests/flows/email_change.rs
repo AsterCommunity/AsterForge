@@ -112,21 +112,6 @@ pub(super) async fn sent_to(world: &World, template: &str) -> Vec<String> {
         .collect()
 }
 
-/// How many mails of any template are in the outbox.
-async fn outbox_rows(world: &World) -> i64 {
-    world
-        .db
-        .query_one_raw(Statement::from_string(
-            world.db.get_database_backend(),
-            "SELECT COUNT(*) FROM aster_forge_mail_outbox",
-        ))
-        .await
-        .expect("count")
-        .expect("a row")
-        .try_get_by_index::<i64>(0)
-        .expect("count")
-}
-
 /// A confirmed change: the link goes to the new address only; confirmed in the account's
 /// session the address is the new one, proven, nothing pending, the session version unchanged,
 /// the former address notified, a reset link to it dead, the change link spent.
@@ -347,9 +332,7 @@ pub(super) async fn a_held_owner_row_does_not_delay_a_request(backend: Backend) 
 }
 
 /// A new address needs a recent sign-in; the account's own unproven address gets a link to itself
-/// at any sign-in age, and confirming it proves the address without changing it: `Proven`, the
-/// proof audited, no `EmailChanged` audit and no notice (#865); its own proven address is nothing
-/// to do.
+/// at any sign-in age; its own proven address is nothing to do.
 pub(super) async fn a_new_address_needs_a_recent_sign_in(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -376,36 +359,11 @@ pub(super) async fn a_new_address_needs_a_recent_sign_in(backend: Backend) {
         "the own address, at any age"
     );
     let link = last_link(&world, "user44@example.com").await;
-    let mailed = outbox_rows(&world).await;
     assert_eq!(
         confirm(&flows, &link, &unproven).await,
         EmailChangeConfirmation::Proven
     );
-    let account = find_account(&world, 44).await;
-    assert!(account.standing().is_proven());
-    assert_eq!(account.email(), "user44@example.com");
-    assert_eq!(pending_of(&world, 44).await, None);
-    let audits = world.audits().await;
-    let of_44 = |event| {
-        audits
-            .iter()
-            .any(|(audited, id, _)| *audited == event && id.get() == 44)
-    };
-    assert!(
-        of_44(AccountEvent::ProvenByEmailChange),
-        "the proof is audited"
-    );
-    assert!(!of_44(AccountEvent::EmailChanged), "no change is audited");
-    assert!(
-        sent_to(&world, "email_changed").await.is_empty(),
-        "no change notice"
-    );
-    assert_eq!(outbox_rows(&world).await, mailed, "nothing was mailed");
-    assert_eq!(
-        confirm(&flows, &link, &unproven).await,
-        EmailChangeConfirmation::LinkNotValid,
-        "spent"
-    );
+    assert!(find_account(&world, 44).await.standing().is_proven());
     assert_eq!(
         request(&flows, &proven, "not an address").await,
         EmailChangeRequest::InvalidAddress
