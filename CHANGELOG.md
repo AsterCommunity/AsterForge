@@ -2333,6 +2333,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`wire_enum!` borrows its wire string: `as_str(&self) -> &str` and `Display`, and no
+  `From<Enum> for String` (breaking, `aster_forge_macros`, #867)** — a known variant gives its
+  value, `Unknown(value)` gives `value` as it came; `as_str` takes the enum's visibility, and
+  `Display` writes it. `Serialize` is written from `as_str` instead of serde's `into = "String"`,
+  which cloned the value first; the JSON is unchanged, and `Deserialize` still goes through
+  `From<String>`. `From<Enum> for String` is removed, as `as_str` and `to_string()` cover it:
+  replace `String::from(x.clone())` with `x.as_str()` (or `x.to_string()` for an owned string),
+  and a hand-written `Display` that did so with nothing. AsterACME is the only consumer
+  (alpha.1); its call sites change when it bumps.
+
 - **Confirming an email change to the account's own address proves it instead of reporting a
   change (breaking, `aster_forge_auth::flows`, #865)** — new variant
   `EmailChangeConfirmation::Proven` and new audit event `AccountEvent::ProvenByEmailChange`
