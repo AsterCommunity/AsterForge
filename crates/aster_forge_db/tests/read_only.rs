@@ -9,7 +9,6 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
-use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectOptions, ConnectionTrait, Database};
 
 /// `sql` fails as `ReadOnly`, which nothing retries.
@@ -26,9 +25,10 @@ async fn refused(db: &impl ConnectionTrait, sql: &str) {
 const TABLE: &str = "CREATE TABLE rows_written (id INTEGER PRIMARY KEY)";
 const INSERT: &str = "INSERT INTO rows_written VALUES (1)";
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_a_read_only_file() {
-    let database = SqliteTestDatabase::new("read-only");
+    let database = aster_forge_test::temp::SqliteTestDatabase::new("read-only");
     let db = Database::connect(database.url()).await.expect("connect");
     db.execute_sql(TABLE).await.unwrap();
     db.close().await.unwrap();
