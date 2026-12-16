@@ -4,8 +4,9 @@
 //!
 //! - **Startup contract**: the accounts set makes the store ready; without it the store refuses
 //!   to connect, naming the table, and creates nothing.
-//! - **Creation**: inserts without reading first; a taken name (also a deleted account's) or a
-//!   live address is an outcome that leaves the transaction usable; one winner under concurrency.
+//! - **Creation**: the insert decides, after a read that skips it for a taken key; a taken name
+//!   (also a deleted account's) or a live address is an outcome that leaves the transaction
+//!   usable; one winner under concurrency; an open creation holds up no unrelated one (#663).
 //!   A registration with a taken address holds its name, which answers as an account would.
 //! - **Locks**: every lock decides on the row it read under the lock and reads the clock after it;
 //!   a first factor and a session count only while the account may sign in at their version, and
@@ -117,6 +118,7 @@ async fn on_a_server(backend: Backend) {
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(backend).await;
     the_administrator_reads_the_clock_after_both_locks(backend).await;
     Box::pin(concurrent_first_accounts_record_once(backend)).await;
+    Box::pin(open_creations_hold_up_no_unrelated_one(backend)).await;
 }
 
 /// The sign-in rule (K5b-1), on every backend, in test functions of its own: nested in the
@@ -194,14 +196,14 @@ use admin::{
     a_purge_locks_deleted_accounts_only, an_administrator_ends_another_accounts_sessions,
     an_administrator_is_judged_and_the_target_held, an_administrator_may_need_a_recent_sign_in,
 };
-#[cfg(feature = "database-container-tests")]
-use create::concurrent_first_accounts_record_once;
 use create::{
     a_lagging_id_sequence_is_retried, a_new_account_is_returned_locked,
     a_refused_create_leaves_the_transaction_usable,
     concurrent_creates_of_one_address_have_one_winner,
     concurrent_creates_of_one_name_have_one_winner, taken_names_and_addresses_are_outcomes,
 };
+#[cfg(feature = "database-container-tests")]
+use create::{concurrent_first_accounts_record_once, open_creations_hold_up_no_unrelated_one};
 use lists::{
     a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
     filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,

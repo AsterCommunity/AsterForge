@@ -136,7 +136,9 @@ impl AccountStore {
     /// an account a provider vouched for, and invitations). First it claims the username in the
     /// hold table (a placeholder row, locked: a concurrent creation of the name waits for this
     /// transaction), and a live hold answers [`CreatedRow::UsernameTaken`]; then it inserts the
-    /// account without reading first. With both the name and the address taken it reports the
+    /// account, and the insert decides. It reads the name and the address first and skips the
+    /// insert when one is taken: on `MySQL` a refused insert would make unrelated creations wait
+    /// for this transaction (#663). With both the name and the address taken it reports the
     /// username. When neither is taken but the insert was refused, a key the store generated was
     /// (the id behind a lagging sequence, or the public id): it tries once more with new ones.
     /// The first account created here also records that an account existed

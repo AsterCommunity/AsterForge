@@ -258,11 +258,19 @@ pub(super) enum Insert {
     EmailTaken,
 }
 
-/// Inserts `new` without reading first, so two registrations for one name or address cannot both
-/// pass a check. Only a refused insert reads, to say which key was taken. When neither the name nor
-/// the address is, a generated key was (the id behind a lagging `PostgreSQL` sequence, or the
-/// public id): it inserts once more with new ones, and a second refusal is
-/// [`AccountStoreError::GeneratedKeyTaken`].
+/// Inserts `new` unless its name or address is taken. The insert decides, so two registrations
+/// for one name or address cannot both pass a check; a refused insert reads to say which key was
+/// taken. When neither the name nor the address is, a generated key was (the id behind a lagging
+/// `PostgreSQL` sequence, or the public id): it inserts once more with new ones, and a second
+/// refusal is [`AccountStoreError::GeneratedKeyTaken`].
+///
+/// It reads the two keys first ([`taken_key`]) and does not insert when one is taken: on `MySQL`
+/// a refused insert locks the taken key's unique index entry *and the gap before it* (duplicate
+/// checks take next-key locks even at `READ COMMITTED`) until the transaction ends, so every
+/// other creation whose name or address sorts into that gap would wait for this transaction
+/// (#663), which may go on after the refusal (the external sign-in tries its next name in it).
+/// The read locks only a row it finds. It is not the check: a key another transaction is
+/// inserting still refuses the insert, after waiting for that transaction.
 ///
 /// `registration_ends` is the account's registration window end ([`Account::registration_expires_at`]):
 /// `Some` exactly for an account created awaiting activation.
@@ -293,6 +301,9 @@ async fn insert_with_ids(
     registration_ends: Option<DateTime<Utc>>,
     mut next_id: impl FnMut() -> AccountPublicId,
 ) -> Result<Insert> {
+    if let Some(taken) = taken_key(txn, new).await? {
+        return Ok(taken);
+    }
     for _ in 0..INSERT_ATTEMPTS {
         let public_id = next_id();
         let Some(inserted) = insert_locked(txn, new_row(new, public_id, registration_ends)).await?
@@ -349,11 +360,13 @@ pub(super) async fn find_by_email(
         .transpose()
 }
 
-/// Which of `new`'s keys a refused insert found taken: the username (any row) first, then the
-/// address. `None` when neither is. Locking reads: on `MySQL` a plain one could miss a row that
-/// committed after the transaction's snapshot. Shared ones: registrations with the same taken
-/// address do not queue behind each other on the owner's row for the read (on `MySQL` the refused
-/// insert's `ON DUPLICATE KEY UPDATE` already locked it exclusively; nothing upgrades a lock).
+/// Which of `new`'s keys are taken, before the insert and after a refused one: the username (any
+/// row) first, then the address. `None` when neither is. Locking reads: a plain one could miss a
+/// row that committed after the transaction's snapshot, and on `MySQL` one waits for a row
+/// another transaction is inserting. At `READ COMMITTED` they lock the row they find and no gap.
+/// Shared ones: registrations with the same taken address do not queue behind each other on the
+/// owner's row for the read (after a refused insert on `MySQL`, its `ON DUPLICATE KEY UPDATE`
+/// already locked that row exclusively; nothing upgrades a lock).
 async fn taken_key(txn: &impl InTransaction, new: NewRow<'_>) -> Result<Option<Insert>> {
     if exists_shared(txn, Column::Username.eq(new.username.as_str())).await? {
         return Ok(Some(Insert::UsernameTaken));
