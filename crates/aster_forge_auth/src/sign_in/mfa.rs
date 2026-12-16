@@ -5,10 +5,13 @@ use std::time::Duration;
 
 use super::email_codes::Offered;
 use super::purpose::Plan;
-use super::{EmailCodes, NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
-use crate::Precedes;
+use super::{
+    EmailCodes, NewSession, PendingSignIn, ReverifyInput, SecondFactorInput, SignInPurpose,
+};
+use crate::accounts::Account;
 use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
 use crate::stage::Mfa;
+use crate::{AuthTxn, Precedes};
 use aster_forge_db::lock::LockedOne;
 
 /// What [`MfaStore::second_factor_in`] decided.
@@ -176,6 +179,59 @@ impl MfaStore {
     }
 }
 
+/// What the second factor given with a password change showed (#861,
+/// [`MfaStore::check_in_place_in`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InPlaceCheck {
+    /// The account has no active TOTP: nothing was checked, the password is enough.
+    NoTotp,
+    /// A TOTP code was accepted, or a passkey with user verification given.
+    Verified,
+    /// The account has active TOTP and what was given confirms nothing alone (a password, a
+    /// passkey with presence only): ask for the code. Nothing was spent.
+    Needed,
+    /// The code was wrong, malformed or used, or the passkey another account's. The attempt
+    /// counted.
+    Rejected,
+    /// The account's attempt budget is spent: nothing was verified.
+    Limited {
+        /// Time until the budget admits the next attempt.
+        retry_after: Duration,
+    },
+}
+
+impl MfaStore {
+    /// The second factor `input` of `account`, whose lock `auth` holds at the `Mfa` stage, judged
+    /// as a confirmation in place judges it ([`ReverifyInput`]) for an account with active TOTP,
+    /// read under the factor row's lock: a code alone (one attempt of `budget` first) or a passkey
+    /// with user verification; never a recovery code. Without active TOTP nothing is checked.
+    /// Nothing completes or is written here but the accepted code's step.
+    pub(crate) async fn check_in_place_in(
+        &self,
+        auth: &AuthTxn<'_, Mfa>,
+        account: &Account,
+        input: ReverifyInput<'_>,
+        budget: &SecondFactorBudget,
+    ) -> Result<InPlaceCheck> {
+        if !has_totp(auth).await? {
+            return Ok(InPlaceCheck::NoTotp);
+        }
+        let checked = match super::in_place_plan(account, input) {
+            Plan::Accept => SecondFactorOutcome::Accepted,
+            Plan::UnlessTotp => return Ok(InPlaceCheck::Needed),
+            Plan::Totp(code) => self.verify_totp_in(auth, budget, code).await?,
+            Plan::Refuse | Plan::RecoveryCode(_) | Plan::EmailCode(_) | Plan::Pending(_) => {
+                SecondFactorOutcome::Rejected
+            }
+        };
+        Ok(match checked {
+            SecondFactorOutcome::Accepted => InPlaceCheck::Verified,
+            SecondFactorOutcome::Rejected => InPlaceCheck::Rejected,
+            SecondFactorOutcome::Limited { retry_after } => InPlaceCheck::Limited { retry_after },
+        })
+    }
+}
+
 /// Checks an email code for the sign-in's account: one attempt of `budget` first, then the live
 /// code of [`EMAIL_CODE`](crate::flows::EMAIL_CODE) (a wrong one spends one of its attempts: the
 /// caller commits). Accepted only when it was mailed for this pending sign-in, to the account's
@@ -280,7 +336,7 @@ async fn check_email_code<P: SignInPurpose>(
 }
 
 /// Whether the account has an active TOTP, read under the factor row's lock.
-async fn has_totp(auth: &crate::AuthTxn<'_, Mfa>) -> Result<bool> {
+async fn has_totp(auth: &AuthTxn<'_, Mfa>) -> Result<bool> {
     Ok(
         match lock_factor(&auth.transaction(), auth.account()).await? {
             LockedOne::Found(row) => row.into_row().secret_envelope.is_some(),

@@ -569,7 +569,7 @@ pub(super) async fn a_second_reset_moves_the_review_to_its_session(backend: Back
 
 #[cfg(feature = "mfa")]
 /// The RFC 6238 code (SHA-1, 6 digits, 30-second steps) of the raw `key` at `unix`.
-fn totp_code(key: &[u8], unix: i64) -> String {
+pub(super) fn totp_code(key: &[u8], unix: i64) -> String {
     let step = u64::try_from(unix / 30).expect("after 1970");
     let tag = aster_forge_crypto::hmac_sign(
         aster_forge_crypto::HmacAlgorithm::Sha1,

@@ -23,9 +23,15 @@ use sea_orm_migration::SchemaManager;
 use super::admin::{LIFETIMES, complete, find_account, sessions};
 #[cfg(feature = "mfa")]
 use super::admin::{budget, mfa, step};
-use super::password::{CURRENT, NEW, change, change_by, proof, with_password};
+#[cfg(not(feature = "mfa"))]
+use super::password::change;
+use super::password::{CURRENT, NEW, change_by, proof, with_password};
 use super::reset::signs_in;
 use super::*;
+#[cfg(feature = "mfa")]
+use super::{access_review::totp_code, password::change_with};
+#[cfg(feature = "mfa")]
+use aster_forge_auth::sign_in::ReverifyInput;
 
 #[cfg(feature = "mfa")]
 /// Gives `id` an active TOTP factor, as a product's import writes one.
@@ -49,7 +55,7 @@ pub(super) async fn with_totp(world: &World, id: i64) {
 }
 
 /// A browser session of `id` signed in with a passkey (both factors): its pair.
-async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
+pub(super) async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
     let factor = FirstFactor::passkey(
         &find_account(world, id).await,
         PasskeyVerification::UserVerified,
@@ -163,9 +169,19 @@ pub(super) async fn a_change_ends_every_other_way_in(backend: Backend) {
     #[cfg(feature = "mfa")]
     assert!(continues(&world, &sessions, &code_asked).await, "before");
     let (flows, _worker) = world.flows();
-    let PasswordChange::Changed(issued) =
-        change(&flows, &sessions, &this.access_token, CURRENT, NEW).await
-    else {
+    // A TOTP account changes it with its code too (#861).
+    #[cfg(feature = "mfa")]
+    let changed = change_with(
+        &flows,
+        &sessions,
+        &proof(&sessions, &this.access_token).await,
+        ReverifyInput::Totp(&totp_code(b"12345678901234567890", T0)),
+        &budget(&world).await,
+    )
+    .await;
+    #[cfg(not(feature = "mfa"))]
+    let changed = change(&flows, &sessions, &this.access_token, CURRENT, NEW).await;
+    let PasswordChange::Changed(issued) = changed else {
         panic!("changed");
     };
     let carried = issued.into_tokens();

@@ -677,6 +677,10 @@ database_support::backend_tests! {
         a_change_after_sessions_ended_is_refused,
         a_change_ends_every_other_way_in,
         a_stale_session_proves_itself_with_the_current_password,
+        #[cfg(feature = "mfa")]
+        a_totp_account_changes_with_its_code,
+        #[cfg(feature = "mfa")]
+        a_verifying_passkey_is_the_second_factor,
         #[cfg(feature = "external")]
         an_unproven_reset_removes_the_external_identities,
         the_purge_runs_the_products_batches_until_done,
@@ -816,6 +820,9 @@ mod password;
 use password::client;
 #[path = "flows/origins.rs"]
 mod origins;
+#[cfg(feature = "mfa")]
+#[path = "flows/password_mfa.rs"]
+mod password_mfa;
 #[path = "flows/password_others.rs"]
 mod password_others;
 #[path = "flows/product_hooks.rs"]
@@ -934,6 +941,10 @@ use losses::{
 use password::{
     a_change_after_sessions_ended_is_refused, a_change_keeps_this_session_and_ends_the_rest,
     a_refused_change_writes_nothing, a_restricted_session_goes_on_unrestricted,
+};
+#[cfg(feature = "mfa")]
+use password_mfa::{
+    a_totp_account_changes_with_its_code, a_verifying_passkey_is_the_second_factor,
 };
 use password_others::{
     a_change_ends_every_other_way_in, a_stale_session_proves_itself_with_the_current_password,

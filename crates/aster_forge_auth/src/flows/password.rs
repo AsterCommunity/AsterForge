@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+#[cfg(feature = "mfa")]
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_utils::net::ClientAddress;
 
@@ -11,9 +13,17 @@ use super::execute::Executed;
 use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner};
 
+#[cfg(feature = "mfa")]
+use crate::accounts::Held;
 use crate::accounts::lifecycle::{self, Decision, Event, Live, State};
 use crate::credentials::{NewPasswordError, NewPasswordHash, PasswordRejected};
+#[cfg(feature = "mfa")]
+use crate::mfa::SecondFactorBudget;
 use crate::sessions::{IssuedSession, PasswordChangeProof, Recency, SessionLock, Sessions};
+#[cfg(feature = "mfa")]
+use crate::sign_in::ReverifyInput;
+#[cfg(feature = "mfa")]
+use crate::stage::Mfa;
 use crate::stage::{NoAccount, Open};
 use crate::tokens::TokenLifetimes;
 use crate::{AuthConnection, AuthTxn};
@@ -29,7 +39,8 @@ pub enum PasswordChange {
     /// The current password is not the account's (counted by the sign-in backoff). Nothing was
     /// written.
     WrongPassword,
-    /// The account's sign-in backoff refuses attempts until then. Nothing was checked.
+    /// The account's sign-in backoff refuses attempts until then, or (feature `mfa`) its
+    /// second-factor budget does: nothing more was checked, and nothing was written.
     Backoff {
         /// How long to wait.
         retry_after: Duration,
@@ -42,8 +53,20 @@ pub enum PasswordChange {
     PasswordRejected(PasswordRejected),
     /// The session ended, the account may no longer sign in, or its password or sessions
     /// changed meanwhile: sign in again. Nothing was written. A sign-in that is not recent is not
-    /// refused: the current password proves who asks.
+    /// refused: the current password (and the second factor, if the account has one) proves who
+    /// asks.
     SignInAgain,
+    /// The account has an active TOTP and the request gave no second factor, or one that
+    /// confirms nothing alone (feature `mfa`): show the code field and ask again with the code
+    /// (or a passkey with user verification). The password was right; nothing was written and no
+    /// attempt was spent.
+    #[cfg(feature = "mfa")]
+    SecondFactorNeeded,
+    /// The second factor was wrong, malformed or already used, or the passkey another account's
+    /// (feature `mfa`): one answer for all. Its attempt counted in the second-factor budget;
+    /// nothing was written.
+    #[cfg(feature = "mfa")]
+    WrongSecondFactor,
 }
 
 impl PasswordChange {
@@ -57,13 +80,17 @@ impl PasswordChange {
             Self::SamePassword => "same_password",
             Self::PasswordRejected(_) => "password_rejected",
             Self::SignInAgain => "sign_in_again",
+            #[cfg(feature = "mfa")]
+            Self::SecondFactorNeeded => "second_factor_needed",
+            #[cfg(feature = "mfa")]
+            Self::WrongSecondFactor => "wrong_second_factor",
         }
     }
 }
 
 /// What a user asks for when changing their own password: the session they ask in, the current
-/// password, the new one, and the client address (for the sign-in backoff). `Debug` hides the
-/// passwords.
+/// password, the new one, the client address (for the sign-in backoff), and (feature `mfa`) the
+/// second factor of an account with TOTP. `Debug` hides the passwords and the code.
 #[derive(Clone, Copy)]
 pub struct PasswordChangeRequest<'a> {
     /// The live session's proof: a full session, or one restricted to a password change.
@@ -75,6 +102,18 @@ pub struct PasswordChangeRequest<'a> {
     /// The request's client address (`aster_forge_middleware::client_ip`), for the sign-in
     /// backoff.
     pub source: ClientAddress,
+    /// The second factor (feature `mfa`), read only when the account has an active TOTP, and
+    /// then required: a TOTP code ([`ReverifyInput::Totp`]) or a passkey with user verification
+    /// ([`ReverifyInput::FirstFactor`]), as a confirmation in place (`AccountStore::reverify`)
+    /// takes them; a password or a passkey with presence only answers
+    /// [`PasswordChange::SecondFactorNeeded`], and there is no recovery code. `None` for an
+    /// account without one.
+    #[cfg(feature = "mfa")]
+    pub second_factor: Option<ReverifyInput<'a>>,
+    /// The attempt budget a TOTP code takes one attempt of first (feature `mfa`): the one the
+    /// product's confirmations in place take, so the code's limits are theirs.
+    #[cfg(feature = "mfa")]
+    pub budget: &'a SecondFactorBudget,
 }
 
 impl std::fmt::Debug for PasswordChangeRequest<'_> {
@@ -97,11 +136,18 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// 3. the new one is hashed by the verifier, within its password limit (the one new-password
     ///    path, shared with the reset and the temporary password).
     ///
-    /// The change needs no recent sign-in (#861): the live session counts as one factor and the
-    /// current password as another, as a confirmation (`AccountStore::reverify`) counts them, so
-    /// a confirmation first would only make the user prove themselves twice. A stolen session's
-    /// wrong passwords are counted by the same backoff as a sign-in's, which anyone may try
-    /// without a session.
+    /// The change needs no recent sign-in (#861): it asks for what a confirmation in place
+    /// (`AccountStore::reverify`) would, in the same request, so the user fills in one form. The
+    /// live session counts as one factor; an account without a second factor proves the other
+    /// with the current password, and an account with an active TOTP (feature `mfa`) also gives
+    /// its second factor (`PasswordChangeRequest::second_factor`), checked in a transaction of
+    /// its own under the account's lock before the change's (a code takes one attempt of the
+    /// budget first, as a confirmation's does; `PasswordChange::SecondFactorNeeded` without it,
+    /// `PasswordChange::WrongSecondFactor` for a wrong one). The change's transaction reads
+    /// again whether the account has TOTP, so a TOTP enabled in between still asks for its code.
+    /// A stolen session's wrong passwords are counted by the same backoff as a sign-in's, which
+    /// anyone may try without a session. The change records no sign-in: every action that asks for
+    /// a recent one still asks for a confirmation.
     ///
     /// Then one transaction under the account's lock (`lock_session` with `Recency::Any`: the
     /// session is live and still at the version its proof names, else
@@ -148,6 +194,19 @@ struct Checked<'a> {
     proof: &'a PasswordChangeProof,
     new: &'a NewPasswordHash,
     lifetimes: TokenLifetimes,
+    /// Whether the account's second factor was verified in its own transaction.
+    #[cfg(feature = "mfa")]
+    second_factor: SecondFactor,
+}
+
+/// Whether the change's own check verified the account's TOTP (#861).
+#[cfg(feature = "mfa")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecondFactor {
+    /// A code was accepted, or a passkey with user verification given.
+    Verified,
+    /// Nothing was verified: none was given, or the account had no TOTP then.
+    NotVerified,
 }
 
 impl<H: AccountHooks> Inner<H> {
@@ -189,6 +248,11 @@ impl<H: AccountHooks> Inner<H> {
                 return Ok(PasswordChange::Backoff { retry_after });
             }
         }
+        #[cfg(feature = "mfa")]
+        let second_factor = match self.check_second_factor(&request).await? {
+            Ok(second_factor) => second_factor,
+            Err(answer) => return Ok(answer),
+        };
         let new = match self.credentials.hash_new_password(request.new).await {
             Ok(new) => new,
             Err(NewPasswordError::Rejected(rejected)) => {
@@ -205,6 +269,8 @@ impl<H: AccountHooks> Inner<H> {
                     proof: request.proof,
                     new: &new,
                     lifetimes,
+                    #[cfg(feature = "mfa")]
+                    second_factor,
                 };
                 Box::pin(self.change_in(txn, sessions, checked, context))
             },
@@ -212,38 +278,94 @@ impl<H: AccountHooks> Inner<H> {
         )
         .await;
         // The notice committed, or may have: wake the outbox consumer.
-        if matches!(&changed, Ok(Some(_)))
+        if matches!(&changed, Ok(PasswordChange::Changed(_)))
             || matches!(&changed, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             self.mail_wakeup.notify();
         }
-        Ok(match changed? {
-            Some(issued) => PasswordChange::Changed(issued),
-            None => PasswordChange::SignInAgain,
+        changed
+    }
+
+    /// The second factor of `request`'s account, in a transaction of its own under the account's
+    /// lock (`lock_session` with `Recency::Any`, then the factor row's at the `Mfa` stage), before
+    /// the change's, whose writes come at the account's stage. `Err` with the answer when it
+    /// refuses. Without the product's MFA store or a second factor given, nothing is checked here:
+    /// the change's transaction asks for one when the account has TOTP.
+    #[cfg(feature = "mfa")]
+    async fn check_second_factor(
+        &self,
+        request: &PasswordChangeRequest<'_>,
+    ) -> Result<Result<SecondFactor, PasswordChange>, FlowError<H::Error>> {
+        use crate::sign_in::InPlaceCheck;
+        let (super::SecondFactors::Mfa(store), Some(input)) =
+            (&self.second_factors, request.second_factor)
+        else {
+            return Ok(Ok(SecondFactor::NotVerified));
+        };
+        let checked = with_transaction(&AuthConnection::new(self.db()), async |auth| {
+            let SessionLock::Held(held) = self
+                .accounts
+                .lock_session(auth, request.proof, Recency::Any)
+                .await?
+            else {
+                return Ok::<_, FlowError<H::Error>>(None);
+            };
+            let held: Held<'_, Mfa> = held.into_held().advance();
+            Ok(Some(
+                store
+                    .check_in_place_in(held.auth(), held.account(), input, request.budget)
+                    .await?,
+            ))
+        })
+        .await?;
+        Ok(match checked {
+            None => Err(PasswordChange::SignInAgain),
+            Some(InPlaceCheck::Verified) => Ok(SecondFactor::Verified),
+            Some(InPlaceCheck::NoTotp) => Ok(SecondFactor::NotVerified),
+            Some(InPlaceCheck::Needed) => Err(PasswordChange::SecondFactorNeeded),
+            Some(InPlaceCheck::Rejected) => Err(PasswordChange::WrongSecondFactor),
+            Some(InPlaceCheck::Limited { retry_after }) => {
+                Err(PasswordChange::Backoff { retry_after })
+            }
         })
     }
 
-    /// The change's transaction; `None` when the session no longer may change it (nothing
-    /// written).
+    /// The change's transaction: [`PasswordChange::Changed`], or `SignInAgain` /
+    /// `SecondFactorNeeded` with nothing written.
     async fn change_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
         sessions: &Sessions,
         checked: Checked<'_>,
         context: &H::Context,
-    ) -> Result<Option<IssuedSession>, FlowError<H::Error>> {
+    ) -> Result<PasswordChange, FlowError<H::Error>> {
         let Checked {
             proof,
             new,
             lifetimes,
+            #[cfg(feature = "mfa")]
+            second_factor,
         } = checked;
         let SessionLock::Held(held) = self
             .accounts
             .lock_session(auth, proof, Recency::Any)
             .await?
         else {
-            return Ok(None);
+            return Ok(PasswordChange::SignInAgain);
         };
+        // Read again under the account's lock, which every write of a factor's secret takes: a
+        // TOTP enabled since the second factor's check (or never checked) asks for its code.
+        #[cfg(feature = "mfa")]
+        if second_factor == SecondFactor::NotVerified
+            && matches!(self.second_factors, super::SecondFactors::Mfa(_))
+            && crate::mfa::totp_active_in(
+                &held.held().auth().transaction(),
+                held.held().account().id(),
+            )
+            .await?
+        {
+            return Ok(PasswordChange::SecondFactorNeeded);
+        }
         let state = State::Live(Live::of(held.held().account(), held.held().locked_at()));
         let mut event = Event::ChangeOwnPassword { password: new };
         let transition = match lifecycle::next(state, &mut event) {
@@ -261,6 +383,6 @@ impl<H: AccountHooks> Inner<H> {
                 return Err(FlowError::LifecycleMismatch);
             }
         }
-        Ok(Some(issued))
+        Ok(PasswordChange::Changed(issued))
     }
 }
