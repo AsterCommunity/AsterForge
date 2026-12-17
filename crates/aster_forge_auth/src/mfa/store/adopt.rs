@@ -5,10 +5,11 @@ use std::collections::BTreeSet;
 
 use aster_forge_db::clock::TxnClock;
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_db_migration::PreflightConnection;
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ActiveModelTrait as _, ColumnTrait as _, ConnectionTrait, DbErr, EntityTrait as _,
-    QueryFilter as _, QuerySelect as _, Set,
+    ActiveModelTrait as _, ColumnTrait as _, DbErr, EntityTrait as _, QueryFilter as _,
+    QuerySelect as _, QueryTrait as _, Set,
 };
 
 use super::keys::Slot;
@@ -50,15 +51,15 @@ pub(in crate::mfa) async fn adopt(
 
 /// The accounts with an active TOTP secret.
 pub(in crate::mfa) async fn accounts_with_totp(
-    conn: &impl ConnectionTrait,
+    db: &PreflightConnection<'_>,
 ) -> std::result::Result<BTreeSet<i64>, DbErr> {
-    Ok(totp_factor::Entity::find()
+    let select = totp_factor::Entity::find()
         .select_only()
         .column(totp_factor::Column::AccountId)
-        .filter(totp_factor::Column::SecretEnvelope.is_not_null())
-        .into_tuple::<i64>()
-        .all(conn)
+        .filter(totp_factor::Column::SecretEnvelope.is_not_null());
+    db.query_all(select.build(db.backend()))
         .await?
-        .into_iter()
-        .collect())
+        .iter()
+        .map(|row| row.try_get_by_index(0))
+        .collect()
 }

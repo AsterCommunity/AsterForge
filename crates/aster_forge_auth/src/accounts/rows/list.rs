@@ -79,20 +79,21 @@ fn chunk_size(conn: &impl ConnectionTrait) -> usize {
 /// definition of "live" for the other domains of the crate (the TOTP import).
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) async fn live_ids(
-    conn: &impl ConnectionTrait,
+    db: &aster_forge_db_migration::PreflightConnection<'_>,
     ids: &[AccountId],
 ) -> std::result::Result<std::collections::BTreeSet<i64>, sea_orm::DbErr> {
+    use sea_orm::QueryTrait as _;
+
+    let backend = db.backend();
     let mut live_ids = std::collections::BTreeSet::new();
-    for chunk in ids.chunks(chunk_size(conn)) {
-        live_ids.extend(
-            live()
-                .select_only()
-                .column(Column::Id)
-                .filter(Column::Id.is_in(chunk.iter().map(|id| id.get())))
-                .into_tuple::<i64>()
-                .all(conn)
-                .await?,
-        );
+    for chunk in ids.chunks(items_per_statement(backend, NonZeroUsize::MIN).get()) {
+        let select = live()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Id.is_in(chunk.iter().map(|id| id.get())));
+        for row in db.query_all(select.build(backend)).await? {
+            live_ids.insert(row.try_get_by_index(0)?);
+        }
     }
     Ok(live_ids)
 }

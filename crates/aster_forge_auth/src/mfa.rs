@@ -79,8 +79,8 @@ pub use crate::shared::setting::{RecoveryCodeCount, RecoveryCodeCountBounds};
 pub use budget::{SecondFactorBudget, SecondFactorBudgetError};
 #[cfg(feature = "migrations")]
 pub use import::{
-    ImportedTotp, TotpImport, TotpImportError, TotpImportOutcome, TotpImportProblem,
-    TotpImportReport, TotpImportSecret, TotpRefusal,
+    ImportedTotp, TotpImport, TotpImportCheck, TotpImportError, TotpImportOutcome,
+    TotpImportProblem, TotpImportReport, TotpImportSecret, TotpRefusal, TotpRefusals,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;

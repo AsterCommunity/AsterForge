@@ -8,7 +8,8 @@
 //! - **Refusals**: everything is judged first; every refused value is listed with a fix, and
 //!   nothing changes. The fixes make the rows importable.
 //! - **Preflight**: the check in a product's upgrade preflight stops a refused upgrade before
-//!   anything changes.
+//!   anything changes; with the feature `mfa` also the check of its TOTP factors, which belong to
+//!   accounts not imported yet.
 //! - **Ids**: new accounts continue after the legacy table's high-water mark.
 //! - **Reruns**: until the table is moved, every run copies it again; one interrupted at any step
 //!   leaves a state a rerun completes.
@@ -67,6 +68,9 @@ mod reshape;
 mod reshape_edges;
 #[path = "account_import/reshape_killed.rs"]
 mod reshape_killed;
+#[cfg(feature = "mfa")]
+#[path = "account_import/totp_preflight.rs"]
+mod totp_preflight;
 
 use copy::{
     a_higher_account_counter_is_kept, a_moved_table_is_left_alone,
@@ -96,6 +100,13 @@ use reshape_edges::{
     the_sqlite_rebuild_refuses_what_it_would_lose,
 };
 use reshape_killed::an_adoption_killed_at_any_step_completes;
+#[cfg(feature = "mfa")]
+use totp_preflight::{
+    a_refusal_never_holds_a_factor, a_refused_factor_stops_the_upgrade_unchanged,
+    a_run_without_the_keys_is_a_misconfiguration, an_imported_factor_passes_the_preflight,
+    legacy_users_that_do_not_fit_are_a_misconfiguration, one_refusal_lists_accounts_and_factors,
+    without_any_account_table_no_account_exists,
+};
 
 /// The account table.
 const TABLE: &str = "aster_forge_auth_accounts";
@@ -597,5 +608,19 @@ database_support::backend_tests! {
         a_refused_import_stops_the_upgrade_unchanged,
         a_moved_table_passes_the_preflight,
         an_import_that_does_not_fit_is_a_misconfiguration,
+        #[cfg(feature = "mfa")]
+        a_refused_factor_stops_the_upgrade_unchanged,
+        #[cfg(feature = "mfa")]
+        one_refusal_lists_accounts_and_factors,
+        #[cfg(feature = "mfa")]
+        an_imported_factor_passes_the_preflight,
+        #[cfg(feature = "mfa")]
+        without_any_account_table_no_account_exists,
+        #[cfg(feature = "mfa")]
+        legacy_users_that_do_not_fit_are_a_misconfiguration,
+        #[cfg(feature = "mfa")]
+        a_run_without_the_keys_is_a_misconfiguration,
+        #[cfg(feature = "mfa")]
+        a_refusal_never_holds_a_factor,
     ],
 }

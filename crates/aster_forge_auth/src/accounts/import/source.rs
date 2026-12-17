@@ -2,6 +2,8 @@
 //! linked identity or other credentials.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "mfa")]
+use std::collections::BTreeSet;
 
 use aster_forge_db_migration::PreflightConnection;
 use chrono::{DateTime, Utc};
@@ -112,6 +114,23 @@ pub(super) async fn rows(
         });
     }
     Ok(rows)
+}
+
+/// Every legacy row's id.
+#[cfg(feature = "mfa")]
+pub(super) async fn ids(
+    import: &AccountImport,
+    db: &PreflightConnection<'_>,
+) -> Result<BTreeSet<i64>, DbErr> {
+    let mut select = Query::select();
+    select
+        .column(Alias::new("id"))
+        .from(Alias::new(import.users));
+    db.query_all(db.backend().build(&select))
+        .await?
+        .iter()
+        .map(|row| row.try_get("", "id"))
+        .collect()
 }
 
 /// The accounts with at least one linked identity.

@@ -10,7 +10,10 @@
     reason = "test fixture tables: raw column types on purpose (#713)"
 )]
 
-use aster_forge_auth::mfa::TotpRefusal;
+use aster_forge_auth::accounts::import::AccountImport;
+use aster_forge_auth::mfa::{TotpImportCheck, TotpRefusal};
+use aster_forge_db_migration::PreflightConnection;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ActiveModelTrait as _, ColumnTrait as _, EntityTrait as _, PaginatorTrait as _,
@@ -18,6 +21,21 @@ use sea_orm::{
 };
 
 use super::*;
+
+/// What the check of `records` answers, the product's legacy users already moved.
+async fn check(
+    db: &DatabaseConnection,
+    store: &Stores,
+    records: &[ImportedTotp],
+) -> TotpImportCheck {
+    let manager = SchemaManager::new(db);
+    let users = AccountImport::new("users", UsernamePolicy::ASCII_4_TO_16);
+    store
+        .import
+        .check(&PreflightConnection::new(&manager), &users, records)
+        .await
+        .expect("check")
+}
 
 /// Every record is judged first (a deleted account is no live account): one refused record writes
 /// nothing, the report lists each refused
@@ -64,13 +82,10 @@ pub(super) async fn the_import_judges_every_record_before_writing(backend: Backe
             problem: TotpImportProblem::FactorExists,
         },
     ];
-    let checked = store
-        .import
-        .check(&SchemaManager::new(&db), &records())
-        .await
-        .expect("check")
-        .expect("not imported yet");
-    assert_eq!(checked.refused, expected, "check reports");
+    let TotpImportCheck::Refused(refusals) = check(&db, &store, &records()).await else {
+        panic!("the check refuses");
+    };
+    assert_eq!(refusals.import_report().refused, expected, "check reports");
     let error = import(&db, &store, records()).await.expect_err("refused");
     let TotpImportError::Refused(report) = &error else {
         panic!("refused: {error:?}");
@@ -100,12 +115,8 @@ pub(super) async fn the_import_judges_every_record_before_writing(backend: Backe
         "a rerun before the migration was recorded does nothing"
     );
     assert_eq!(
-        store
-            .import
-            .check(&SchemaManager::new(&db), &right())
-            .await
-            .expect("check"),
-        None
+        check(&db, &store, &right()).await,
+        TotpImportCheck::AlreadyImported
     );
     db.close().await.expect("close");
     database.cleanup().await;

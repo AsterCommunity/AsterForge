@@ -2358,6 +2358,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`TotpImport::check` runs in the upgrade preflight (breaking, `aster_forge_auth`, #880)** —
+  - `check(&PreflightConnection, &AccountImport, &[ImportedTotp]) -> Result<TotpImportCheck,
+    TotpImportError>` replaces `check(&SchemaManager, &[ImportedTotp]) ->
+    Result<Option<TotpImportReport>, TotpImportError>`.
+    `TotpImportCheck::{AlreadyImported, Importable, Refused(TotpRefusals)}`: `None` is
+    `AlreadyImported`, and `TotpImportReport::is_importable` is no longer public.
+  - It needs no Forge table: until the account import moved the legacy users, an account exists
+    when they have its id. `run` is unchanged, and still judges every record itself.
+  - `TotpRefusals` implements `RefusedCheck`, and `TotpImportError` converts into
+    `PreflightError`. `TotpImportError` gains `LegacyUsers(AccountImportError)`.
 - **`AccountImport::check` runs in the upgrade preflight (breaking, `aster_forge_auth`, #875)** —
   - `check(&PreflightConnection) -> Result<AccountImportCheck, AccountImportError>` replaces
     `check(&SchemaManager) -> Result<Option<ImportReport>, AccountImportError>`.
