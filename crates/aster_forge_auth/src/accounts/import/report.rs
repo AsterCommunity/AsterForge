@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use aster_forge_db_migration::{RefusalReport, RefusedCheck};
 use aster_forge_validation::ValidationErrorKind;
 
 use crate::AccountId;
@@ -215,7 +216,52 @@ impl fmt::Debug for UnverifiedAccount {
     }
 }
 
-/// What [`super::AccountImport::check`] found: nothing changed.
+/// What [`super::AccountImport::check`] answers. Nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "a refused import must stop the upgrade"]
+pub enum AccountImportCheck {
+    /// The legacy table is gone or has no `password_hash`: it was moved (or never existed), and
+    /// the import does nothing.
+    AlreadyMoved,
+    /// The import would run. The report lists the accounts without a confirmed address.
+    Importable(ImportReport),
+    /// The import would refuse: the product pushes it into its preflight's `PreflightRefusal`, or
+    /// its command line prints [`ImportRefusals::import_report`].
+    Refused(ImportRefusals),
+}
+
+/// The values an import refuses, never none, with the whole report they were found in.
+///
+/// `Display` and `Debug` hold no username and no address. The operator's report
+/// ([`RefusedCheck::report`]) lists each refusal's problem and fix in words, usernames escaped,
+/// never an address.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{} legacy account values cannot be imported", .report.refused.len())]
+pub struct ImportRefusals {
+    report: ImportReport,
+}
+
+impl ImportRefusals {
+    /// `report` refuses at least one value.
+    pub(super) const fn new(report: ImportReport) -> Self {
+        Self { report }
+    }
+
+    /// The whole report, for the operator's tool: every refused value, and every account without
+    /// a confirmed address.
+    #[must_use]
+    pub const fn import_report(&self) -> &ImportReport {
+        &self.report
+    }
+}
+
+impl RefusedCheck for ImportRefusals {
+    fn report(&self) -> RefusalReport {
+        RefusalReport::new(self.to_string()).list("  ", &self.report.refused)
+    }
+}
+
+/// What [`super::AccountImport::check`] found in the legacy table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportReport {
     /// The legacy rows read.
@@ -227,9 +273,8 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
-    /// Whether the import would run.
-    #[must_use]
-    pub fn is_importable(&self) -> bool {
+    /// Whether the import would run: what [`AccountImportCheck`] tells a product.
+    pub(super) fn is_importable(&self) -> bool {
         self.refused.is_empty()
     }
 }

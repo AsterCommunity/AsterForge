@@ -7,6 +7,8 @@
 //!   standing follows the confirmed address and the linked identities.
 //! - **Refusals**: everything is judged first; every refused value is listed with a fix, and
 //!   nothing changes. The fixes make the rows importable.
+//! - **Preflight**: the check in a product's upgrade preflight stops a refused upgrade before
+//!   anything changes.
 //! - **Ids**: new accounts continue after the legacy table's high-water mark.
 //! - **Reruns**: until the table is moved, every run copies it again; one interrupted at any step
 //!   leaves a state a rerun completes.
@@ -26,7 +28,9 @@ use std::sync::Arc;
 
 use aster_forge_auth::AccountId;
 use aster_forge_auth::AuthConnection;
-use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
+use aster_forge_auth::accounts::import::{
+    AccountImport, AccountImportCheck, AccountImportError, PublicIdSource,
+};
 use aster_forge_auth::accounts::test_support::create_account;
 use aster_forge_auth::accounts::{Account, AccountStore, AccountStoreError, Created, NewAccount};
 use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
@@ -37,7 +41,7 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::testing::interleave::{InterleaveError, Scenario};
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_db_migration::{ForgeMigrations, PreflightConnection, run_product_migrations};
 use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::ManualClock;
 use aster_forge_validation::email::NormalizedEmail;
@@ -53,6 +57,8 @@ mod copy;
 mod interrupted;
 #[path = "account_import/order.rs"]
 mod order;
+#[path = "account_import/preflight.rs"]
+mod preflight;
 #[path = "account_import/refusals.rs"]
 mod refusals;
 #[path = "account_import/reshape.rs"]
@@ -70,6 +76,10 @@ use copy::{
 };
 use interrupted::an_import_stopped_at_any_step_completes_on_a_rerun;
 use order::{a_later_step_makes_the_account_table_the_truth, many_rows_take_several_statements};
+use preflight::{
+    a_moved_table_passes_the_preflight, a_refused_import_stops_the_upgrade_unchanged,
+    an_import_that_does_not_fit_is_a_misconfiguration,
+};
 use refusals::{
     a_fix_refuses_what_the_import_would, a_refusal_lists_every_value_and_changes_nothing,
     configured_names_are_plain_lowercase_identifiers,
@@ -120,6 +130,15 @@ fn import(shape: Shape) -> AccountImport {
         Shape::Drive => import,
         Shape::Yggdrasil => import.public_id(PublicIdSource::Column("public_uuid")),
     }
+}
+
+/// `import`'s check of `db`, called as a product's command line calls it.
+async fn check(
+    import: &AccountImport,
+    db: &DatabaseConnection,
+) -> Result<AccountImportCheck, AccountImportError> {
+    let manager = SchemaManager::new(db);
+    import.check(&PreflightConnection::new(&manager)).await
 }
 
 /// An empty database on `backend` with the account table, and the legacy tables of `shape`.
@@ -575,5 +594,8 @@ database_support::backend_tests! {
         mysql_refuses_keys_it_cannot_keep,
         an_adoption_killed_at_any_step_completes,
         an_adoption_killed_in_the_migration_run_completes,
+        a_refused_import_stops_the_upgrade_unchanged,
+        a_moved_table_passes_the_preflight,
+        an_import_that_does_not_fit_is_a_misconfiguration,
     ],
 }

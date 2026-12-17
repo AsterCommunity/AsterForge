@@ -1,7 +1,7 @@
 //! Why an [`super::AccountImport`] refused or failed.
 
 use aster_forge_db::DbError;
-use aster_forge_db_migration::RefusalReport;
+use aster_forge_db_migration::{PreflightError, RefusalReport};
 use sea_orm_migration::prelude::DbErr;
 
 use super::report::{ImportProblem, ImportReport};
@@ -166,6 +166,32 @@ impl From<AccountImportError> for DbErr {
     }
 }
 
+/// An [`AccountImport::check`](super::AccountImport::check) that failed in a product's upgrade
+/// preflight (what it refuses is its `Ok` answer): a failed statement is
+/// [`PreflightError::Database`], and an import that does not fit the database is
+/// [`PreflightError::Unfit`]. The variants `check` never returns belong to
+/// [`run`](super::AccountImport::run) and [`reshape`](super::AccountImport::reshape), which no
+/// preflight can call.
+impl From<AccountImportError> for PreflightError {
+    fn from(error: AccountImportError) -> Self {
+        match error {
+            database @ AccountImportError::Database(_) => Self::Database(DbErr::from(database)),
+            unfit @ (AccountImportError::InvalidName { .. }
+            | AccountImportError::SourceShape { .. }
+            | AccountImportError::TableMissing { .. }
+            | AccountImportError::TargetMissing
+            | AccountImportError::Referenced { .. }
+            | AccountImportError::ProfilesTableExists { .. }
+            | AccountImportError::ReshapeUnsupported { .. }
+            | AccountImportError::MissingAccounts { .. }
+            | AccountImportError::SequenceInUse { .. }
+            | AccountImportError::ForeignKeysOn
+            | AccountImportError::TriggersOnUsers { .. }
+            | AccountImportError::Refused(_)) => Self::Unfit(Box::new(unfit)),
+        }
+    }
+}
+
 impl AccountImportError {
     /// `Display` and its causes, and for [`Self::Refused`] the refusals, one per line, through
     /// `aster_forge_db_migration`'s [`RefusalReport`]: at most
@@ -235,3 +261,6 @@ impl From<DbErr> for AccountFixError {
         Self::Database(DbError::from(error))
     }
 }
+
+#[cfg(test)]
+mod tests;

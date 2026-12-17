@@ -14,6 +14,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use sea_orm_migration::SchemaManager;
 use sea_orm_migration::sea_orm::{
     ConnectionTrait as _, DatabaseBackend, DatabaseExecutor, DbErr, QueryResult, Statement,
 };
@@ -60,7 +61,8 @@ pub type PreflightFuture<'a> =
 pub type ProductPreflight =
     for<'a> fn(PreflightConnection<'a>, &'a PendingProductMigrations) -> PreflightFuture<'a>;
 
-/// The connection a preflight reads through: the migration run's own, under its lock.
+/// The connection a check reads through: in a preflight the migration run's own, under its lock;
+/// outside one, the connection [`Self::new`] is given.
 ///
 /// **Read-only is the contract.** A preflight never writes, and a refusal does not undo a write:
 /// when the preflight refuses (or a check does not fit), the run commits what the connection
@@ -77,13 +79,13 @@ pub struct PreflightConnection<'a> {
 }
 
 impl<'a> PreflightConnection<'a> {
-    /// Reads through `db`, outside a migration run, for a test of a check (feature
-    /// `test-support`). A run gives its preflight the run's own connection.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Reads through `manager`'s connection or transaction: a product's command line before an
+    /// upgrade (`SchemaManager::new(&db)`), a test of its check, or a migration that reads with
+    /// the same readers its check uses.
     #[must_use]
-    pub const fn new(db: &'a sea_orm_migration::sea_orm::DatabaseConnection) -> Self {
+    pub fn new(manager: &'a SchemaManager<'_>) -> Self {
         Self {
-            executor: DatabaseExecutor::Connection(db),
+            executor: super::reborrow(manager.get_connection()),
         }
     }
 
@@ -111,6 +113,40 @@ impl<'a> PreflightConnection<'a> {
     /// The driver's error when the statement fails.
     pub async fn query_all(&self, statement: Statement) -> Result<Vec<QueryResult>, DbErr> {
         self.executor.query_all_raw(statement).await
+    }
+
+    /// The first row `statement` returns. `statement` reads (see the type's contract).
+    ///
+    /// # Errors
+    ///
+    /// The driver's error when the statement fails.
+    pub async fn query_one(&self, statement: Statement) -> Result<Option<QueryResult>, DbErr> {
+        self.executor.query_one_raw(statement).await
+    }
+
+    /// Whether `table` exists, as a migration's `SchemaManager::has_table` reads it. The name is a
+    /// value the catalog query compares, never part of its text.
+    ///
+    /// # Errors
+    ///
+    /// The driver's error when the catalog query fails.
+    pub async fn has_table(&self, table: &str) -> Result<bool, DbErr> {
+        self.schema().has_table(table).await
+    }
+
+    /// Whether `table` has `column`, as a migration's `SchemaManager::has_column` reads it. Both
+    /// names are values the catalog query compares, never part of its text.
+    ///
+    /// # Errors
+    ///
+    /// The driver's error when the catalog query fails.
+    pub async fn has_column(&self, table: &str, column: &str) -> Result<bool, DbErr> {
+        self.schema().has_column(table, column).await
+    }
+
+    /// sea-orm-migration's catalog probes over the same connection; never handed out.
+    fn schema(&self) -> SchemaManager<'_> {
+        SchemaManager::new(super::reborrow(&self.executor))
     }
 }
 

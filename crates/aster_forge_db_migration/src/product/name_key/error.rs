@@ -124,8 +124,8 @@ impl NameKeyColumnsError {
 }
 
 /// Rows that share a name key within their scope: every group, in table order, then by its
-/// lowest id. Nothing is renamed automatically: the operator renames the listed rows with the
-/// running release and starts again. `Display` holds no stored name.
+/// lowest id. Nothing is renamed automatically: the operator renames the listed rows and
+/// starts again. `Display` holds no stored name.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{} groups of rows share a name key within their scope", .collisions.len())]
 pub struct NameKeyRefusal {

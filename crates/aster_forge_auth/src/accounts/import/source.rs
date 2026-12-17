@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use aster_forge_db_migration::PreflightConnection;
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DbErr};
-use sea_orm_migration::prelude::{Alias, Expr, ExprTrait as _, Func, Order, Query, SchemaManager};
+use sea_orm::DbErr;
+use sea_orm_migration::prelude::{Alias, Expr, ExprTrait as _, Func, Order, Query};
 
 use super::error::AccountImportError;
 use super::{AccountImport, PublicIdSource};
@@ -46,21 +47,20 @@ pub(super) struct SourceRow {
 /// Whether the legacy table is still the truth: it exists and has `password_hash`.
 pub(super) async fn not_moved(
     import: &AccountImport,
-    manager: &SchemaManager<'_>,
+    db: &PreflightConnection<'_>,
 ) -> Result<bool, DbErr> {
-    Ok(manager.has_table(import.users).await?
-        && manager.has_column(import.users, PASSWORD_HASH).await?)
+    Ok(db.has_table(import.users).await? && db.has_column(import.users, PASSWORD_HASH).await?)
 }
 
 /// Refuses a legacy table without the columns the import reads, or a missing table of linked
 /// identities or credentials.
 pub(super) async fn check_shape(
     import: &AccountImport,
-    manager: &SchemaManager<'_>,
+    db: &PreflightConnection<'_>,
 ) -> Result<(), AccountImportError> {
     let mut missing = Vec::new();
     for column in import.read_columns() {
-        if !manager.has_column(import.users, column).await? {
+        if !db.has_column(import.users, column).await? {
             missing.push(column);
         }
     }
@@ -71,7 +71,7 @@ pub(super) async fn check_shape(
         });
     }
     for table in import.related_tables() {
-        if !manager.has_table(table.table).await? {
+        if !db.has_table(table.table).await? {
             return Err(AccountImportError::TableMissing { table: table.table });
         }
     }
@@ -81,7 +81,7 @@ pub(super) async fn check_shape(
 /// Every legacy row, by id.
 pub(super) async fn rows(
     import: &AccountImport,
-    conn: &impl ConnectionTrait,
+    db: &PreflightConnection<'_>,
 ) -> Result<Vec<SourceRow>, DbErr> {
     let mut select = Query::select();
     select
@@ -93,7 +93,7 @@ pub(super) async fn rows(
         PublicIdSource::Column(column) => Some(column),
     };
     let mut rows = Vec::new();
-    for row in conn.query_all(&select).await? {
+    for row in db.query_all(db.backend().build(&select)).await? {
         rows.push(SourceRow {
             id: row.try_get("", "id")?,
             username: row.try_get("", "username")?,
@@ -117,10 +117,10 @@ pub(super) async fn rows(
 /// The accounts with at least one linked identity.
 pub(super) async fn linked(
     import: &AccountImport,
-    conn: &impl ConnectionTrait,
+    db: &PreflightConnection<'_>,
 ) -> Result<BTreeMap<i64, u64>, DbErr> {
     match import.linked {
-        Some(table) => counts(conn, table.table, table.column).await,
+        Some(table) => counts(db, table.table, table.column).await,
         None => Ok(BTreeMap::new()),
     }
 }
@@ -128,18 +128,18 @@ pub(super) async fn linked(
 /// Each listed credential table's rows per account, in the order they were listed.
 pub(super) async fn credentials(
     import: &AccountImport,
-    conn: &impl ConnectionTrait,
+    db: &PreflightConnection<'_>,
 ) -> Result<Vec<BTreeMap<i64, u64>>, DbErr> {
     let mut all = Vec::with_capacity(import.credentials.len());
     for listed in &import.credentials {
-        all.push(counts(conn, listed.table, listed.column).await?);
+        all.push(counts(db, listed.table, listed.column).await?);
     }
     Ok(all)
 }
 
 /// Rows of `table` per value of `column`, without `NULL`.
 async fn counts(
-    conn: &impl ConnectionTrait,
+    db: &PreflightConnection<'_>,
     table: &'static str,
     column: &'static str,
 ) -> Result<BTreeMap<i64, u64>, DbErr> {
@@ -151,7 +151,7 @@ async fn counts(
         .and_where(Expr::col(Alias::new(column)).is_not_null())
         .group_by_col(Alias::new(column));
     let mut counts = BTreeMap::new();
-    for row in conn.query_all(&select).await? {
+    for row in db.query_all(db.backend().build(&select)).await? {
         let account: i64 = row.try_get("", column)?;
         let count: i64 = row.try_get("", "n")?;
         counts.insert(account, count.unsigned_abs());

@@ -2,6 +2,7 @@
 
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::transaction::with_transaction;
+use aster_forge_db_migration::PreflightConnection;
 use sea_orm::ConnectionTrait;
 use sea_orm_migration::prelude::{Alias, Expr, ExprTrait as _, Query, SchemaManager};
 
@@ -39,7 +40,7 @@ impl AccountImport {
     ) -> Result<(), AccountFixError> {
         self.check_names()
             .map_err(|name| AccountFixError::InvalidName { name })?;
-        if !source::not_moved(self, manager).await? {
+        if !source::not_moved(self, &PreflightConnection::new(manager)).await? {
             return Err(AccountFixError::AlreadyMoved);
         }
         let column = fix.field_column(self.public_id)?;
@@ -62,7 +63,11 @@ impl AccountImport {
             let now = clock
                 .now_unlocked(WaitBound::NoLock)
                 .map_err(AccountFixError::Clock)?;
-            let legacy = source::rows(self, txn).await?;
+            // Built from `txn`, never from `manager`: the rows the new value is judged against are
+            // read in this transaction, after the row lock. On `SQLite` a read through `manager`
+            // fails: this transaction holds the only connection.
+            let in_txn = SchemaManager::new(txn);
+            let legacy = source::rows(self, &PreflightConnection::new(&in_txn)).await?;
             let value = self.new_value(&legacy, account, fix)?;
             #[expect(
                 clippy::disallowed_methods,

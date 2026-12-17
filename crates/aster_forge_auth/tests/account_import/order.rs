@@ -76,7 +76,7 @@ pub(super) async fn a_later_step_makes_the_account_table_the_truth(backend: Back
     assert_eq!(tables, [NOTES]);
     assert!(
         matches!(
-            import(Shape::Drive).check(&manager).await,
+            check(&import(Shape::Drive), &db).await,
             Err(AccountImportError::Referenced { .. })
         ),
         "the check says so too"
