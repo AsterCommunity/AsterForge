@@ -4,8 +4,8 @@
 //! - **Browser sessions**: the signer and verifier agree at startup; an issued session is live
 //!   until it ends; refresh rotates on the row with one grace window; revokes end one, the others
 //!   or this one; the cleanup deletes only what ended, with the product's extras.
-//! - **Bearer sessions** (a launcher's): live until they end, rotated in place with a fence,
-//!   capped per account, revoked apart from browser sessions.
+//! - **Bearer sessions** (a launcher's): live until they end, read by token or by id, rotated in
+//!   place with a fence, capped per account, revoked apart from browser sessions.
 //! - **Counts** per kind: what `live` and `bearer` accept, each once.
 
 // Its container connections serve the concurrency tests, on `PostgreSQL` and `MySQL` only.
@@ -58,6 +58,7 @@ database_support::backend_tests! {
         revokes_end_one_the_others_or_this_one,
         the_cleanup_deletes_only_what_ended,
         a_bearer_session_is_live_until_it_ends,
+        a_bearer_session_is_read_by_its_id,
         a_rotation_replaces_the_token_once,
         the_cap_revokes_the_oldest_bearer_sessions,
         bearer_and_browser_sessions_end_apart,
@@ -96,9 +97,9 @@ mod count;
 mod store;
 
 use bearer::{
-    a_bearer_session_is_live_until_it_ends, a_restricted_account_gets_no_bearer_session,
-    a_rotation_replaces_the_token_once, bearer_and_browser_sessions_end_apart,
-    the_cap_revokes_the_oldest_bearer_sessions,
+    a_bearer_session_is_live_until_it_ends, a_bearer_session_is_read_by_its_id,
+    a_restricted_account_gets_no_bearer_session, a_rotation_replaces_the_token_once,
+    bearer_and_browser_sessions_end_apart, the_cap_revokes_the_oldest_bearer_sessions,
 };
 #[cfg(feature = "database-container-tests")]
 use bearer::{another_accounts_token_is_never_locked, concurrent_rotations_get_one_token};

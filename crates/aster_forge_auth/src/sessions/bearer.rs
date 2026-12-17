@@ -185,11 +185,39 @@ impl Sessions {
     /// [`AccountStoreError::CorruptRow`], [`AccountStoreError::Clock`] and
     /// [`AccountStoreError::Database`].
     pub async fn bearer(&self, token: &str) -> Result<Option<BearerRequest>> {
-        let Some(row) = session::Entity::find()
+        let row = session::Entity::find()
             .filter(Column::TokenHash.eq(hash_of(token)))
             .one(self.db())
-            .await?
-        else {
+            .await?;
+        self.live_bearer(row).await
+    }
+
+    /// The live bearer session `sid`, read like [`Self::bearer`] but by its id, for a product
+    /// that kept the id and not the token (a launcher's `join` that a game server's `hasJoined`
+    /// checks later). A rotation keeps the id, so it answers across refreshes.
+    ///
+    /// It promises one thing: `Some` only for a live bearer session. `None` does not say why: the
+    /// id is unknown or names a browser session, or the session is revoked or expired, its
+    /// version moved (a password change, an administrator ending the sessions), or its account
+    /// may no longer sign in (disabled, deleted). Call it on every check that relies on the
+    /// session.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::CorruptRow`], [`AccountStoreError::Clock`] and
+    /// [`AccountStoreError::Database`].
+    pub async fn bearer_by_id(&self, sid: &SessionId) -> Result<Option<BearerRequest>> {
+        let row = session::Entity::find_by_id(sid.as_str().to_owned())
+            .filter(Column::Kind.eq(rows::credential_name(SessionCredential::Bearer)))
+            .one(self.db())
+            .await?;
+        self.live_bearer(row).await
+    }
+
+    /// The bearer session `row` read by [`Self::bearer`] or [`Self::bearer_by_id`], with its
+    /// account, when it is live ([`rows::is_live`]): the one rule both apply.
+    async fn live_bearer(&self, row: Option<session::Model>) -> Result<Option<BearerRequest>> {
+        let Some(row) = row else {
             return Ok(None);
         };
         let Some(account) =

@@ -105,6 +105,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   is `PreflightError::Unfit` holding the check's own error (no stored value in its `Display`,
   `Debug` or sources), reported as `ForgeMigrationsError::PreflightUnfit` (`Misconfigured`).
 
+- **`Sessions::bearer_by_id` (`aster_forge_auth`, #876)** — reads a bearer session by its id, for
+  a product that kept the id and not the token (AsterYggdrasil's `hasJoined` checks the session
+  a launcher's `join` recorded). It applies `bearer(token)`'s rule (`rows::is_live`, one private
+  function for both) and promises one thing: `Some` only for a live bearer session. `None` for an
+  unknown id, a browser session's id, a revoked or expired session, a moved version (a password
+  change, an administrator ending the sessions) or an account that may no longer sign in. A
+  rotation keeps the id, so it answers across refreshes.
+
 - **`aster_forge_db::check_server` (#866)** — the server check of `DatabaseOpen::open`, public:
   `check_server(&DatabaseConnection) -> Result<(), DbOpenError>` refuses a server Forge does not
   support with the same `DbOpenError::Server(ServerProblem)` answers (MySQL older than 8.0.19,
