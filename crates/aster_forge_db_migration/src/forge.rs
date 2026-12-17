@@ -25,6 +25,7 @@ pub mod ddl;
 mod error;
 mod floor;
 pub(crate) mod identifier;
+mod preflight;
 mod product_history;
 pub(crate) mod product_steps;
 pub(crate) mod requirements;
@@ -36,6 +37,10 @@ pub use error::{
 };
 pub use floor::UpgradeFloor;
 pub use identifier::{ForgeForeignKey, ForgeIndex, ForgeTableName};
+pub use preflight::{
+    PendingProductMigrations, PreflightConnection, PreflightError, PreflightFuture,
+    PreflightRefusal, ProductPreflight, RefusedCheck,
+};
 pub use product_history::{
     ProductHistory, ProductHistoryGap, UnanchoredProductHistory, UnknownProductMigrations,
     inspect_product_history,
@@ -449,10 +454,11 @@ where
 /// Steps of [`run_product_migrations`] whose `DbErr` the lock reports as
 /// [`MigrationLockError::Migration`]; the error is attributed to the last step reached.
 const STEP_LOCK: u8 = 0;
-const STEP_FORGE_ENTRIES: u8 = 1;
-const STEP_PRODUCT_MIGRATIONS: u8 = 2;
-const STEP_FOREIGN_KEY_CHECK: u8 = 3;
-const STEP_FINISH: u8 = 4;
+const STEP_PREFLIGHT: u8 = 1;
+const STEP_FORGE_ENTRIES: u8 = 2;
+const STEP_PRODUCT_MIGRATIONS: u8 = 3;
+const STEP_FOREIGN_KEY_CHECK: u8 = 4;
+const STEP_FINISH: u8 = 5;
 
 /// Migrates and verifies in one step, and returns the [`ForgeReady`] the stores are built from,
 /// carrying `clock`, the process's [`Clock`] (#445): build it once at startup over the process's
@@ -467,11 +473,14 @@ const STEP_FINISH: u8 = 4;
 ///    the Forge entries' DDL would otherwise already be committed);
 /// 2. inspect the Forge history ([`ForgeMigrationsError::UnknownHistory`] stops here, before any
 ///    change);
-/// 3. run the pending entries of `forge`, in domain order, required domains first;
-/// 4. run the product Migrator `M`;
-/// 5. on `SQLite`, when product migrations ran, run `PRAGMA foreign_key_check`: any violation
+/// 3. when the run applies product migrations, call the product's preflight
+///    ([`MigrationLockOptions::with_preflight`]) with them, read-only: a refusal stops here,
+///    before any change ([`ForgeMigrationsError::PreflightRefused`]);
+/// 4. run the pending entries of `forge`, in domain order, required domains first;
+/// 5. run the product Migrator `M`;
+/// 6. on `SQLite`, when product migrations ran, run `PRAGMA foreign_key_check`: any violation
 ///    rolls the whole run back ([`ForgeMigrationsError::ForeignKeyViolations`]);
-/// 6. verify the Forge history ([`ForgeMigrationsError::UnrecordedAfterRun`]).
+/// 7. verify the Forge history ([`ForgeMigrationsError::UnrecordedAfterRun`]).
 ///
 /// On `SQLite` the run is `SQLite`-safe for table rebuilds: `db` must be a pool of exactly one
 /// connection ([`ForgeMigrationsError::SqliteWriterPool`], refused before the connection is
@@ -641,9 +650,10 @@ where
             // A product history this build does not continue (an existing installation without
             // history, older than the floor, unknown versions, a gap) stops here, before any
             // change: on `MySQL` the Forge entries' DDL would already be committed.
-            if let Err(error) = product_history::classify::<M, _>(&executor, policy).await {
-                return Ok(Err(error));
-            }
+            let product_history = match product_history::classify::<M, _>(&executor, policy).await {
+                Ok(product_history) => product_history,
+                Err(error) => return Ok(Err(error)),
+            };
             // A history from another release line stops here, before any change.
             let (history, pending) = match classify(&executor, &plan).await {
                 Ok(ForgeHistory::Empty) => ("empty", plan.entries.len()),
@@ -651,6 +661,14 @@ where
                 Err(error) => return Ok(Err(error)),
             };
             aster_forge_logging::debug!(history, pending, "forge migration history inspected");
+            let (steps, applies) = product.select(product_history.pending());
+            // The product's refusals, before any change: on `MySQL` the Forge entries' DDL would
+            // already be committed. A run that applies no product migration has nothing to refuse.
+            if let Err(refused) =
+                run_preflight(policy.preflight, &reached, &executor, applies).await?
+            {
+                return Ok(Err(refused));
+            }
             reached.store(STEP_FORGE_ENTRIES, Ordering::Relaxed);
             plan.up(reborrow(&executor), None)
                 .instrument(aster_forge_logging::span!(
@@ -666,7 +684,7 @@ where
                 aster_forge_logging::debug!(applied = pending, "forge migrations applied");
             }
             reached.store(STEP_PRODUCT_MIGRATIONS, Ordering::Relaxed);
-            let (steps, pending) = product.steps(&M::get_pending_migrations(&executor).await?);
+            let pending = applies.len();
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the product migration step of the entry point that the lint redirects to"
@@ -716,6 +734,7 @@ where
     match result {
         Ok(result) => result,
         Err(MigrationLockError::Migration(error)) => Err(match step.load(Ordering::Relaxed) {
+            STEP_PREFLIGHT => ForgeMigrationsError::Preflight(error),
             STEP_FORGE_ENTRIES => ForgeMigrationsError::ForgeEntries(error),
             STEP_PRODUCT_MIGRATIONS => ForgeMigrationsError::ProductMigrations(error),
             STEP_FOREIGN_KEY_CHECK => match violations.get() {
@@ -728,9 +747,38 @@ where
     }
 }
 
+/// Calls the product's preflight, if it declared one, with the migrations the run applies; a run
+/// that applies none has nothing to refuse and does not call it. `Ok(Err(..))` when it refused,
+/// `Err` when one of its statements failed.
+async fn run_preflight(
+    preflight: Option<ProductPreflight>,
+    reached: &AtomicU8,
+    executor: &DatabaseExecutor<'_>,
+    applies: &[String],
+) -> Result<Result<(), ForgeMigrationsError>, DbErr> {
+    let Some(preflight) = preflight else {
+        return Ok(Ok(()));
+    };
+    if applies.is_empty() {
+        return Ok(Ok(()));
+    }
+    reached.store(STEP_PREFLIGHT, Ordering::Relaxed);
+    let applies = PendingProductMigrations::new(applies.to_vec());
+    match preflight(PreflightConnection::in_run(reborrow(executor)), &applies).await {
+        Ok(()) => {
+            aster_forge_logging::debug!("product preflight passed");
+            Ok(Ok(()))
+        }
+        Err(PreflightError::Refused(refusal)) => {
+            Ok(Err(ForgeMigrationsError::PreflightRefused(refusal)))
+        }
+        Err(PreflightError::Database(error)) => Err(error),
+    }
+}
+
 /// The same connection or transaction, borrowed again, so one lock callback can run two
 /// migrators.
-fn reborrow<'a>(executor: &'a DatabaseExecutor<'_>) -> DatabaseExecutor<'a> {
+pub(crate) fn reborrow<'a>(executor: &'a DatabaseExecutor<'_>) -> DatabaseExecutor<'a> {
     match executor {
         DatabaseExecutor::Connection(connection) => DatabaseExecutor::Connection(connection),
         DatabaseExecutor::Transaction(transaction) => DatabaseExecutor::Transaction(transaction),

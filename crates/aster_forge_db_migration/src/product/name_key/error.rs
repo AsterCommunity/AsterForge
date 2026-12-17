@@ -5,10 +5,10 @@ use std::fmt;
 use aster_forge_db::DbError;
 use sea_orm_migration::prelude::DbErr;
 
-use crate::RefusalReport;
+use crate::{RefusalReport, RefusedCheck};
 
-/// Why [`super::NameKeyColumns::check`] or [`super::NameKeyColumns::fill`] refused or failed.
-/// Every error leaves the keys as they were.
+/// Why [`super::NameKeyColumns::check`] failed, or [`super::NameKeyColumns::fill`] refused or
+/// failed. Every error leaves the keys as they were.
 ///
 /// `Display` holds no stored name. A product migration returns it as a `DbErr` with `?`: the
 /// conversion writes the full report, every listed row with its id and stored name, into
@@ -67,17 +67,10 @@ pub enum NameKeyColumnsError {
         /// The shared id.
         id: i64,
     },
-    /// Rows share a key within their scope. Every group is listed, in table order, then by its
-    /// lowest id; no key was written. Nothing is renamed automatically: the operator renames
-    /// the listed rows and starts again.
-    #[error(
-        "{} groups of rows share a name key within their scope; no key was written",
-        .collisions.len()
-    )]
-    Refused {
-        /// Every group of rows sharing a key within a scope.
-        collisions: Vec<NameKeyCollision>,
-    },
+    /// [`super::NameKeyColumns::fill`] found rows sharing a key within their scope; no key was
+    /// written. [`super::NameKeyColumns::check`] returns the same refusal as its answer.
+    #[error("{0}; no key was written")]
+    Refused(NameKeyRefusal),
     /// A statement failed. The `DbError` carries Forge's classification; its driver text stays
     /// hidden.
     #[error("filling the name keys failed in the database")]
@@ -105,7 +98,7 @@ impl From<NameKeyColumnsError> for DbErr {
             | NameKeyColumnsError::TableMissing { .. }
             | NameKeyColumnsError::ColumnMissing { .. }
             | NameKeyColumnsError::IdNotUnique { .. }
-            | NameKeyColumnsError::Refused { .. }
+            | NameKeyColumnsError::Refused(_)
             | NameKeyColumnsError::Database(
                 DbError::PastDeadline { .. } | DbError::Inferred { .. },
             )) => Self::Migration(other.report()),
@@ -114,19 +107,41 @@ impl From<NameKeyColumnsError> for DbErr {
 }
 
 impl NameKeyColumnsError {
-    /// `Display`, and for [`Self::Refused`] the listed groups as a [`RefusalReport`]: at most
-    /// [`crate::REFUSAL_REPORT_LINES`] groups and [`REPORT_ROWS`] rows of each, then how many
-    /// more the error holds. Stored names are written escaped (`{:?}`).
+    /// `Display`, and for [`Self::Refused`] the refusal's report.
     fn report(&self) -> String {
-        let Self::Refused { collisions } = self else {
-            return self.to_string();
-        };
+        match self {
+            Self::Refused(refusal) => refusal.report().into_string(),
+            other @ (Self::InvalidName { .. }
+            | Self::NoTables
+            | Self::DuplicateTable { .. }
+            | Self::DuplicateColumn { .. }
+            | Self::TableMissing { .. }
+            | Self::ColumnMissing { .. }
+            | Self::IdNotUnique { .. }
+            | Self::Database(_)) => other.to_string(),
+        }
+    }
+}
+
+/// Rows that share a name key within their scope: every group, in table order, then by its
+/// lowest id. Nothing is renamed automatically: the operator renames the listed rows with the
+/// running release and starts again. `Display` holds no stored name.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{} groups of rows share a name key within their scope", .collisions.len())]
+pub struct NameKeyRefusal {
+    /// Every group of rows sharing a key within a scope.
+    pub collisions: Vec<NameKeyCollision>,
+}
+
+/// The listed groups: at most [`crate::REFUSAL_REPORT_LINES`] groups and [`REPORT_ROWS`] rows of
+/// each, then how many more the refusal holds. Stored names are written escaped (`{:?}`).
+impl RefusedCheck for NameKeyRefusal {
+    fn report(&self) -> RefusalReport {
         RefusalReport::new(format!(
             "{self}. Rename the listed rows so that their names differ in more than case and \
              Unicode form, then start again"
         ))
-        .list("- ", collisions.iter().map(CollisionLine))
-        .into_string()
+        .list("- ", self.collisions.iter().map(CollisionLine))
     }
 }
 

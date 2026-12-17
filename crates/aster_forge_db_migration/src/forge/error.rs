@@ -7,7 +7,7 @@ use aster_forge_utils::error::OperatorDetail;
 
 use super::{
     FORGE_MIGRATION_TABLE, ForeignKeyEnforcement, ForeignKeyViolations,
-    ForgeMigrationsAssemblyError, ProductHistoryGap, UnanchoredProductHistory,
+    ForgeMigrationsAssemblyError, PreflightRefusal, ProductHistoryGap, UnanchoredProductHistory,
     UnknownProductMigrations, UpgradeFloor,
 };
 use crate::coordination::MigrationLockError;
@@ -63,6 +63,19 @@ pub enum ForgeMigrationsError {
     /// [`MigrationLockError::Timeout`] when another instance held the lock for the whole wait.
     #[error("the migration lock or its transaction failed")]
     Lock(#[source] MigrationLockError),
+    /// The product's preflight
+    /// ([`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight))
+    /// refused the upgrade: its data does not fit the pending migrations. Nothing was migrated
+    /// or changed, on any backend. `Display` names each refusal without stored values; the rows
+    /// to fix are listed in [`Self::operator_detail`].
+    #[error(
+        "the upgrade was refused before anything changed: {0}. The operator detail lists what to \
+         fix; fix it with the running release, then start the upgrade again"
+    )]
+    PreflightRefused(PreflightRefusal),
+    /// A statement of the product's preflight failed. Nothing was migrated.
+    #[error("running the product's upgrade preflight failed")]
+    Preflight(#[source] DriverError),
     /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
     /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
     /// `MigrationLockOptions::without_postgres_transaction()`); otherwise, and on `MySQL`,
@@ -169,6 +182,12 @@ pub enum ForgeMigrationsErrorKind {
     /// lost over existing tables, or (for a runtime-only verification) migrations have not run.
     /// Nothing was changed, and `Display` says what the operator does next.
     RefusedHistory,
+    /// The product's preflight refused the upgrade: rows the pending migrations cannot take
+    /// (names that collide under a new unique key, values a new rule refuses). Nothing was
+    /// changed. `Display` names no stored value, so the rows to fix are only in
+    /// [`operator_detail`](ForgeMigrationsError::operator_detail): print it to the operator's
+    /// console for this kind.
+    RefusedData,
     /// The product's own declarations or setup are wrong (the migration sets do not assemble,
     /// the upgrade floor names no product migration, an `SQLite` pool of more than one
     /// connection): a product bug, refused before the database is touched.
@@ -182,12 +201,13 @@ pub enum ForgeMigrationsErrorKind {
 }
 
 impl ForgeMigrationsErrorKind {
-    /// The stable lowercase name, for logs and metrics: `refused_history`, `misconfigured`,
-    /// `failed`.
+    /// The stable lowercase name, for logs and metrics: `refused_history`, `refused_data`,
+    /// `misconfigured`, `failed`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RefusedHistory => "refused_history",
+            Self::RefusedData => "refused_data",
             Self::Misconfigured => "misconfigured",
             Self::Failed => "failed",
         }
@@ -208,6 +228,11 @@ impl ForgeMigrationsError {
     ///             eprintln!("{error}");
     ///             true
     ///         }
+    ///         // Nothing changed; the rows to fix are only in the operator detail.
+    ///         ForgeMigrationsErrorKind::RefusedData => {
+    ///             eprintln!("{}", error.operator_detail());
+    ///             true
+    ///         }
     ///         // The cause, with driver text: the operator's console only, never a response.
     ///         ForgeMigrationsErrorKind::Misconfigured | ForgeMigrationsErrorKind::Failed => {
     ///             eprintln!("{}", error.operator_detail());
@@ -224,12 +249,14 @@ impl ForgeMigrationsError {
             | Self::UnanchoredProductHistory(_)
             | Self::UnknownProductHistory(_)
             | Self::ProductHistoryGap(_) => ForgeMigrationsErrorKind::RefusedHistory,
+            Self::PreflightRefused(_) => ForgeMigrationsErrorKind::RefusedData,
             Self::Assembly(_) | Self::UnknownUpgradeFloor(_) | Self::SqliteWriterPool { .. } => {
                 ForgeMigrationsErrorKind::Misconfigured
             }
             Self::History(_)
             | Self::UnrecordedAfterRun(_)
             | Self::Lock(_)
+            | Self::Preflight(_)
             | Self::ForgeEntries(_)
             | Self::ProductMigrations(_)
             | Self::Schema(_)

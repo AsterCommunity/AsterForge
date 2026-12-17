@@ -1,0 +1,270 @@
+//! The product's upgrade preflight (#874): the one place a product refuses an upgrade its data
+//! cannot take, under the migration lock and before anything changes.
+//!
+//! [`super::run_product_migrations`] calls the preflight a product declares with
+//! [`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight) after it
+//! classified both histories and before the first Forge entry runs. On `MySQL`, whose DDL commits
+//! statement by statement, this is the last point where a refusal leaves the database exactly as
+//! it was; on `SQLite` and `PostgreSQL` it is also the point where nothing has to be rolled back.
+//! Every refusal of one upgrade belongs here, reported together, so the operator fixes them all
+//! in one round.
+
+use std::error::Error;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+use sea_orm_migration::sea_orm::{
+    ConnectionTrait as _, DatabaseBackend, DatabaseConnection, DatabaseExecutor, DbErr,
+    QueryResult, Statement,
+};
+
+use crate::RefusalReport;
+
+/// The future a [`ProductPreflight`] returns.
+pub type PreflightFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), PreflightError>> + Send + 'a>>;
+
+/// A product's upgrade preflight, declared with
+/// [`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight).
+///
+/// It receives the run's connection, read-only ([`PreflightConnection`]), and the product
+/// migrations this run applies ([`PendingProductMigrations`]): a check runs only while the
+/// migration it guards is pending. It runs every check and collects every refusal in one
+/// [`PreflightRefusal`]; it is not called when the run applies no product migration.
+///
+/// ```ignore
+/// pub fn database_migration_lock_options() -> MigrationLockOptions {
+///     MigrationLockOptions::new(MIGRATION_LOCK_NAMESPACE).with_preflight(refusals)
+/// }
+///
+/// fn refusals<'a>(
+///     db: PreflightConnection<'a>,
+///     pending: &'a PendingProductMigrations,
+/// ) -> PreflightFuture<'a> {
+///     Box::pin(async move {
+///         let mut refusal = PreflightRefusal::new();
+///         // Pending with the migration that created the table applied: the table exists (a
+///         // history with a gap is refused before the preflight).
+///         if pending.contains(PLAYER_NAME_KEYS) && !pending.contains(FOUNDATION) {
+///             if let Some(refused) = player_names().check(&db).await? {
+///                 refusal.push(refused);
+///             }
+///         }
+///         refusal.finish()
+///     })
+/// }
+/// ```
+pub type ProductPreflight =
+    for<'a> fn(PreflightConnection<'a>, &'a PendingProductMigrations) -> PreflightFuture<'a>;
+
+/// The connection a preflight reads through: the migration run's own, under its lock.
+///
+/// **Read-only is the contract.** A preflight never writes: the run commits whatever the
+/// connection did when the preflight passes, and on `MySQL` a write is committed even when it
+/// refuses. The type keeps the usual ways to write out of reach: it has no `execute`, gives no
+/// `SchemaManager` or transaction, and is no `ConnectionTrait`, so no write helper accepts it.
+/// The text of a [`Statement`] is not checked: a statement that writes breaks the contract, and
+/// no test can detect that it did.
+pub struct PreflightConnection<'a> {
+    executor: DatabaseExecutor<'a>,
+}
+
+impl<'a> PreflightConnection<'a> {
+    /// Reads through `db`, outside a migration run: for a test of a product's own check.
+    #[must_use]
+    pub const fn new(db: &'a DatabaseConnection) -> Self {
+        Self {
+            executor: DatabaseExecutor::Connection(db),
+        }
+    }
+
+    /// The run's own connection or transaction.
+    pub(super) const fn in_run(executor: DatabaseExecutor<'a>) -> Self {
+        Self { executor }
+    }
+
+    /// The executor, for Forge's own checks (`NameKeyColumns::check`), which keep the contract.
+    #[cfg(feature = "name-key")]
+    pub(crate) const fn executor(&self) -> &DatabaseExecutor<'a> {
+        &self.executor
+    }
+
+    /// The database's backend.
+    #[must_use]
+    pub fn backend(&self) -> DatabaseBackend {
+        self.executor.get_database_backend()
+    }
+
+    /// Every row `statement` returns. `statement` reads (see the type's contract).
+    ///
+    /// # Errors
+    ///
+    /// The driver's error when the statement fails.
+    pub async fn query_all(&self, statement: Statement) -> Result<Vec<QueryResult>, DbErr> {
+        self.executor.query_all_raw(statement).await
+    }
+}
+
+/// The product migrations a run applies, in run order: every pending one, or with
+/// `testing::run_product_migrations_until` those up to its stop. Never empty: a run that applies
+/// none does not call the preflight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingProductMigrations {
+    names: Vec<String>,
+}
+
+impl PendingProductMigrations {
+    pub(super) const fn new(names: Vec<String>) -> Self {
+        Self { names }
+    }
+
+    /// Whether the run applies the migration `name`.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.iter().any(|pending| pending == name)
+    }
+
+    /// The migrations the run applies, in run order.
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+}
+
+/// One refusal a preflight check found: an error type of the check's own, which a product gets
+/// back from [`PreflightRefusal::refused`] by downcasting.
+///
+/// Its `Display` names no stored value (it reaches logs through
+/// [`ForgeMigrationsError`](crate::ForgeMigrationsError)'s `Display`); [`Self::report`] lists the
+/// refused items for the operator, stored values included, and reaches the operator only through
+/// the startup error's `operator_detail()`.
+pub trait RefusedCheck: Error + Send + Sync + 'static {
+    /// The operator's report: what was refused and how to fix it, through [`RefusalReport`].
+    fn report(&self) -> RefusalReport;
+}
+
+/// Every refusal of a preflight, in the order its checks pushed them.
+///
+/// `Display` writes each refusal's `Display`; the operator's reports are revealed only by the
+/// startup error's `operator_detail()`.
+pub struct PreflightRefusal {
+    refused: Vec<Box<dyn RefusedCheck>>,
+    reports: OperatorReports,
+}
+
+impl PreflightRefusal {
+    /// No refusal yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            refused: Vec::new(),
+            reports: OperatorReports(String::new()),
+        }
+    }
+
+    /// Adds a check's refusal.
+    pub fn push(&mut self, refused: impl RefusedCheck) {
+        if !self.refused.is_empty() {
+            self.reports.0.push('\n');
+        }
+        self.reports.0.push_str(&refused.report().into_string());
+        // Boxed: a preflight collects refusals of the checks' own types, which Forge cannot name.
+        self.refused.push(Box::new(refused));
+    }
+
+    /// `Ok` without a refusal, the refusal otherwise: the preflight's result.
+    ///
+    /// # Errors
+    ///
+    /// [`PreflightError::Refused`] when a check refused.
+    pub fn finish(self) -> Result<(), PreflightError> {
+        if self.refused.is_empty() {
+            Ok(())
+        } else {
+            Err(PreflightError::Refused(self))
+        }
+    }
+
+    /// The refusals, in order. A product gets its own type back with
+    /// `(refused as &dyn Error).downcast_ref::<T>()`.
+    pub fn refused(&self) -> impl Iterator<Item = &dyn RefusedCheck> {
+        self.refused.iter().map(AsRef::as_ref)
+    }
+
+    /// The reports of every refusal, for `operator_detail()`.
+    pub(crate) const fn reports(&self) -> &OperatorReports {
+        &self.reports
+    }
+}
+
+impl Default for PreflightRefusal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for PreflightRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreflightRefusal")
+            .field("refused", &self.refused)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for PreflightRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, refused) in self.refused.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("; ")?;
+            }
+            write!(formatter, "{refused}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The reports of a [`PreflightRefusal`], one after another: the hidden part `operator_detail()`
+/// reveals. Stored values may be in it: never for a log or a client.
+pub(crate) struct OperatorReports(String);
+
+impl fmt::Debug for OperatorReports {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("OperatorReports(..)")
+    }
+}
+
+impl fmt::Display for OperatorReports {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Error for OperatorReports {}
+
+/// Why a preflight stopped the run.
+#[derive(Debug)]
+pub enum PreflightError {
+    /// A check refused: nothing changed
+    /// ([`ForgeMigrationsError::PreflightRefused`](crate::ForgeMigrationsError::PreflightRefused)).
+    Refused(PreflightRefusal),
+    /// A statement failed
+    /// ([`ForgeMigrationsError::Preflight`](crate::ForgeMigrationsError::Preflight)).
+    Database(DbErr),
+}
+
+impl From<DbErr> for PreflightError {
+    fn from(error: DbErr) -> Self {
+        Self::Database(error)
+    }
+}
+
+/// A `NameKeyColumns::check` that failed (its refusal is its `Ok` value): as a migration reports
+/// it, the full report in `DbErr::Migration`.
+#[cfg(feature = "name-key")]
+impl From<crate::NameKeyColumnsError> for PreflightError {
+    fn from(error: crate::NameKeyColumnsError) -> Self {
+        Self::Database(DbErr::from(error))
+    }
+}

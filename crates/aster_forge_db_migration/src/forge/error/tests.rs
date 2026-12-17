@@ -18,7 +18,7 @@ const FLOOR: UpgradeFloor = UpgradeFloor::new("m20260101_000001_baseline", "v1.2
 /// `SchemaCheckError` built only by `aster_forge_db`; the exhaustive `match` in `kind` covers it.)
 #[test]
 fn every_variant_has_its_documented_kind() {
-    use ForgeMigrationsErrorKind::{Failed, Misconfigured, RefusedHistory};
+    use ForgeMigrationsErrorKind::{Failed, Misconfigured, RefusedData, RefusedHistory};
     let cases = [
         (
             ForgeMigrationsError::UnknownHistory(UnknownForgeMigrations::default()),
@@ -56,6 +56,11 @@ fn every_variant_has_its_documented_kind() {
             },
             Misconfigured,
         ),
+        (
+            ForgeMigrationsError::PreflightRefused(PreflightRefusal::new()),
+            RefusedData,
+        ),
+        (ForgeMigrationsError::Preflight(driver()), Failed),
         (ForgeMigrationsError::History(driver()), Failed),
         (
             ForgeMigrationsError::UnrecordedAfterRun(ForgeMigrationsPending::default()),
@@ -103,6 +108,10 @@ fn kind_names_are_stable() {
     assert_eq!(
         ForgeMigrationsErrorKind::Misconfigured.as_str(),
         "misconfigured"
+    );
+    assert_eq!(
+        ForgeMigrationsErrorKind::RefusedData.as_str(),
+        "refused_data"
     );
     assert_eq!(ForgeMigrationsErrorKind::Failed.as_str(), "failed");
 }

@@ -228,9 +228,9 @@ fn the_report_lists_every_group_escaped_and_display_lists_none() {
             },
         ],
     };
-    let error = NameKeyColumnsError::Refused {
+    let error = NameKeyColumnsError::Refused(NameKeyRefusal {
         collisions: vec![collision(1)],
-    };
+    });
     assert!(!error.to_string().contains("forged"));
     assert!(!format!("{error:?}").contains("forged"));
     let DbErr::Migration(report) = DbErr::from(error) else {
@@ -242,9 +242,9 @@ fn the_report_lists_every_group_escaped_and_display_lists_none() {
         "{report}"
     );
 
-    let many = NameKeyColumnsError::Refused {
+    let many = NameKeyColumnsError::Refused(NameKeyRefusal {
         collisions: (0..102).map(collision).collect(),
-    };
+    });
     let DbErr::Migration(report) = DbErr::from(many) else {
         panic!("a refusal becomes DbErr::Migration");
     };
@@ -252,7 +252,7 @@ fn the_report_lists_every_group_escaped_and_display_lists_none() {
     assert!(report.ends_with("- and 2 more"), "{report}");
 
     // A group of many rows lists the first ones and how many more.
-    let crowded = NameKeyColumnsError::Refused {
+    let crowded = NameKeyColumnsError::Refused(NameKeyRefusal {
         collisions: vec![NameKeyCollision {
             table: "files",
             scope: vec![0],
@@ -263,7 +263,7 @@ fn the_report_lists_every_group_escaped_and_display_lists_none() {
                 })
                 .collect(),
         }],
-    };
+    });
     let DbErr::Migration(report) = DbErr::from(crowded) else {
         panic!("a refusal becomes DbErr::Migration");
     };

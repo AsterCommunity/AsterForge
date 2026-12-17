@@ -159,8 +159,19 @@ as authoritative for migration coordination and schema helpers.
   byte-exact (products call it from their own migrations): always `utf8mb4_0900_bin`, never
   `utf8mb4_bin`; it keeps the column's definition from `SHOW CREATE TABLE` and refuses what it
   cannot keep before any DDL. New columns use `ddl::binary_key`.
-- `NameKeyColumns` (feature `name-key`, #474) is a product migration helper: it refuses before
-  anything changes and never renames rows; it writes keys only inside its one locked transaction.
+- **Upgrade refusals go in the product preflight (#874).** Every check that refuses an upgrade
+  because of the data (rows colliding under a new key, values a new rule refuses) runs in the one
+  hook a product declares with `MigrationLockOptions::with_preflight`: under the lock, after both
+  histories are classified and before the first Forge entry, so a refusal changes nothing on
+  any backend (on MySQL a refusal from a product migration comes after committed DDL). A Forge
+  helper that refuses an upgrade takes a `PreflightConnection` and returns its refusal as a
+  `RefusedCheck` type in `Ok(Some(..))`, never a `SchemaManager` entry point of its own.
+  `PreflightConnection` is read-only by contract and by type (no `execute`, no
+  `ConnectionTrait`); do not add a way to write through it. The hook is not called when the run
+  applies no product migration, and `testing::run_product_migrations_until` calls the same hook.
+- `NameKeyColumns` (feature `name-key`, #474) is a product migration helper: its `check` runs in
+  the preflight; it refuses before anything changes and never renames rows; it writes keys only
+  inside its one locked transaction (`fill`).
   Its container suite is the `name-key` set; its scope expressions are integers only.
 - Migration-only helpers belong here rather than in `aster_forge_db`; avoid compatibility facades
   that leave two public owners for the same API.

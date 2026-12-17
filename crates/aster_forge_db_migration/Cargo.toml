@@ -84,6 +84,14 @@ name = "product-step"
 tests = ["product_history", "sqlite_product_step"]
 checks = ["test"]
 
+# The product's upgrade preflight (#874) on SQLite (no services): it runs before any change, sees
+# the migrations its run applies, and is not called when the run applies none.
+[[package.metadata.aster-forge.test]]
+name = "preflight"
+features = ["test-support"]
+tests = ["product_preflight"]
+checks = ["test"]
+
 [[package.metadata.aster-forge.test]]
 name = "containers"
 features = ["database-container-tests"]
@@ -101,6 +109,7 @@ tests = [
     "migrate_until",
     "product_schema",
     "product_history",
+    "product_preflight",
     "requirements",
 ]
 checks = ["test"]
@@ -315,6 +324,11 @@ workspace = true
 [[test]]
 name = "migrate_until"
 path = "tests/migrate_until.rs"
+required-features = ["test-support", "sqlite"]
+
+[[test]]
+name = "product_preflight"
+path = "tests/product_preflight.rs"
 required-features = ["test-support", "sqlite"]
 
 [[test]]

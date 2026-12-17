@@ -8,7 +8,7 @@ use aster_forge_db::{DriverError, DriverStage};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{ConnectionTrait, DbErr};
 
-use super::{ForgeMigrationsError, UpgradeFloor, floor};
+use super::{ForgeMigrationsError, ProductPreflight, UpgradeFloor, floor};
 use crate::coordination::MigrationLockOptions;
 
 /// The state of the product's migration history, see [`inspect_product_history`].
@@ -69,12 +69,14 @@ pub struct UnanchoredProductHistory {
     pub markers: Vec<&'static str>,
 }
 
-/// What the product declared about its history in [`MigrationLockOptions`], the floor checked
+/// What the product declared about its upgrades in [`MigrationLockOptions`], the floor checked
 /// against its migrations.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ProductPolicy {
     floor: Option<UpgradeFloor>,
     install_markers: &'static [&'static str],
+    /// Called by the run only; [`inspect_product_history`] classifies.
+    pub(super) preflight: Option<ProductPreflight>,
 }
 
 impl ProductPolicy {
@@ -86,6 +88,7 @@ impl ProductPolicy {
         Ok(Self {
             floor: options.upgrade_floor().map(floor::known::<M>).transpose()?,
             install_markers: options.existing_install_markers(),
+            preflight: options.preflight(),
         })
     }
 }
