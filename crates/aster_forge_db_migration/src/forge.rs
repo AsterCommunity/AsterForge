@@ -748,8 +748,9 @@ where
 }
 
 /// Calls the product's preflight, if it declared one, with the migrations the run applies; a run
-/// that applies none has nothing to refuse and does not call it. `Ok(Err(..))` when it refused,
-/// `Err` when one of its statements failed.
+/// that applies none has nothing to refuse and does not call it. `Ok(Err(..))` when it refused or
+/// a check does not fit the database (`PreflightError::Unfit`), `Err` when one of its statements
+/// failed.
 async fn run_preflight(
     preflight: Option<ProductPreflight>,
     reached: &AtomicU8,

@@ -62,12 +62,16 @@ pub type ProductPreflight =
 
 /// The connection a preflight reads through: the migration run's own, under its lock.
 ///
-/// **Read-only is the contract.** A preflight never writes: on every backend the run commits what
-/// the connection wrote, whether the preflight passes or refuses; a refusal does not roll back.
+/// **Read-only is the contract.** A preflight never writes, and a refusal does not undo a write:
+/// when the preflight refuses (or a check does not fit), the run commits what the connection
+/// wrote, on every backend. Only a failure rolls it back (a preflight statement that fails, or a
+/// migration that fails after the preflight passed), and only where the run is one transaction:
+/// on `SQLite`, and on `PostgreSQL` unless `MigrationLockOptions::without_postgres_transaction()`.
+///
 /// The type keeps the usual ways to write out of reach: it has no `execute`, gives no
 /// `SchemaManager` or transaction, and is no `ConnectionTrait`, so no write helper accepts it.
-/// The text of a [`Statement`] is not checked: a statement that writes breaks the contract, and
-/// no test can detect that it did.
+/// The text of a [`Statement`] is not checked: a statement that writes breaks the contract. A test
+/// that compares the database's contents before and after a refused run finds it.
 pub struct PreflightConnection<'a> {
     executor: DatabaseExecutor<'a>,
 }
@@ -172,8 +176,8 @@ impl PreflightRefusal {
         self.refused.push(Box::new(refused));
     }
 
-    /// `Ok` without a refusal, the refusal otherwise: the preflight's result. Outside Forge it is
-    /// the only way to a [`PreflightError::Refused`], which is therefore never empty.
+    /// `Ok` without a refusal, the refusal otherwise: the preflight's result.
+    /// [`PreflightError::Refused`] is never empty.
     ///
     /// # Errors
     ///
@@ -250,7 +254,7 @@ impl Error for OperatorReports {}
 pub enum PreflightError {
     /// A check refused: nothing changed
     /// ([`ForgeMigrationsError::PreflightRefused`](crate::ForgeMigrationsError::PreflightRefused)).
-    /// A product builds it only with [`PreflightRefusal::finish`], so it is never empty:
+    /// Never empty: [`PreflightRefusal::finish`] gives it, and a product cannot write it itself:
     ///
     /// ```compile_fail,E0603
     /// use aster_forge_db_migration::{PreflightError, PreflightRefusal};
@@ -269,6 +273,10 @@ pub enum PreflightError {
     /// changed ([`ForgeMigrationsError::PreflightUnfit`](crate::ForgeMigrationsError::PreflightUnfit)).
     /// The check's own error type, which each check's conversion puts here case by case; a
     /// product gets it back by downcasting.
+    ///
+    /// Its `Display`, its `Debug` and its whole source chain write no stored value: all of them
+    /// reach logs. A failed statement is always [`Self::Database`], never wrapped in here: the
+    /// driver's text may quote a value.
     Unfit(Box<dyn Error + Send + Sync>),
 }
 

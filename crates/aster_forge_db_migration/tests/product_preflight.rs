@@ -7,8 +7,9 @@
 //! that applies no product migration does not call it, and
 //! `testing::run_product_migrations_until` passes it only the migrations its run applies.
 //!
-//! The read-only contract of `PreflightConnection` is not tested: the type offers no way to
-//! write besides the text of a statement, and nothing can tell that a statement wrote.
+//! `PreflightConnection` offers no way to write besides the text of a statement. A product's
+//! statement that writes is found as `a_refusal_changes_nothing` finds one here: by comparing the
+//! database's contents before and after a refused run.
 
 #![expect(
     clippy::wildcard_enum_match_arm,

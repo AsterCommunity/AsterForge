@@ -44,3 +44,15 @@ fn a_stored_value_is_only_in_the_operator_detail() {
         "{detail}"
     );
 }
+
+/// A failed statement is never hidden in [`PreflightError::Unfit`], whose error may reach a log.
+#[cfg(feature = "name-key")]
+#[test]
+fn a_name_key_check_that_failed_in_the_database_is_a_failed_statement() {
+    let failed = crate::NameKeyColumnsError::from(DbErr::Custom("connection lost".to_owned()));
+    let error = PreflightError::from(failed);
+    assert!(
+        matches!(&error, PreflightError::Database(DbErr::Custom(text)) if text == "connection lost"),
+        "expected the failed statement, got {error:?}"
+    );
+}

@@ -80,7 +80,9 @@ pub enum ForgeMigrationsError {
     Preflight(#[source] DriverError),
     /// A check of the product's preflight cannot run on this database as the product configured
     /// it ([`PreflightError::Unfit`](crate::PreflightError::Unfit)): the check's own error, a
-    /// product bug or a schema the release does not expect. Nothing was migrated.
+    /// product bug or a schema the release does not expect. Nothing was migrated. The check's
+    /// error writes no stored value, in `Display`, `Debug` or its source chain; a failed
+    /// statement is [`Self::Preflight`], never in here.
     #[error("a check of the product's upgrade preflight does not fit this database")]
     PreflightUnfit(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
@@ -277,7 +279,10 @@ impl ForgeMigrationsError {
     }
 
     /// The full diagnostic, with the migration's own message: the failed statement's error, a
-    /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
+    /// product migration's `DbErr`, a refused legacy import, the rows a preflight refused.
+    /// `Display` and `Debug` leave all of that out. [`Self::PreflightUnfit`] is the one variant
+    /// whose `Debug` and source show a check's own error; by its contract that error holds no
+    /// stored value.
     ///
     /// **For the operator at startup only (the console or the startup log). Never return it to a
     /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
