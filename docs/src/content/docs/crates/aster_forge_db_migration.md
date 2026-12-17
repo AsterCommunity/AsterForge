@@ -512,7 +512,7 @@ prepared.apply(manager).await?;
 
 feature `name-key`（#474）。`aster_forge_validation::name_key` 的名称键让名称在同一作用域内不区分大小写和 Unicode 形式地唯一。已有数据的产品分三步接入，第 1 步在预检钩子里，第 2、3 步在产品自己的迁移里：
 
-1. **预检**（产品的升级预检钩子里，见产品规则 9，在任何 Forge 条目和产品 migration 之前）：`NameKeyColumns::check(&PreflightConnection)` 读出每一行、计算键，同一作用域里有共享键的行就返回 `Ok(Some(NameKeyRefusal))`，列出每一组（表、作用域取值、id、存储的名称）；产品把它 `push` 进预检的 `PreflightRefusal`。不需要键列，不做任何改动，不自动改名：管理员用旧版本改名后重新启动。
+1. **预检**（产品的升级预检钩子里，见产品规则 9，在任何 Forge 条目和产品 migration 之前）：`NameKeyColumns::check(&PreflightConnection)` 读出每一行、计算键，同一作用域里有共享键的行就返回 `Ok(Some(NameKeyRefusal))`，列出每一组（表、作用域取值、id、存储的名称）；产品把它 `push` 进预检的 `PreflightRefusal`。不需要键列，不做任何改动，不自动改名：管理员改掉列出的行后重新启动，用什么工具改由产品自己的文案说明。
 2. **加列并回填**：`ddl::name_key("name_key").null()` 加一个可空的 16 字节列（MySQL `binary(16)`、PostgreSQL `bytea`、SQLite `blob(16)`，和 `NameKey` 的 sea-orm 列类型一致），然后 `NameKeyColumns::fill`。它在一个事务里挡住写入（PostgreSQL `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`，MySQL 逐行 `FOR UPDATE`，SQLite `BEGIN IMMEDIATE`），再检查一遍，只写和存储值不同的键；每条语句按 `bind_limit` 能容纳的行数，用 `VALUES` 列表按 id 关联更新（id 列需要索引；MySQL 需要 8.0.19 以上的行构造器）。拒绝或语句失败都整体回滚。重复运行不写任何东西，折叠版本变化后也用它重算键。
 3. **收紧**：产品把键列改成 `NOT NULL`，用键替换唯一索引里的名称列。
 

@@ -415,11 +415,10 @@ async fn a_refusal_changes_nothing(db: &DatabaseConnection) {
     assert_eq!(
         error.to_string(),
         "the upgrade was refused before anything changed: 2 items would collide once \
-         lowercased. The operator detail lists what to fix; fix it with the running release, \
-         then start the upgrade again"
+         lowercased. The operator detail lists what to fix; fix it, then start the upgrade again"
     );
 
-    // Fixed with the running release, the upgrade runs, the preflight passing.
+    // Fixed, the upgrade runs, the preflight passing.
     db.execute_sql("UPDATE items SET name = 'widget 2' WHERE id = 2")
         .await
         .expect("rename");

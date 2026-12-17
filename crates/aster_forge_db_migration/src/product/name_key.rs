@@ -73,7 +73,7 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NameKeyRefusal, NamedRow}
 /// ([`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight)),
 /// under the migration lock before any Forge entry or product migration runs, so a refusal
 /// leaves the database as it was on every backend, `MySQL` included. Nothing is renamed
-/// automatically: the operator renames the listed rows with the old version and starts again.
+/// automatically: the operator renames the listed rows and starts again.
 ///
 /// [`Self::fill`] does the same in one transaction that holds writers off
 /// (`LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` of every table on `PostgreSQL`, inserts

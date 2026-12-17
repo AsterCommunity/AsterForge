@@ -67,10 +67,11 @@ pub enum ForgeMigrationsError {
     /// ([`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight))
     /// refused the upgrade: its data does not fit the pending migrations. Nothing was migrated
     /// or changed, on any backend. `Display` names each refusal without stored values; the rows
-    /// to fix are listed in [`Self::operator_detail`].
+    /// to fix are listed in [`Self::operator_detail`]. The check's report says how to fix
+    /// them: only the product knows with which tool.
     #[error(
         "the upgrade was refused before anything changed: {0}. The operator detail lists what to \
-         fix; fix it with the running release, then start the upgrade again"
+         fix; fix it, then start the upgrade again"
     )]
     PreflightRefused(PreflightRefusal),
     /// A statement of the product's preflight failed in the database
