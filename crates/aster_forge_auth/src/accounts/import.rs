@@ -2,7 +2,7 @@
 //! `migrations`): [`AccountImport`], its preflight report and its fixes.
 
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db_migration::is_plain_identifier;
+use aster_forge_db_migration::{PreflightConnection, is_plain_identifier};
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm_migration::prelude::SchemaManager;
 
@@ -20,8 +20,8 @@ mod source;
 pub use error::{AccountFixError, AccountImportError};
 pub(in crate::accounts) use judge::ImportedAccount;
 pub use report::{
-    AccountFix, CredentialCount, ImportField, ImportProblem, ImportRefusal, ImportReport,
-    UnverifiedAccount,
+    AccountFix, AccountImportCheck, CredentialCount, ImportField, ImportProblem, ImportRefusal,
+    ImportRefusals, ImportReport, UnverifiedAccount,
 };
 pub use reshape::ReshapeOutcome;
 
@@ -92,7 +92,8 @@ pub enum AccountImportOutcome {
 /// "Taken" compares canonical forms: of two rows whose names differ only in case, the lower id
 /// keeps the name and the other is refused. Everything is checked before anything changes, and a
 /// refusal lists every refused value with a fix ([`ImportRefusal::proposed`]) that
-/// [`Self::fix`] applies to the legacy row. Operators run [`Self::check`] before the upgrade.
+/// [`Self::fix`] applies to the legacy row. Operators run [`Self::check`] before the upgrade, and the
+/// product's upgrade preflight runs it again, so a refused upgrade changes nothing.
 ///
 /// ```ignore
 /// // AsterDrive's adoption migration.
@@ -204,9 +205,21 @@ impl AccountImport {
     }
 
     /// What the import would do, changing nothing: every refused value with its fix, and every
-    /// account without a confirmed address. `None` when the legacy table was already moved.
-    /// Products run it from their command line before an upgrade, on a
-    /// `SchemaManager::new(&db)`, and print the report.
+    /// account without a confirmed address ([`AccountImportCheck`]). It needs no account table.
+    ///
+    /// A product runs it twice. Its command line runs it before an upgrade, on
+    /// `PreflightConnection::new(&SchemaManager::new(&db))`, and prints the report. Its upgrade
+    /// preflight (`MigrationLockOptions::with_preflight`) runs it while the migration that calls
+    /// [`Self::run`] is pending, and pushes the refusals:
+    ///
+    /// ```ignore
+    /// if pending.contains(IMPORT_ACCOUNTS) {
+    ///     match drive_users().check(&db).await? {
+    ///         AccountImportCheck::Refused(refused) => refusal.push(refused),
+    ///         AccountImportCheck::AlreadyMoved | AccountImportCheck::Importable(_) => {}
+    ///     }
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -214,22 +227,27 @@ impl AccountImport {
     /// [`AccountImportError::SourceShape`] and [`AccountImportError::TableMissing`] from the
     /// catalog; [`AccountImportError::Referenced`] once another table references accounts (as
     /// [`Self::run`] would refuse); [`AccountImportError::Database`] when a read fails. Refused
-    /// values are in the report, not an error.
+    /// values are an answer, not an error.
     pub async fn check(
         &self,
-        manager: &SchemaManager<'_>,
-    ) -> Result<Option<ImportReport>, AccountImportError> {
+        db: &PreflightConnection<'_>,
+    ) -> Result<AccountImportCheck, AccountImportError> {
         self.check_names()
             .map_err(|name| AccountImportError::InvalidName { name })?;
-        if !source::not_moved(self, manager).await? {
-            return Ok(None);
+        if !source::not_moved(self, db).await? {
+            return Ok(AccountImportCheck::AlreadyMoved);
         }
-        source::check_shape(self, manager).await?;
-        let tables = references::referencing(manager.get_connection()).await?;
+        source::check_shape(self, db).await?;
+        let tables = references::referencing(db).await?;
         if !tables.is_empty() {
             return Err(AccountImportError::Referenced { tables });
         }
-        Ok(Some(self.judge(manager).await?.report))
+        let report = self.judge(db).await?.report;
+        Ok(if report.is_importable() {
+            AccountImportCheck::Importable(report)
+        } else {
+            AccountImportCheck::Refused(ImportRefusals::new(report))
+        })
     }
 
     /// Copies the legacy users into the account table, as the type describes: checks everything
@@ -249,19 +267,20 @@ impl AccountImport {
     ) -> Result<AccountImportOutcome, AccountImportError> {
         self.check_names()
             .map_err(|name| AccountImportError::InvalidName { name })?;
-        if !source::not_moved(self, manager).await? {
+        let reads = &PreflightConnection::new(manager);
+        if !source::not_moved(self, reads).await? {
             aster_forge_logging::debug!(table = self.users, "legacy users already moved");
             return Ok(AccountImportOutcome::AlreadyMoved);
         }
         if !manager.has_table(crate::ACCOUNTS_TABLE).await? {
             return Err(AccountImportError::TargetMissing);
         }
-        source::check_shape(self, manager).await?;
-        let tables = references::referencing(manager.get_connection()).await?;
+        source::check_shape(self, reads).await?;
+        let tables = references::referencing(reads).await?;
         if !tables.is_empty() {
             return Err(AccountImportError::Referenced { tables });
         }
-        let judged = self.judge(manager).await?;
+        let judged = self.judge(reads).await?;
         if !judged.report.is_importable() {
             return Err(AccountImportError::Refused(Box::new(judged.report)));
         }
@@ -299,9 +318,8 @@ impl AccountImport {
     /// Reads and judges every legacy row.
     async fn judge(
         &self,
-        manager: &SchemaManager<'_>,
+        db: &PreflightConnection<'_>,
     ) -> Result<judge::Judged, AccountImportError> {
-        let db = manager.get_connection();
         let legacy = source::rows(self, db).await?;
         let linked = source::linked(self, db).await?;
         let credentials = source::credentials(self, db).await?;

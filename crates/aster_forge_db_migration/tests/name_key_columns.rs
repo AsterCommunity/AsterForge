@@ -256,7 +256,7 @@ async fn preflight_and_refused_fill(db: &DatabaseConnection) {
         ),
     ];
     let refusal = names()
-        .check(&PreflightConnection::new(db))
+        .check(&PreflightConnection::new(&manager))
         .await
         .expect("the check")
         .expect("duplicates");
@@ -412,7 +412,7 @@ async fn rename_and_fill(db: &DatabaseConnection) {
     }
     assert_eq!(
         names()
-            .check(&PreflightConnection::new(db))
+            .check(&PreflightConnection::new(&manager))
             .await
             .expect("the check"),
         None,
@@ -524,7 +524,7 @@ async fn refusals(db: &DatabaseConnection) {
     a_misconfigured_check_is_unfit(db).await;
     let manager = SchemaManager::new(db);
     assert!(matches!(
-        names().check(&PreflightConnection::new(db)).await,
+        names().check(&PreflightConnection::new(&manager)).await,
         Err(NameKeyColumnsError::TableMissing { table: TABLE })
     ));
     for sql in [
@@ -544,7 +544,7 @@ async fn refusals(db: &DatabaseConnection) {
     };
     for result in [
         loose()
-            .check(&PreflightConnection::new(db))
+            .check(&PreflightConnection::new(&manager))
             .await
             .map(|_| ()),
         loose().fill(&manager).await.map(|_| ()),

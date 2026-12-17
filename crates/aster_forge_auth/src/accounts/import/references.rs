@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement};
+use aster_forge_db_migration::PreflightConnection;
+use sea_orm::{DatabaseBackend, DbErr, Statement};
 
 use super::sequence::quoted;
 use crate::ACCOUNTS_TABLE;
@@ -14,8 +15,8 @@ use crate::ACCOUNTS_TABLE;
     reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds \
               later takes, which `match_same_arms` keeps from being listed twice"
 )]
-pub(super) async fn referencing(conn: &impl ConnectionTrait) -> Result<Vec<String>, DbErr> {
-    let backend = conn.get_database_backend();
+pub(super) async fn referencing(db: &PreflightConnection<'_>) -> Result<Vec<String>, DbErr> {
+    let backend = db.backend();
     let keys = match backend {
         // `regclass` prints the name as it must be written (quoted, qualified when needed).
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
@@ -41,15 +42,15 @@ pub(super) async fn referencing(conn: &impl ConnectionTrait) -> Result<Vec<Strin
         ),
     };
     let mut tables = BTreeSet::new();
-    for row in conn.query_all_raw(keys).await? {
+    for row in db.query_all(keys).await? {
         let table: String = row.try_get_by_index(0)?;
         let column: String = row.try_get_by_index(1)?;
         let (table_sql, column_sql) = match backend {
             DatabaseBackend::Postgres => (table.clone(), column),
             _ => (quoted(backend, &table), quoted(backend, &column)),
         };
-        let used = conn
-            .query_one_raw(Statement::from_string(
+        let used = db
+            .query_one(Statement::from_string(
                 backend,
                 format!("SELECT 1 FROM {table_sql} WHERE {column_sql} IS NOT NULL LIMIT 1"),
             ))

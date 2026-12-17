@@ -65,11 +65,12 @@ pub(super) async fn a_refusal_lists_every_value_and_changes_nothing(backend: Bac
     let (database, db) = open(backend, Shape::Yggdrasil).await;
     seed_refused(&db).await;
     let manager = SchemaManager::new(&db);
-    let report = import(Shape::Yggdrasil)
-        .check(&manager)
-        .await
-        .expect("check")
-        .expect("a legacy table");
+    let AccountImportCheck::Refused(refusals) =
+        check(&import(Shape::Yggdrasil), &db).await.expect("check")
+    else {
+        panic!("the check refuses");
+    };
+    let report = refusals.import_report();
     assert_eq!(
         report.refused,
         [
@@ -152,12 +153,10 @@ pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend
     seed_refused(&db).await;
     let manager = SchemaManager::new(&db);
     let import = import(Shape::Yggdrasil);
-    let report = import
-        .check(&manager)
-        .await
-        .expect("check")
-        .expect("legacy");
-    for refusal in report.refused {
+    let AccountImportCheck::Refused(refusals) = check(&import, &db).await.expect("check") else {
+        panic!("the check refuses");
+    };
+    for refusal in refusals.import_report().refused.clone() {
         let fix = refusal.proposed.unwrap_or_else(|| match refusal.field {
             ImportField::Status => AccountFix::Status(AccountStatus::Active),
             _ => AccountFix::Email(format!("fixed-{}@x.example", refusal.account)),
@@ -172,11 +171,9 @@ pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend
         Some(at(T0 + 99_000)),
         "a fix dates the row"
     );
-    let report = import
-        .check(&manager)
-        .await
-        .expect("check")
-        .expect("legacy");
+    let AccountImportCheck::Importable(report) = check(&import, &db).await.expect("check") else {
+        panic!("every row is fixed");
+    };
     assert!(report.is_importable(), "{:?}", report.refused);
     import.run(&manager).await.expect("import");
     let store = store(&db).await;
@@ -327,11 +324,10 @@ const NAME_64: &str = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu
 /// any database access, and a lowercase name of 63 bytes is a name.
 pub(super) async fn configured_names_are_plain_lowercase_identifiers(backend: Backend) {
     let (database, db) = open(backend, Shape::Drive).await;
-    let manager = SchemaManager::new(&db);
     for name in ["1users", "Users", "users\"", NAME_64] {
         assert!(
             matches!(
-                AccountImport::new(name, POLICY).check(&manager).await,
+                check(&AccountImport::new(name, POLICY), &db).await,
                 Err(AccountImportError::InvalidName { name: refused }) if refused == name
             ),
             "{name:?} is refused"
@@ -339,9 +335,7 @@ pub(super) async fn configured_names_are_plain_lowercase_identifiers(backend: Ba
     }
     assert!(
         !matches!(
-            AccountImport::new(&NAME_64[1..], POLICY)
-                .check(&manager)
-                .await,
+            check(&AccountImport::new(&NAME_64[1..], POLICY), &db).await,
             Err(AccountImportError::InvalidName { .. })
         ),
         "63 lowercase bytes are a name"

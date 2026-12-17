@@ -165,7 +165,8 @@ as authoritative for migration coordination and schema helpers.
   histories are classified and before the first Forge entry, so a refusal changes nothing on
   any backend (on MySQL a refusal from a product migration comes after committed DDL). A Forge
   helper that refuses an upgrade takes a `PreflightConnection` and returns its refusal as a
-  `RefusedCheck` type in `Ok(Some(..))`, never a `SchemaManager` entry point of its own. Its
+  `RefusedCheck` type in its `Ok` answer (`NameKeyColumns::check`, `aster_forge_auth`'s
+  `AccountImport::check`), never a `SchemaManager` entry point of its own. Its
   error converts into `PreflightError` with an exhaustive `match`: a failed statement is
   `Database`, a configuration or schema that does not fit is `Unfit` (its own error, boxed),
   never a `DbErr` carrying text.

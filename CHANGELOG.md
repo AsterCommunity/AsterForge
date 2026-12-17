@@ -2358,6 +2358,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`AccountImport::check` runs in the upgrade preflight (breaking, `aster_forge_auth`, #875)** —
+  - `check(&PreflightConnection) -> Result<AccountImportCheck, AccountImportError>` replaces
+    `check(&SchemaManager) -> Result<Option<ImportReport>, AccountImportError>`.
+    `AccountImportCheck::{AlreadyMoved, Importable(ImportReport), Refused(ImportRefusals)}`:
+    `None` is `AlreadyMoved`, and a report that refuses values is now `Refused`.
+  - `ImportRefusals` implements `RefusedCheck`, so a product pushes it into its
+    `PreflightRefusal`; `import_report()` gives the whole `ImportReport`, which a command line
+    prints. `AccountImportError` converts into `PreflightError`. `run` and `fix` are unchanged.
+  - `PreflightConnection` (`aster_forge_db_migration`) gains `query_one`, `has_table` and
+    `has_column`, and `new(&SchemaManager)` for a check outside a run, such as a command line's.
+
 - **Upgrade refusals move to the preflight (breaking, `aster_forge_db_migration`, #874)** —
   - `ForgeMigrationsErrorKind` has a fourth kind, `RefusedData` (`refused_data`), for
     `PreflightRefused`: nothing changed, and the rows to fix are only in `operator_detail()`. A

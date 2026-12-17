@@ -128,11 +128,11 @@ pub(super) async fn unconfirmed_accounts_are_listed(backend: Backend) {
     credential(&db, "external_auth_identities", 2).await;
     credential(&db, "passkeys", 2).await;
     credential(&db, "passkeys", 1).await;
-    let report = import(Shape::Drive)
-        .check(&SchemaManager::new(&db))
-        .await
-        .expect("check")
-        .expect("a legacy table");
+    let AccountImportCheck::Importable(report) =
+        check(&import(Shape::Drive), &db).await.expect("check")
+    else {
+        panic!("a legacy table the import takes");
+    };
     assert!(report.is_importable());
     assert_eq!(report.accounts, 3);
     let listed: Vec<_> = report
@@ -318,12 +318,9 @@ pub(super) async fn a_moved_table_is_left_alone(backend: Backend) {
         import(Shape::Drive).run(&manager).await.expect("run"),
         AccountImportOutcome::AlreadyMoved
     );
-    assert!(
-        import(Shape::Drive)
-            .check(&manager)
-            .await
-            .expect("check")
-            .is_none()
+    assert_eq!(
+        check(&import(Shape::Drive), &db).await.expect("check"),
+        AccountImportCheck::AlreadyMoved
     );
     assert_eq!(
         account(&store(&db).await, &db, 1).await.username(),
