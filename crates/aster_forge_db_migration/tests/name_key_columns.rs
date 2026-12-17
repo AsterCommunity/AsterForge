@@ -5,7 +5,9 @@
 //! differs; the filled key column holds a unique index that refuses a case- or form-only
 //! duplicate in the same scope and nowhere else; `NameKey` reads and writes as an entity field
 //! of a model that derives `serde` as the products' do; a writer waits while `fill` holds the
-//! table (`PostgreSQL`, `MySQL`); and an id column that repeats is refused.
+//! table (`PostgreSQL`, `MySQL`); and an id column that repeats is refused. The preflight runs in
+//! a product's upgrade preflight (#874): the run is refused with the check's report, its rows
+//! only in the operator detail.
 
 #![expect(
     clippy::wildcard_enum_match_arm,
@@ -18,7 +20,10 @@
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::{
-    NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyTable, ddl,
+    ForgeMigrations, ForgeMigrationsError, ForgeMigrationsErrorKind, MigrationLockOptions,
+    NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyRefusal, NameKeyTable,
+    PendingProductMigrations, PreflightConnection, PreflightFuture, PreflightRefusal, RefusedCheck,
+    ddl, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
@@ -180,11 +185,9 @@ fn key(name: &str) -> NameKey {
     FoldedName::new(name).key()
 }
 
-fn refused_groups(error: NameKeyColumnsError) -> Vec<(Vec<i64>, Vec<i64>, Vec<String>)> {
-    let NameKeyColumnsError::Refused { collisions } = error else {
-        panic!("expected a refusal, got {error:?}");
-    };
-    collisions
+fn refused_groups(refusal: NameKeyRefusal) -> Vec<(Vec<i64>, Vec<i64>, Vec<String>)> {
+    refusal
+        .collisions
         .into_iter()
         .map(|collision| {
             assert_eq!(collision.table, TABLE);
@@ -252,14 +255,142 @@ async fn preflight_and_refused_fill(db: &DatabaseConnection) {
             vec!["\u{131}ndex".to_owned(), "INDEX".to_owned()],
         ),
     ];
-    let error = names().check(&manager).await.expect_err("duplicates");
-    assert_eq!(refused_groups(error), expected);
+    let refusal = names()
+        .check(&PreflightConnection::new(db))
+        .await
+        .expect("the check")
+        .expect("duplicates");
+    the_preflight_hook_refuses(db, &refusal).await;
+    assert_eq!(refused_groups(refusal), expected);
 
     // The fill refuses the same and writes no key.
     add_key_column(db).await;
     let error = names().fill(&manager).await.expect_err("duplicates");
-    assert_eq!(refused_groups(error), expected);
+    let NameKeyColumnsError::Refused(refusal) = error else {
+        panic!("expected a refusal, got {error:?}");
+    };
+    assert_eq!(refused_groups(refusal), expected);
     assert!(all(db).await.iter().all(|row| row.name_key.is_none()));
+}
+
+/// The product migration the preflight below guards: it would add the key column.
+struct AddNameKeys;
+
+impl MigrationName for AddNameKeys {
+    fn name(&self) -> &'static str {
+        "m20270101_000001_add_name_keys"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for AddNameKeys {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        names().fill(manager).await?;
+        Ok(())
+    }
+}
+
+struct Product;
+
+impl MigratorTrait for Product {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(AddNameKeys)]
+    }
+}
+
+/// A product's preflight, as `AsterYggdrasil` writes it: the check while its migration is
+/// pending, its refusal pushed with the others.
+fn preflight<'a>(
+    db: PreflightConnection<'a>,
+    pending: &'a PendingProductMigrations,
+) -> PreflightFuture<'a> {
+    Box::pin(async move {
+        let mut refusal = PreflightRefusal::new();
+        if pending.contains("m20270101_000001_add_name_keys")
+            && let Some(refused) = names().check(&db).await?
+        {
+            refusal.push(refused);
+        }
+        refusal.finish()
+    })
+}
+
+/// A preflight whose check is configured with a name that is no identifier.
+fn misconfigured<'a>(
+    db: PreflightConnection<'a>,
+    _pending: &'a PendingProductMigrations,
+) -> PreflightFuture<'a> {
+    Box::pin(async move {
+        let mut refusal = PreflightRefusal::new();
+        let check = NameKeyColumns::new().table(NameKeyTable::new("bad-name", "id", "name", "key"));
+        if let Some(refused) = check.check(&db).await? {
+            refusal.push(refused);
+        }
+        refusal.finish()
+    })
+}
+
+/// A check that does not fit the database is the product's misconfiguration, typed, not a failed
+/// statement: `PreflightUnfit`, of kind `Misconfigured`, holding the check's own error.
+async fn a_misconfigured_check_is_unfit(db: &DatabaseConnection) {
+    let error = run_product_migrations::<Product>(
+        db,
+        ForgeMigrations::new(),
+        &MigrationLockOptions::new("name-key-preflight").with_preflight(misconfigured),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("the check does not fit");
+    let ForgeMigrationsError::PreflightUnfit(unfit) = &error else {
+        panic!("expected the check's misconfiguration, got {error:?}");
+    };
+    assert!(
+        matches!(
+            unfit.downcast_ref::<NameKeyColumnsError>(),
+            Some(NameKeyColumnsError::InvalidName { name: "bad-name" })
+        ),
+        "{unfit:?}"
+    );
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::Misconfigured);
+}
+
+/// The run calls the preflight before anything changes and is refused with the check's
+/// `expected` refusal: neither `Display` nor `Debug` names a stored name, and the operator detail
+/// is the check's report, which lists the rows.
+async fn the_preflight_hook_refuses(db: &DatabaseConnection, expected: &NameKeyRefusal) {
+    let error = run_product_migrations::<Product>(
+        db,
+        ForgeMigrations::new(),
+        &MigrationLockOptions::new("name-key-preflight").with_preflight(preflight),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("the preflight refuses");
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::RefusedData);
+    assert!(
+        matches!(error, ForgeMigrationsError::PreflightRefused(_)),
+        "expected the preflight's refusal, got {error:?}"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("REPORT.PDF"), "{text}");
+    }
+    let detail = error.operator_detail().to_string();
+    assert!(detail.contains("id 2 (\"REPORT.PDF\")"), "{detail}");
+    assert!(
+        detail.ends_with(&expected.report().into_string()),
+        "{detail}"
+    );
+    assert!(
+        !SchemaManager::new(db)
+            .has_table("seaql_migrations")
+            .await
+            .expect("table check"),
+        "nothing was created"
+    );
 }
 
 /// Renamed by the operator, the fill writes every key.
@@ -279,7 +410,14 @@ async fn rename_and_fill(db: &DatabaseConnection) {
         row.name = Set(name.to_owned());
         row.update(db).await.expect("rename");
     }
-    names().check(&manager).await.expect("no duplicates left");
+    assert_eq!(
+        names()
+            .check(&PreflightConnection::new(db))
+            .await
+            .expect("the check"),
+        None,
+        "no duplicates left"
+    );
     assert_eq!(
         names().fill(&manager).await.expect("fill"),
         NameKeyFill { written_rows: 10 }
@@ -383,9 +521,10 @@ async fn many_rows(db: &DatabaseConnection) {
 /// A missing table is refused before anything reads rows, and an id column that repeats before
 /// any key is written.
 async fn refusals(db: &DatabaseConnection) {
+    a_misconfigured_check_is_unfit(db).await;
     let manager = SchemaManager::new(db);
     assert!(matches!(
-        names().check(&manager).await,
+        names().check(&PreflightConnection::new(db)).await,
         Err(NameKeyColumnsError::TableMissing { table: TABLE })
     ));
     for sql in [
@@ -404,7 +543,10 @@ async fn refusals(db: &DatabaseConnection) {
         ))
     };
     for result in [
-        loose().check(&manager).await,
+        loose()
+            .check(&PreflightConnection::new(db))
+            .await
+            .map(|_| ()),
         loose().fill(&manager).await.map(|_| ()),
     ] {
         assert!(

@@ -37,9 +37,12 @@ pub enum MigrateUntilError {
 /// writes rows in the old shape, then finishes with `run_product_migrations` and asserts the
 /// result.
 ///
-/// It is the production run, not a second path: the same cross-process lock, the Forge entries
-/// first (all of them), the history check under the lock and the schema check after it. Only the
-/// product step stops early, at the pending migrations before `stop`'s migration
+/// It is the production run, not a second path: the same cross-process lock, the product's
+/// preflight ([`MigrationLockOptions::with_preflight`]), the Forge entries before the product's
+/// migrations (all of them), the history check under the lock and the schema check after it. The
+/// preflight gets only the product migrations up to the stop, and is not called when there are
+/// none, so a check runs only when the stop lets the migration it guards run. Only the product
+/// step stops early, at the pending migrations before `stop`'s migration
 /// ([`ProductMigrationStop::Before`]) or through it ([`ProductMigrationStop::Through`]). The stop
 /// names a migration, so a migration added later never shifts it the way a step count would.
 ///
