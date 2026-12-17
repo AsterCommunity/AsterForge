@@ -133,7 +133,6 @@ pub(super) async fn unconfirmed_accounts_are_listed(backend: Backend) {
     else {
         panic!("a legacy table the import takes");
     };
-    assert!(report.is_importable());
     assert_eq!(report.accounts, 3);
     let listed: Vec<_> = report
         .unverified

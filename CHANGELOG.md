@@ -2362,7 +2362,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   - `check(&PreflightConnection) -> Result<AccountImportCheck, AccountImportError>` replaces
     `check(&SchemaManager) -> Result<Option<ImportReport>, AccountImportError>`.
     `AccountImportCheck::{AlreadyMoved, Importable(ImportReport), Refused(ImportRefusals)}`:
-    `None` is `AlreadyMoved`, and a report that refuses values is now `Refused`.
+    `None` is `AlreadyMoved`, and a report that refuses values is now `Refused`, so
+    `ImportReport::is_importable` is no longer public.
   - `ImportRefusals` implements `RefusedCheck`, so a product pushes it into its
     `PreflightRefusal`; `import_report()` gives the whole `ImportReport`, which a command line
     prints. `AccountImportError` converts into `PreflightError`. `run` and `fix` are unchanged.

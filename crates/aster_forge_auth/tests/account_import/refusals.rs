@@ -171,10 +171,11 @@ pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend
         Some(at(T0 + 99_000)),
         "a fix dates the row"
     );
-    let AccountImportCheck::Importable(report) = check(&import, &db).await.expect("check") else {
-        panic!("every row is fixed");
-    };
-    assert!(report.is_importable(), "{:?}", report.refused);
+    let checked = check(&import, &db).await.expect("check");
+    assert!(
+        matches!(checked, AccountImportCheck::Importable(_)),
+        "every row is fixed: {checked:?}"
+    );
     import.run(&manager).await.expect("import");
     let store = store(&db).await;
     assert_eq!(account(&store, &db, 2).await.username(), "carol-2");

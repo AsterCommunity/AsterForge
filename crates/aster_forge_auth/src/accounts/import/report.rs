@@ -273,9 +273,8 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
-    /// Whether the import would run.
-    #[must_use]
-    pub fn is_importable(&self) -> bool {
+    /// Whether the import would run: what [`AccountImportCheck`] tells a product.
+    pub(super) fn is_importable(&self) -> bool {
         self.refused.is_empty()
     }
 }
