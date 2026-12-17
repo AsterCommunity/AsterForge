@@ -178,7 +178,7 @@ let ready = run_product_migrations::<Migrator>(
    - 历史里有产品 migrator 不认识的版本（更新的或另一个构建迁移过）：`UnknownProductHistory { unknown }`。“不认识”就是不在 `M::migrations()` 里，下限之前的也一样：sea-orm 的产品步骤本来就拒绝列表里没有的已应用版本（“migration file is missing”），这里只是把同一个拒绝提前到 Forge 条目之前，并给出类型化的错误。所以产品从列表里删掉旧 migration（压缩成新的 baseline）时，带着这些旧版本记录的库会被拒绝；规则 6 的下限要选在产品仍然保留的 migration 上。
    - 历史缺少排在已记录 migration 之前的 migration（不是这个产品写出的历史）：`ProductHistoryGap { missing }`。
    读历史或 catalog 失败是 `ProductHistory(DriverError)`；下限不在 `M::migrations()` 里时在访问数据库之前返回 `UnknownUpgradeFloor`。
-9. **升级预检**（#874）：产品因为数据而拒绝升级的检查（例如在新的唯一键下会冲突的行）**全部放在这一个钩子里**。用 `MigrationLockOptions::with_preflight(preflight)` 声明一次，`preflight` 是函数指针 `ProductPreflight`（`for<'a> fn(PreflightConnection<'a>, &'a PendingProductMigrations) -> PreflightFuture<'a>`）。`run_product_migrations` 在锁内、两次历史判定之后、第一个 Forge 条目之前调用它；这次运行不应用任何产品 migration 时不调用。`PendingProductMigrations` 是这次运行要应用的产品 migration（按运行顺序；`testing::run_product_migrations_until` 走同一个钩子，只给出停止点之前的那些），产品只在它守护的 migration 待执行时才做对应检查（`contains(name)`）。预检里每个检查都跑完，把各自的拒绝 `push` 进同一个 `PreflightRefusal`，最后 `finish()`：有拒绝就是 `ForgeMigrationsError::PreflightRefused`，什么都没改，SQLite、PostgreSQL、MySQL 都一样（MySQL 上 DDL 逐条提交，在这之后再拒绝就已经晚了）。拒绝是产品自己的类型：实现 `RefusedCheck`（`std::error::Error` 加上 `report() -> RefusalReport`），`Display` 不写存储的值；`report()` 列出要修的行，只通过 `operator_detail()` 给运维。产品用 `refusal.refused()` 拿回各项，再 `downcast_ref::<自己的类型>()`。预检里的语句失败是 `ForgeMigrationsError::Preflight(DriverError)`。**只读是契约**：`PreflightConnection` 没有 `execute`，不给 `SchemaManager` 或事务，也不实现 `ConnectionTrait`，任何写入 helper 都收不下它；但 `query_all(Statement)` 的 SQL 文本不受检查，写入的语句违反契约，测试也无法发现。`NameKeyColumns::check` 只收 `PreflightConnection`，就是在这里调用的。
+9. **升级预检**（#874）：产品因为数据而拒绝升级的检查（例如在新的唯一键下会冲突的行）**全部放在这一个钩子里**。用 `MigrationLockOptions::with_preflight(preflight)` 声明一次，`preflight` 是函数指针 `ProductPreflight`（`for<'a> fn(PreflightConnection<'a>, &'a PendingProductMigrations) -> PreflightFuture<'a>`）。`run_product_migrations` 在锁内、两次历史判定之后、第一个 Forge 条目之前调用它；这次运行不应用任何产品 migration 时不调用。`PendingProductMigrations` 是这次运行要应用的产品 migration（按运行顺序；`testing::run_product_migrations_until` 走同一个钩子，只给出停止点之前的那些），产品只在它守护的 migration 待执行时才做对应检查（`contains(name)`）。预检里每个检查都跑完，把各自的拒绝 `push` 进同一个 `PreflightRefusal`，最后 `finish()`：有拒绝就是 `ForgeMigrationsError::PreflightRefused`，什么都没改，SQLite、PostgreSQL、MySQL 都一样（MySQL 上 DDL 逐条提交，在这之后再拒绝就已经晚了）。拒绝是产品自己的类型：实现 `RefusedCheck`（`std::error::Error` 加上 `report() -> RefusalReport`），`Display` 不写存储的值；`report()` 列出要修的行，只通过 `operator_detail()` 给运维。产品用 `refusal.refused()` 拿回各项，再 `downcast_ref::<自己的类型>()`。预检里的语句失败是 `ForgeMigrationsError::Preflight(DriverError)`。检查本身不适合这个库（名字不是标识符、要读的表或列不存在、id 重复这类产品 bug 或意外的 schema，不是要运维改的行）时，检查自己的错误类型按变体放进 `PreflightError::Unfit`，结果是 `ForgeMigrationsError::PreflightUnfit`（`Misconfigured`），产品可以 downcast 回原类型；各检查的转换都是穷举 `match`，不经过 `DbErr` 文本。**只读是契约**：`PreflightConnection` 没有 `execute`，不给 `SchemaManager` 或事务，也不实现 `ConnectionTrait`，任何写入 helper 都收不下它；但 `query_all(Statement)` 的 SQL 文本不受检查，写入的语句违反契约，测试也无法发现。`NameKeyColumns::check` 只收 `PreflightConnection`，就是在这里调用的。
 
 ```rust
 pub fn lock_options() -> MigrationLockOptions {
@@ -223,7 +223,7 @@ fn refusals<'a>(
 - `UnknownUpgradeFloor(UpgradeFloor)` / `BelowUpgradeFloor(UpgradeFloor)`：见产品规则 6。
 - `ProductHistory(DriverError)` / `UnanchoredProductHistory(UnanchoredProductHistory)` / `UnknownProductHistory(UnknownProductMigrations)` / `ProductHistoryGap(ProductHistoryGap)`：见产品规则 8。
 - `SqliteWriterPool { max_connections }` / `SqliteForeignKeys(DriverError)` / `SqliteForeignKeyState { requested }` / `ForeignKeyViolations(ForeignKeyViolations)`：见产品规则 7。
-- `PreflightRefused(PreflightRefusal)` / `Preflight(DriverError)`：见产品规则 9。
+- `PreflightRefused(PreflightRefusal)` / `Preflight(DriverError)` / `PreflightUnfit(Box<dyn Error + Send + Sync>)`：见产品规则 9。
 
 **按分类处理，不要罗列变体**（#431）：`ForgeMigrationsError::kind()` 返回 `ForgeMigrationsErrorKind`，Forge 在一个穷举 `match` 里给每个变体分类，新增变体不分类就编译不过，产品不用跟着改：
 
@@ -231,7 +231,7 @@ fn refusals<'a>(
 | --- | --- | --- | --- |
 | `RefusedHistory` | `UnknownHistory`、`BelowUpgradeFloor`、`UnanchoredProductHistory`、`UnknownProductHistory`、`ProductHistoryGap` | 数据库的历史不是这次调用能迁移或使用的；什么都没改 | 把 `Display` 给运维（它写明下一步做什么），校验类错误 |
 | `RefusedData` | `PreflightRefused` | 产品的预检拒绝了升级：数据不符合待执行的 migration；什么都没改 | 要修的行只在 `operator_detail()` 里（`Display` 不写存储的值）：把它打到运维控制台，校验类错误 |
-| `Misconfigured` | `Assembly`、`UnknownUpgradeFloor`、`SqliteWriterPool` | 产品自己的声明或设置错了；在碰数据库之前拒绝 | 产品 bug：`operator_detail()` 只进运维通道 |
+| `Misconfigured` | `Assembly`、`UnknownUpgradeFloor`、`SqliteWriterPool`、`PreflightUnfit` | 产品自己的声明或设置错了，或不适合这个库；任何改动之前拒绝 | 产品 bug：`operator_detail()` 只进运维通道 |
 | `Failed` | `History`、`UnrecordedAfterRun`、`Lock`、`Preflight`、`ForgeEntries`、`ProductMigrations`、`Schema`、`ProductHistory`、`SqliteForeignKeys`、`SqliteForeignKeyState`、`ForeignKeyViolations` | 数据库或迁移失败；已应用了什么见各变体说明 | `operator_detail()` 只进运维通道，产品错误只带 `Display` |
 
 `run_product_migrations` 最后在锁内复核 Forge 历史：运行之后还有条目没记录，说明某个条目没有记录自己，这是 `UnrecordedAfterRun`（`Failed`，本次运行已提交）。

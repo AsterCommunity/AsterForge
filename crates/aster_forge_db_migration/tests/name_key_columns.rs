@@ -315,6 +315,47 @@ fn preflight<'a>(
     })
 }
 
+/// A preflight whose check is configured with a name that is no identifier.
+fn misconfigured<'a>(
+    db: PreflightConnection<'a>,
+    _pending: &'a PendingProductMigrations,
+) -> PreflightFuture<'a> {
+    Box::pin(async move {
+        let mut refusal = PreflightRefusal::new();
+        let check = NameKeyColumns::new().table(NameKeyTable::new("bad-name", "id", "name", "key"));
+        if let Some(refused) = check.check(&db).await? {
+            refusal.push(refused);
+        }
+        refusal.finish()
+    })
+}
+
+/// A check that does not fit the database is the product's misconfiguration, typed, not a failed
+/// statement: `PreflightUnfit`, of kind `Misconfigured`, holding the check's own error.
+async fn a_misconfigured_check_is_unfit(db: &DatabaseConnection) {
+    let error = run_product_migrations::<Product>(
+        db,
+        ForgeMigrations::new(),
+        &MigrationLockOptions::new("name-key-preflight").with_preflight(misconfigured),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("the check does not fit");
+    let ForgeMigrationsError::PreflightUnfit(unfit) = &error else {
+        panic!("expected the check's misconfiguration, got {error:?}");
+    };
+    assert!(
+        matches!(
+            unfit.downcast_ref::<NameKeyColumnsError>(),
+            Some(NameKeyColumnsError::InvalidName { name: "bad-name" })
+        ),
+        "{unfit:?}"
+    );
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::Misconfigured);
+}
+
 /// The run calls the preflight before anything changes: its refusal comes back as the product
 /// pushed it, `Display` names no stored name, and the operator detail lists the rows.
 async fn the_preflight_hook_refuses(
@@ -487,6 +528,7 @@ async fn many_rows(db: &DatabaseConnection) {
 /// A missing table is refused before anything reads rows, and an id column that repeats before
 /// any key is written.
 async fn refusals(db: &DatabaseConnection) {
+    a_misconfigured_check_is_unfit(db).await;
     let manager = SchemaManager::new(db);
     assert!(matches!(
         names().check(&PreflightConnection::new(db)).await,

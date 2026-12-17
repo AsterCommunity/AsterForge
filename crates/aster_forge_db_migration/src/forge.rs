@@ -772,6 +772,7 @@ async fn run_preflight(
         Err(PreflightError::Refused(refusal)) => {
             Ok(Err(ForgeMigrationsError::PreflightRefused(refusal)))
         }
+        Err(PreflightError::Unfit(error)) => Ok(Err(ForgeMigrationsError::PreflightUnfit(error))),
         Err(PreflightError::Database(error)) => Err(error),
     }
 }

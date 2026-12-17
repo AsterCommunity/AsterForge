@@ -99,7 +99,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   of the check's own implementing `RefusedCheck`, into one `PreflightRefusal`. A refusal is
   `ForgeMigrationsError::PreflightRefused` with nothing changed on SQLite, PostgreSQL and MySQL;
   `Display` names no stored value and `operator_detail()` lists each check's `RefusalReport`. A
-  failed statement in it is `ForgeMigrationsError::Preflight(DriverError)`.
+  failed statement in it is `ForgeMigrationsError::Preflight(DriverError)`; a check that does not
+  fit the database (a name that is no identifier, a missing table or column) is
+  `PreflightError::Unfit` holding the check's own error, reported as
+  `ForgeMigrationsError::PreflightUnfit` (`Misconfigured`).
 
 - **`aster_forge_db::check_server` (#866)** — the server check of `DatabaseOpen::open`, public:
   `check_server(&DatabaseConnection) -> Result<(), DbOpenError>` refuses a server Forge does not
@@ -2351,8 +2354,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     `PreflightRefused`: nothing changed, and the rows to fix are only in `operator_detail()`. A
     product that matches the kinds adds the arm (AsterYggdrasil's `src/db/runtime.rs:114`
     `migration_error`); AsterDrive does not match them.
-  - `ForgeMigrationsError` has the variants `PreflightRefused(PreflightRefusal)` and
-    `Preflight(DriverError)`.
+  - `ForgeMigrationsError` has the variants `PreflightRefused(PreflightRefusal)`,
+    `Preflight(DriverError)` and `PreflightUnfit(Box<dyn Error + Send + Sync>)`.
   - `NameKeyColumns::check(&PreflightConnection) -> Result<Option<NameKeyRefusal>,
     NameKeyColumnsError>` replaces `check(&SchemaManager) -> Result<(), NameKeyColumnsError>`:
     it runs in the preflight, and the collisions are its `Some` answer. `NameKeyColumnsError::

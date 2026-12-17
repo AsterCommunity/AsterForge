@@ -61,6 +61,10 @@ fn every_variant_has_its_documented_kind() {
             RefusedData,
         ),
         (ForgeMigrationsError::Preflight(driver()), Failed),
+        (
+            ForgeMigrationsError::PreflightUnfit(Box::new(driver())),
+            Misconfigured,
+        ),
         (ForgeMigrationsError::History(driver()), Failed),
         (
             ForgeMigrationsError::UnrecordedAfterRun(ForgeMigrationsPending::default()),

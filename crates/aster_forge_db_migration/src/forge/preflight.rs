@@ -252,6 +252,13 @@ pub enum PreflightError {
     /// A statement failed
     /// ([`ForgeMigrationsError::Preflight`](crate::ForgeMigrationsError::Preflight)).
     Database(DbErr),
+    /// A check cannot run on this database as the product configured it: a name that is no
+    /// identifier, a table or column it reads is missing, ids that repeat, or another state the
+    /// release does not expect. A product bug or an unexpected schema, not rows to fix; nothing
+    /// changed ([`ForgeMigrationsError::PreflightUnfit`](crate::ForgeMigrationsError::PreflightUnfit)).
+    /// The check's own error type, which each check's conversion puts here case by case; a
+    /// product gets it back by downcasting.
+    Unfit(Box<dyn Error + Send + Sync>),
 }
 
 impl From<DbErr> for PreflightError {
@@ -260,11 +267,27 @@ impl From<DbErr> for PreflightError {
     }
 }
 
-/// A `NameKeyColumns::check` that failed (its refusal is its `Ok` value): as a migration reports
-/// it, the full report in `DbErr::Migration`.
+/// A `NameKeyColumns::check` that failed (its refusal is its `Ok` value): a failed statement is
+/// [`PreflightError::Database`], a configuration or table that does not fit is
+/// [`PreflightError::Unfit`], and `fill`'s refusal (which `check` never returns) a refusal.
 #[cfg(feature = "name-key")]
 impl From<crate::NameKeyColumnsError> for PreflightError {
     fn from(error: crate::NameKeyColumnsError) -> Self {
-        Self::Database(DbErr::from(error))
+        use crate::NameKeyColumnsError as E;
+        match error {
+            database @ E::Database(_) => Self::Database(DbErr::from(database)),
+            E::Refused(refused) => {
+                let mut refusal = PreflightRefusal::new();
+                refusal.push(refused);
+                Self::Refused(refusal)
+            }
+            unfit @ (E::InvalidName { .. }
+            | E::NoTables
+            | E::DuplicateTable { .. }
+            | E::DuplicateColumn { .. }
+            | E::TableMissing { .. }
+            | E::ColumnMissing { .. }
+            | E::IdNotUnique { .. }) => Self::Unfit(Box::new(unfit)),
+        }
     }
 }

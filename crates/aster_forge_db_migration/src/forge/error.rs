@@ -76,6 +76,11 @@ pub enum ForgeMigrationsError {
     /// A statement of the product's preflight failed. Nothing was migrated.
     #[error("running the product's upgrade preflight failed")]
     Preflight(#[source] DriverError),
+    /// A check of the product's preflight cannot run on this database as the product configured
+    /// it ([`PreflightError::Unfit`](crate::PreflightError::Unfit)): the check's own error, a
+    /// product bug or a schema the release does not expect. Nothing was migrated.
+    #[error("a check of the product's upgrade preflight does not fit this database")]
+    PreflightUnfit(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
     /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
     /// `MigrationLockOptions::without_postgres_transaction()`); otherwise, and on `MySQL`,
@@ -188,9 +193,10 @@ pub enum ForgeMigrationsErrorKind {
     /// [`operator_detail`](ForgeMigrationsError::operator_detail): print it to the operator's
     /// console for this kind.
     RefusedData,
-    /// The product's own declarations or setup are wrong (the migration sets do not assemble,
-    /// the upgrade floor names no product migration, an `SQLite` pool of more than one
-    /// connection): a product bug, refused before the database is touched.
+    /// The product's own declarations or setup are wrong, or do not fit the database (the
+    /// migration sets do not assemble, the upgrade floor names no product migration, an `SQLite`
+    /// pool of more than one connection, a preflight check configured for tables or columns the
+    /// database does not have): a product bug, refused before anything changes.
     Misconfigured,
     /// The database or a migration failed: reading the history, the lock, running a migration,
     /// verifying the schema or the history it wrote, or the `SQLite` foreign-key checks. What was
@@ -250,9 +256,10 @@ impl ForgeMigrationsError {
             | Self::UnknownProductHistory(_)
             | Self::ProductHistoryGap(_) => ForgeMigrationsErrorKind::RefusedHistory,
             Self::PreflightRefused(_) => ForgeMigrationsErrorKind::RefusedData,
-            Self::Assembly(_) | Self::UnknownUpgradeFloor(_) | Self::SqliteWriterPool { .. } => {
-                ForgeMigrationsErrorKind::Misconfigured
-            }
+            Self::Assembly(_)
+            | Self::UnknownUpgradeFloor(_)
+            | Self::SqliteWriterPool { .. }
+            | Self::PreflightUnfit(_) => ForgeMigrationsErrorKind::Misconfigured,
             Self::History(_)
             | Self::UnrecordedAfterRun(_)
             | Self::Lock(_)
