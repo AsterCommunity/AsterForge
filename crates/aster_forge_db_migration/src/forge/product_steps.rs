@@ -8,8 +8,6 @@ use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sea_orm_migration::Migration;
-
 /// Where a partial run of the product's migrations stops (feature `test-support`).
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,11 +43,13 @@ pub(crate) enum ProductSteps {
 }
 
 impl ProductSteps {
-    /// The step count for sea-orm's `up` (`None`: all) and how many migrations it applies, read
-    /// from the pending migrations under the lock.
-    pub(crate) fn steps(&self, pending: &[Migration]) -> (Option<u32>, usize) {
+    /// The step count for sea-orm's `up` (`None`: all) and the migrations it applies, in run
+    /// order, from the pending migrations the history classification read under the lock (the
+    /// same ones sea-orm finds pending: the classification refused a history with a gap or an
+    /// unknown version).
+    pub(crate) fn select<'p>(&self, pending: &'p [String]) -> (Option<u32>, &'p [String]) {
         match self {
-            Self::All => (None, pending.len()),
+            Self::All => (None, pending),
             #[cfg(any(test, feature = "test-support"))]
             Self::Until { stop, not_pending } => until(*stop, not_pending, pending),
         }
@@ -59,22 +59,22 @@ impl ProductSteps {
 /// The pending migrations before or through `stop`; none, with `not_pending` set, when `stop`
 /// names no pending migration.
 #[cfg(any(test, feature = "test-support"))]
-fn until(
+fn until<'p>(
     stop: ProductMigrationStop,
     not_pending: &AtomicBool,
-    pending: &[Migration],
-) -> (Option<u32>, usize) {
-    let Some(position) = pending
-        .iter()
-        .position(|migration| migration.name() == stop.name())
-    else {
+    pending: &'p [String],
+) -> (Option<u32>, &'p [String]) {
+    let Some(position) = pending.iter().position(|name| name == stop.name()) else {
         not_pending.store(true, Ordering::Relaxed);
-        return (Some(0), 0);
+        return (Some(0), &[]);
     };
     let count = match stop {
         ProductMigrationStop::Before(_) => position,
         ProductMigrationStop::Through(_) => position.saturating_add(1),
     };
     // A product has far fewer than `u32::MAX` migrations.
-    (Some(u32::try_from(count).unwrap_or(u32::MAX)), count)
+    (
+        Some(u32::try_from(count).unwrap_or(u32::MAX)),
+        pending.get(..count).unwrap_or(pending),
+    )
 }

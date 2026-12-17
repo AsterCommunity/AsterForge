@@ -39,9 +39,11 @@ pub use forge::{
     FORGE_MIGRATION_TABLE, ForeignKeyEnforcement, ForeignKeyViolation, ForeignKeyViolations,
     ForgeForeignKey, ForgeHistory, ForgeIndex, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsErrorKind,
-    ForgeMigrationsPending, ForgeTableName, ProductHistory, ProductHistoryGap,
-    UnanchoredProductHistory, UnknownForgeMigrations, UnknownProductMigrations, UpgradeFloor,
-    inspect_forge_history, inspect_product_history, run_product_migrations,
+    ForgeMigrationsPending, ForgeTableName, PendingProductMigrations, PreflightConnection,
+    PreflightError, PreflightFuture, PreflightRefusal, ProductHistory, ProductHistoryGap,
+    ProductPreflight, RefusedCheck, UnanchoredProductHistory, UnknownForgeMigrations,
+    UnknownProductMigrations, UpgradeFloor, inspect_forge_history, inspect_product_history,
+    run_product_migrations,
 };
 pub use product::byte_exact::{
     ByteExactColumns, ByteExactColumnsError, ByteExactProblem, PreparedByteExact,
@@ -52,7 +54,8 @@ pub use product::columns::{
 pub use product::index::{drop_index_if_exists, rename_mysql_index_if_exists};
 #[cfg(feature = "name-key")]
 pub use product::name_key::{
-    NameKeyCollision, NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyTable, NamedRow,
+    NameKeyCollision, NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyRefusal,
+    NameKeyTable, NamedRow,
 };
 pub use product::plain_identifier::is_plain_identifier;
 pub use product::refusal_report::{REFUSAL_REPORT_LINES, RefusalReport};

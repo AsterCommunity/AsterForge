@@ -88,6 +88,23 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A product upgrade preflight under the migration lock, before any Forge entry
+  (`aster_forge_db_migration`, #874)** — `MigrationLockOptions::with_preflight(ProductPreflight)`
+  declares the one place a product refuses an upgrade its data cannot take.
+  `run_product_migrations` (and `testing::run_product_migrations_until`) calls it under the lock,
+  after both histories are classified and before the first Forge entry, with the product
+  migrations the run applies (`PendingProductMigrations`); a run that applies none does not call
+  it. It reads through `PreflightConnection` (`backend`, `query_all`: no `execute`, no
+  `ConnectionTrait`; read-only is the contract: a refusal commits a write, on every backend),
+  runs every check and pushes each refusal, a type of the check's own implementing
+  `RefusedCheck`, into one `PreflightRefusal`. A refusal is
+  `ForgeMigrationsError::PreflightRefused` with nothing changed on SQLite, PostgreSQL and MySQL;
+  `Display` and `Debug` name no stored value and `operator_detail()` lists each check's
+  `RefusalReport`. A failed statement in it is `ForgeMigrationsError::Preflight(DriverError)`; a
+  check that does not fit the database (a name that is no identifier, a missing table or column)
+  is `PreflightError::Unfit` holding the check's own error (no stored value in its `Display`,
+  `Debug` or sources), reported as `ForgeMigrationsError::PreflightUnfit` (`Misconfigured`).
+
 - **`Sessions::bearer_by_id` (`aster_forge_auth`, #876)** — reads a bearer session by its id, for
   a product that kept the id and not the token (AsterYggdrasil's `hasJoined` checks the session
   a launcher's `join` recorded). It applies `bearer(token)`'s rule (`rows::is_live`, one private
@@ -2340,6 +2357,21 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **Upgrade refusals move to the preflight (breaking, `aster_forge_db_migration`, #874)** —
+  - `ForgeMigrationsErrorKind` has a fourth kind, `RefusedData` (`refused_data`), for
+    `PreflightRefused`: nothing changed, and the rows to fix are only in `operator_detail()`. A
+    product that matches the kinds adds the arm (AsterYggdrasil's `src/db/runtime.rs:114`
+    `migration_error`); AsterDrive does not match them.
+  - `ForgeMigrationsError` has the variants `PreflightRefused(PreflightRefusal)`,
+    `Preflight(DriverError)` and `PreflightUnfit(Box<dyn Error + Send + Sync>)`.
+  - `NameKeyColumns::check(&PreflightConnection) -> Result<Option<NameKeyRefusal>,
+    NameKeyColumnsError>` replaces `check(&SchemaManager) -> Result<(), NameKeyColumnsError>`:
+    it runs in the preflight, and the collisions are its `Some` answer. `NameKeyColumnsError::
+    Refused { collisions }` becomes `Refused(NameKeyRefusal)` (`fill`'s refusal), whose
+    `collisions` field is the same list; `NameKeyRefusal` implements `RefusedCheck`.
+  - `MigrationLockOptions` no longer derives `PartialEq` and `Eq`: it holds the preflight's
+    function pointer, whose comparison is meaningless. Compare its getters instead.
 
 - **`wire_enum!` borrows its wire string: `as_str(&self) -> &str` and `Display`, and no
   `From<Enum> for String` (breaking, `aster_forge_macros`, #867)** — a known variant gives its

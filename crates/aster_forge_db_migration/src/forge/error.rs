@@ -7,7 +7,7 @@ use aster_forge_utils::error::OperatorDetail;
 
 use super::{
     FORGE_MIGRATION_TABLE, ForeignKeyEnforcement, ForeignKeyViolations,
-    ForgeMigrationsAssemblyError, ProductHistoryGap, UnanchoredProductHistory,
+    ForgeMigrationsAssemblyError, PreflightRefusal, ProductHistoryGap, UnanchoredProductHistory,
     UnknownProductMigrations, UpgradeFloor,
 };
 use crate::coordination::MigrationLockError;
@@ -63,6 +63,28 @@ pub enum ForgeMigrationsError {
     /// [`MigrationLockError::Timeout`] when another instance held the lock for the whole wait.
     #[error("the migration lock or its transaction failed")]
     Lock(#[source] MigrationLockError),
+    /// The product's preflight
+    /// ([`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight))
+    /// refused the upgrade: its data does not fit the pending migrations. Nothing was migrated
+    /// or changed, on any backend. `Display` names each refusal without stored values; the rows
+    /// to fix are listed in [`Self::operator_detail`].
+    #[error(
+        "the upgrade was refused before anything changed: {0}. The operator detail lists what to \
+         fix; fix it with the running release, then start the upgrade again"
+    )]
+    PreflightRefused(PreflightRefusal),
+    /// A statement of the product's preflight failed in the database
+    /// ([`PreflightError::Database`](crate::PreflightError::Database)). A check that does not fit
+    /// the database is [`Self::PreflightUnfit`]. Nothing was migrated.
+    #[error("running the product's upgrade preflight failed")]
+    Preflight(#[source] DriverError),
+    /// A check of the product's preflight cannot run on this database as the product configured
+    /// it ([`PreflightError::Unfit`](crate::PreflightError::Unfit)): the check's own error, a
+    /// product bug or a schema the release does not expect. Nothing was migrated. The check's
+    /// error writes no stored value, in `Display`, `Debug` or its source chain; a failed
+    /// statement is [`Self::Preflight`], never in here.
+    #[error("a check of the product's upgrade preflight does not fit this database")]
+    PreflightUnfit(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
     /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
     /// `MigrationLockOptions::without_postgres_transaction()`); otherwise, and on `MySQL`,
@@ -169,9 +191,16 @@ pub enum ForgeMigrationsErrorKind {
     /// lost over existing tables, or (for a runtime-only verification) migrations have not run.
     /// Nothing was changed, and `Display` says what the operator does next.
     RefusedHistory,
-    /// The product's own declarations or setup are wrong (the migration sets do not assemble,
-    /// the upgrade floor names no product migration, an `SQLite` pool of more than one
-    /// connection): a product bug, refused before the database is touched.
+    /// The product's preflight refused the upgrade: rows the pending migrations cannot take
+    /// (names that collide under a new unique key, values a new rule refuses). Nothing was
+    /// changed. `Display` names no stored value, so the rows to fix are only in
+    /// [`operator_detail`](ForgeMigrationsError::operator_detail): print it to the operator's
+    /// console for this kind.
+    RefusedData,
+    /// The product's own declarations or setup are wrong, or do not fit the database (the
+    /// migration sets do not assemble, the upgrade floor names no product migration, an `SQLite`
+    /// pool of more than one connection, a preflight check configured for tables or columns the
+    /// database does not have): a product bug, refused before anything changes.
     Misconfigured,
     /// The database or a migration failed: reading the history, the lock, running a migration,
     /// verifying the schema or the history it wrote, or the `SQLite` foreign-key checks. What was
@@ -182,12 +211,13 @@ pub enum ForgeMigrationsErrorKind {
 }
 
 impl ForgeMigrationsErrorKind {
-    /// The stable lowercase name, for logs and metrics: `refused_history`, `misconfigured`,
-    /// `failed`.
+    /// The stable lowercase name, for logs and metrics: `refused_history`, `refused_data`,
+    /// `misconfigured`, `failed`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RefusedHistory => "refused_history",
+            Self::RefusedData => "refused_data",
             Self::Misconfigured => "misconfigured",
             Self::Failed => "failed",
         }
@@ -208,6 +238,11 @@ impl ForgeMigrationsError {
     ///             eprintln!("{error}");
     ///             true
     ///         }
+    ///         // Nothing changed; the rows to fix are only in the operator detail.
+    ///         ForgeMigrationsErrorKind::RefusedData => {
+    ///             eprintln!("{}", error.operator_detail());
+    ///             true
+    ///         }
     ///         // The cause, with driver text: the operator's console only, never a response.
     ///         ForgeMigrationsErrorKind::Misconfigured | ForgeMigrationsErrorKind::Failed => {
     ///             eprintln!("{}", error.operator_detail());
@@ -224,12 +259,15 @@ impl ForgeMigrationsError {
             | Self::UnanchoredProductHistory(_)
             | Self::UnknownProductHistory(_)
             | Self::ProductHistoryGap(_) => ForgeMigrationsErrorKind::RefusedHistory,
-            Self::Assembly(_) | Self::UnknownUpgradeFloor(_) | Self::SqliteWriterPool { .. } => {
-                ForgeMigrationsErrorKind::Misconfigured
-            }
+            Self::PreflightRefused(_) => ForgeMigrationsErrorKind::RefusedData,
+            Self::Assembly(_)
+            | Self::UnknownUpgradeFloor(_)
+            | Self::SqliteWriterPool { .. }
+            | Self::PreflightUnfit(_) => ForgeMigrationsErrorKind::Misconfigured,
             Self::History(_)
             | Self::UnrecordedAfterRun(_)
             | Self::Lock(_)
+            | Self::Preflight(_)
             | Self::ForgeEntries(_)
             | Self::ProductMigrations(_)
             | Self::Schema(_)
@@ -241,7 +279,10 @@ impl ForgeMigrationsError {
     }
 
     /// The full diagnostic, with the migration's own message: the failed statement's error, a
-    /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
+    /// product migration's `DbErr`, a refused legacy import, the rows a preflight refused.
+    /// `Display` and `Debug` leave all of that out. [`Self::PreflightUnfit`] is the one variant
+    /// whose `Debug` and source show a check's own error; by its contract that error holds no
+    /// stored value.
     ///
     /// **For the operator at startup only (the console or the startup log). Never return it to a
     /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL

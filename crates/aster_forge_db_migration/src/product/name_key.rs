@@ -7,6 +7,7 @@ use aster_forge_db::transaction::{InTransaction, with_transaction};
 use sea_orm_migration::prelude::{Expr, SchemaManager};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
+use crate::PreflightConnection;
 use crate::product::plain_identifier::is_plain_identifier;
 use plan::StoredKeys;
 
@@ -16,7 +17,7 @@ mod sql;
 #[cfg(test)]
 mod tests;
 
-pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
+pub use error::{NameKeyCollision, NameKeyColumnsError, NameKeyRefusal, NamedRow};
 
 /// The tables whose name key columns a product fills, in one call from its migrations: every
 /// table whose names become unique by key belongs in the same call, so one refusal lists every
@@ -47,10 +48,13 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
 ///         )
 /// }
 ///
-/// // The upgrade's first migration, before any schema change:
-/// live_names().check(manager).await?;
-/// // After adding the nullable `name_key` columns (`ddl::name_key`), before making them
-/// // NOT NULL and swapping the unique indexes:
+/// // The product's upgrade preflight (`MigrationLockOptions::with_preflight`), before any
+/// // change, while the migration that adds the keys is pending:
+/// if let Some(refused) = live_names().check(&db).await? {
+///     refusal.push(refused);
+/// }
+/// // That migration, after adding the nullable `name_key` columns (`ddl::name_key`), before
+/// // making them NOT NULL and swapping the unique indexes:
 /// live_names().fill(manager).await?;
 /// ```
 ///
@@ -62,11 +66,14 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
 /// distinct there on every backend). A table without scope expressions is one scope: names
 /// unique across the table (`AsterYggdrasil`'s player names).
 ///
-/// [`Self::check`] reads every row, computes every key, and refuses with
-/// [`NameKeyColumnsError::Refused`], listing every group of rows that share a key within a scope
-/// (their ids, scope and stored names), when there is one. It changes nothing and needs no key
-/// column, so a product runs it as a preflight before any schema change: nothing is renamed
-/// automatically, the operator renames the listed rows with the old version and starts again.
+/// [`Self::check`] reads every row, computes every key, and returns a [`NameKeyRefusal`] listing
+/// every group of rows that share a key within a scope (their ids, scope and stored names), when
+/// there is one. It changes nothing and needs no key column. It takes a [`PreflightConnection`]:
+/// a product runs it in its upgrade preflight
+/// ([`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight)),
+/// under the migration lock before any Forge entry or product migration runs, so a refusal
+/// leaves the database as it was on every backend, `MySQL` included. Nothing is renamed
+/// automatically: the operator renames the listed rows with the old version and starts again.
 ///
 /// [`Self::fill`] does the same in one transaction that holds writers off
 /// (`LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` of every table on `PostgreSQL`, inserts
@@ -96,9 +103,9 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
 /// runs `check`, `fill` and its own index creation on fixtures with duplicates at the root,
 /// in folders and in the trash, and expects the refusal to list them before anything changes.
 ///
-/// A product that must report other conflicts in the same upgrade (usernames and emails through
-/// `aster_forge_auth`'s preflight) runs every check and reports every refusal, rather than
-/// stopping at the first.
+/// A product that must report other conflicts in the same upgrade (usernames that collide once
+/// lowercased) runs every check in the same preflight and pushes every refusal into its one
+/// [`PreflightRefusal`](crate::PreflightRefusal), rather than stopping at the first.
 ///
 /// The stored names may be different spellings of one name, so the unique index on the key can
 /// only be built after `fill`; until then the product's instances must be stopped, since an old
@@ -228,9 +235,10 @@ impl NameKeyColumns {
         self
     }
 
-    /// The preflight: checks the names, that every table and its `id` and `name` columns exist,
-    /// and that no two rows share a key within a scope, without changing anything or needing
-    /// the key column. Rows are read without locks: [`Self::fill`] checks again under its locks.
+    /// The preflight check, for the product's upgrade preflight: checks the names, that every
+    /// table and its `id` and `name` columns exist, and whether rows share a key within a scope,
+    /// without changing anything or needing the key column. `Some` lists every such group. Rows
+    /// are read without locks: [`Self::fill`] checks again under its locks.
     ///
     /// # Errors
     ///
@@ -238,18 +246,25 @@ impl NameKeyColumns {
     /// [`NameKeyColumnsError::DuplicateTable`] and [`NameKeyColumnsError::DuplicateColumn`]
     /// before any database access; [`NameKeyColumnsError::TableMissing`] and
     /// [`NameKeyColumnsError::ColumnMissing`] from the catalog;
-    /// [`NameKeyColumnsError::IdNotUnique`] and [`NameKeyColumnsError::Refused`] from the rows;
-    /// [`NameKeyColumnsError::Database`] when a statement fails.
-    pub async fn check(&self, manager: &SchemaManager<'_>) -> Result<(), NameKeyColumnsError> {
-        self.prepare(manager, StoredKeys::Skipped).await?;
-        let db = manager.get_connection();
-        let backend = manager.get_database_backend();
+    /// [`NameKeyColumnsError::IdNotUnique`] from the rows; [`NameKeyColumnsError::Database`]
+    /// when a statement fails.
+    pub async fn check(
+        &self,
+        db: &PreflightConnection<'_>,
+    ) -> Result<Option<NameKeyRefusal>, NameKeyColumnsError> {
+        let db = db.executor();
+        self.prepare(
+            &SchemaManager::new(crate::forge::reborrow(db)),
+            StoredKeys::Skipped,
+        )
+        .await?;
+        let backend = db.get_database_backend();
         let mut collisions = Vec::new();
         for table in &self.tables {
             let (groups, _) = table.plan(db, backend).await?.finish();
             collisions.extend(table.collisions(db, backend, groups).await?);
         }
-        refuse(collisions)
+        Ok((!collisions.is_empty()).then_some(NameKeyRefusal { collisions }))
     }
 
     /// Fills the key column of every table as the type describes, in one transaction.
@@ -373,6 +388,6 @@ fn refuse(collisions: Vec<NameKeyCollision>) -> Result<(), NameKeyColumnsError> 
     if collisions.is_empty() {
         Ok(())
     } else {
-        Err(NameKeyColumnsError::Refused { collisions })
+        Err(NameKeyColumnsError::Refused(NameKeyRefusal { collisions }))
     }
 }

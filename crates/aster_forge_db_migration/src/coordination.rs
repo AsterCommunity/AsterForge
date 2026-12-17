@@ -10,7 +10,7 @@ use sea_orm_migration::sea_orm::{
     DbErr, SqliteTransactionMode, TransactionOptions, TransactionTrait,
 };
 
-use crate::forge::UpgradeFloor;
+use crate::forge::{ProductPreflight, UpgradeFloor};
 
 // The network backends' lock sessions need their drivers (#293); a backend this build does not
 // compile is refused below like an unsupported one.
@@ -139,8 +139,9 @@ pub(crate) enum PostgresCallback {
     Direct,
 }
 
-/// Stable cross-process migration lock configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Stable cross-process migration lock configuration, and what the product declares about its
+/// upgrades: the floor, the install markers and the preflight.
+#[derive(Debug, Clone)]
 pub struct MigrationLockOptions {
     namespace: String,
     postgres_advisory_key: i64,
@@ -148,6 +149,7 @@ pub struct MigrationLockOptions {
     mysql_timeout_seconds: u64,
     upgrade_floor: Option<UpgradeFloor>,
     existing_install_markers: &'static [&'static str],
+    preflight: Option<ProductPreflight>,
 }
 
 impl MigrationLockOptions {
@@ -164,6 +166,7 @@ impl MigrationLockOptions {
             mysql_timeout_seconds: DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS,
             upgrade_floor: None,
             existing_install_markers: &[],
+            preflight: None,
         }
     }
 
@@ -217,6 +220,24 @@ impl MigrationLockOptions {
     pub const fn with_existing_install_markers(mut self, tables: &'static [&'static str]) -> Self {
         self.existing_install_markers = tables;
         self
+    }
+
+    /// Declares the product's upgrade preflight ([`ProductPreflight`]): every check that refuses an
+    /// upgrade its data cannot take belongs in it. [`crate::run_product_migrations`] (and
+    /// `testing::run_product_migrations_until`) calls it under the migration lock, after both
+    /// histories are classified and before the first Forge entry runs, whenever the run applies
+    /// product migrations. A refusal stops the run with
+    /// [`crate::ForgeMigrationsError::PreflightRefused`] and nothing changed, on every backend.
+    /// [`with_migration_lock`] alone does not read it.
+    #[must_use]
+    pub const fn with_preflight(mut self, preflight: ProductPreflight) -> Self {
+        self.preflight = Some(preflight);
+        self
+    }
+
+    /// The product's upgrade preflight, if it declared one.
+    pub(crate) const fn preflight(&self) -> Option<ProductPreflight> {
+        self.preflight
     }
 
     /// The tables that prove an existing installation; empty when the product declared none.
