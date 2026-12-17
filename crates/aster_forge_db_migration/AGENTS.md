@@ -39,9 +39,11 @@ as authoritative for migration coordination and schema helpers.
 
 ## Change Constraints
 
-- One name check and one refusal report (#514): every helper that takes a table, column or
-  index name from its caller checks it with `is_plain_identifier`, and a stricter rule of a
-  caller's own is written as `is_plain_identifier(name) && rule`, never as another check. A
+- One name check and one refusal report (#514): every helper that writes a table, column or
+  index name from its caller into SQL text checks it with `is_plain_identifier`, and a stricter
+  rule of a caller's own is written as `is_plain_identifier(name) && rule`, never as another
+  check. A catalog query that compares the name as a value (`PreflightConnection::has_table`)
+  does not need it. A
   refusal listed into `DbErr::Migration` goes through `RefusalReport` (cap, "and N more",
   escaped items); do not build such a list by hand.
 - PostgreSQL and MySQL lock acquisition must remain connection-bound for the entire callback.
