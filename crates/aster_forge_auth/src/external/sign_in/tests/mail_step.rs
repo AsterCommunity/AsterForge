@@ -371,6 +371,81 @@ pub(super) async fn the_confirmation_is_refused(backend: Backend) {
     database.cleanup().await;
 }
 
+/// The provider as the confirmation locks it decides, not as it was when the link was mailed:
+/// deleted, disabled, or no longer taking the address's domain, it refuses, and the whole
+/// transaction rolls back. No account, no linked identity, and the flow and the link stay unspent:
+/// once the provider takes the account again, the same link confirms.
+pub(super) async fn the_confirmation_asks_the_provider_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let link = pending(&world, "p1", "jan@mail.example").await;
+    assert_eq!(
+        ask(&world, &link, "jan@mail.example").await,
+        MailStepRequest::Sent
+    );
+    let mailed = mails(&world)
+        .pop()
+        .and_then(|mail| mail.link)
+        .expect("link");
+    let accounts = || {
+        scalar::<i64>(
+            &world,
+            "SELECT COUNT(*) FROM aster_forge_auth_accounts".to_owned(),
+        )
+    };
+    let (accounts_before, flow_before) = (accounts().await, flow_times(&world, &link).await);
+    let disabled = ProviderPolicy {
+        enabled: false,
+        ..open_policy()
+    };
+    let another_domain = ProviderPolicy {
+        allowed_domains: Some(vec!["corp.example".to_owned()]),
+        ..open_policy()
+    };
+    for (case, provider, refusal) in [
+        ("deleted", None, MailStepRejection::ProviderUnavailable),
+        (
+            "disabled",
+            Some(disabled),
+            MailStepRejection::ProviderUnavailable,
+        ),
+        (
+            "another domain",
+            Some(another_domain),
+            MailStepRejection::DomainNotAllowed,
+        ),
+    ] {
+        *world.product.0.policy.lock().expect("policy") = provider;
+        // Not through `confirm`, which looks at the cookies first: the rollback is the point here.
+        let refused = world
+            .flows
+            .confirm_email_verification(&mailed, &link, browser(), &"confirm")
+            .await
+            .expect("confirm");
+        assert_eq!(refused.answer.rejection(), Some(refusal), "{case}");
+        assert_eq!(accounts().await, accounts_before, "{case}: no account");
+        assert_eq!(links_of(&world, "p1").await, 0, "{case}: no identity");
+        assert_eq!(
+            flow_times(&world, &link).await,
+            flow_before,
+            "{case}: the flow untouched"
+        );
+        assert!(refused.cookies.is_empty(), "{case}: its cookie stays");
+    }
+    *world.product.0.policy.lock().expect("policy") = Some(open_policy());
+    assert!(
+        matches!(
+            confirm(&world, &mailed, &link).await,
+            MailStepConfirmation::SignedIn { .. }
+        ),
+        "neither the flow nor the link was spent"
+    );
+    assert_eq!(accounts().await, accounts_before + 1);
+    assert_eq!(links_of(&world, "p1").await, 1);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// At the cap the token store may read the clock after the flow's new expiry (its own reading):
 /// the link would outlive the flow, so the ask answers "start again", never an error, and writes
 /// nothing (N3).

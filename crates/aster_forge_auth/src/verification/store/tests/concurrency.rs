@@ -20,6 +20,7 @@ enum Racing {
 async fn race_consume(
     db: DatabaseConnection,
     store: VerificationTokenStore,
+    accounts: AccountStore,
     racing: Racing,
 ) -> Outcome<bool> {
     let found = match &racing {
@@ -27,7 +28,6 @@ async fn race_consume(
         #[cfg(feature = "mfa")]
         Racing::Code(_) => None,
     };
-    let accounts = accounts_of(&db).await;
     let won = with_transaction(&AuthConnection::new(&db), async |auth| {
         let held = hold(&accounts, auth, ALICE).await.advance::<Token>();
         let token = held.auth();
@@ -67,16 +67,18 @@ pub(super) async fn concurrent_consumers_have_one_winner(backend: Backend) {
         #[cfg(feature = "mfa")]
         code,
     ];
+    let accounts = accounts_of(&db).await;
     for racing in races {
         let barrier = Arc::new(tokio::sync::Barrier::new(8));
         let tasks: Vec<_> = independent_connections(&database, 8)
             .await
             .into_iter()
             .map(|db| {
-                let (store, barrier, racing) = (store.clone(), barrier.clone(), racing.clone());
+                let (store, accounts) = (store.clone(), accounts.clone());
+                let (barrier, racing) = (barrier.clone(), racing.clone());
                 tokio::spawn(async move {
                     barrier.wait().await;
-                    race_consume(db, store, racing).await
+                    race_consume(db, store, accounts, racing).await
                 })
             })
             .collect();
@@ -98,15 +100,16 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
+    let accounts = accounts_of(&db).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
     let tasks: Vec<_> = independent_connections(&database, 8)
         .await
         .into_iter()
         .map(|db| {
-            let (store, barrier) = (store.clone(), barrier.clone());
+            let (store, accounts, barrier) = (store.clone(), accounts.clone(), barrier.clone());
             tokio::spawn(async move {
                 barrier.wait().await;
-                let issued = as_account!(&db, ALICE, |subject, token| mail_link(
+                let issued = as_account!(&db, &accounts, ALICE, |subject, token| mail_link(
                     &store,
                     token,
                     &RESET,
@@ -157,9 +160,10 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
 async fn issue_task(
     db: DatabaseConnection,
     store: VerificationTokenStore,
+    accounts: AccountStore,
     target: VerificationTarget,
 ) -> Outcome<IssuedLink> {
-    let issued = as_account!(&db, ALICE, |subject, token| mail_link(
+    let issued = as_account!(&db, &accounts, ALICE, |subject, token| mail_link(
         &store,
         token,
         &RESET,
@@ -185,6 +189,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
     issue_link(&db, &store, ALICE, &RESET, None).await;
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 7));
     let waiting = ready_store(&db, clock.clone()).await;
+    let accounts = accounts_of(&db).await;
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
@@ -201,7 +206,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .expect("lock the row");
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let target = VerificationTarget::new("new@example.com").expect("target");
-    let mut issue = tokio::spawn(issue_task(waiter, waiting, target));
+    let mut issue = tokio::spawn(issue_task(waiter, waiting, accounts, target));
     wait_for_lock_waiter(&db, &[session], &mut issue, "issue waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
@@ -245,15 +250,20 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
         .await
         .expect("find")
         .expect("live");
+    let accounts = accounts_of(&db).await;
     let mut connections = independent_connections(&database, 2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_tokens.locked").expect("arm");
 
     let consumer_db = connections.remove(0);
-    let consumer_store = store.clone();
+    let (consumer_store, consumer_accounts) = (store.clone(), accounts.clone());
     let consumer = scenario.spawn("consumer", async move {
-        let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
-            .consume_link_in(token, found));
+        let record = as_account!(
+            &consumer_db,
+            &consumer_accounts,
+            ALICE,
+            |_subject, token| consumer_store.consume_link_in(token, found)
+        );
         consumer_db.close().await.expect("close");
         record
     });
@@ -264,7 +274,7 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
     let issuer_session = Session::of(&issuer_db).await.unwrap();
     let (issuer_store, issuer_target) = (store.clone(), new.clone());
     let issuer = scenario.spawn("issuer", async move {
-        let issued = as_account!(&issuer_db, ALICE, |subject, token| mail_link(
+        let issued = as_account!(&issuer_db, &accounts, ALICE, |subject, token| mail_link(
             &issuer_store,
             token,
             &EMAIL_CHANGE,
@@ -315,6 +325,7 @@ pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
         .await
         .expect("find")
         .expect("live");
+    let accounts = accounts_of(&db).await;
     let mut connections = independent_connections(&database, 2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_tokens.locked").expect("arm");
@@ -322,7 +333,12 @@ pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let target = VerificationTarget::new("new@example.com").expect("target");
     let issuer = scenario.spawn(
         "issuer",
-        issue_task(connections.remove(0), store.clone(), target),
+        issue_task(
+            connections.remove(0),
+            store.clone(),
+            accounts.clone(),
+            target,
+        ),
     );
     let issuer_holds = locked.reached().await.expect("the issuer holds the row");
     locked.pass(1);
@@ -330,8 +346,9 @@ pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let consumer_session = Session::of(&consumer_db).await.unwrap();
     let consumer_store = store.clone();
     let consumer = scenario.spawn("consumer", async move {
-        let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
-            .consume_link_in(token, found));
+        let record = as_account!(&consumer_db, &accounts, ALICE, |_subject, token| {
+            consumer_store.consume_link_in(token, found)
+        });
         consumer_db.close().await.expect("close");
         record
     });

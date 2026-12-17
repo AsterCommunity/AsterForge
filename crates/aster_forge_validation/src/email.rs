@@ -15,13 +15,18 @@ use crate::{Result, ValidationError, ValidationErrorKind, check_input_len};
 
 const FIELD: &str = "email";
 
-fn malformed() -> ValidationError {
-    ValidationError::new(
-        ValidationErrorKind::Malformed,
-        FIELD,
-        "invalid email format",
-    )
+/// The structure rule an address broke. Every rule is `Malformed`: callers classify by the kind,
+/// and the message tells a person what to change.
+fn malformed(rule: &'static str) -> ValidationError {
+    ValidationError::new(ValidationErrorKind::Malformed, FIELD, rule)
 }
+
+const ONE_AT: &str = "email must contain exactly one @";
+const LOCAL_EMPTY: &str = "email local part is empty";
+const DOMAIN_EMPTY: &str = "email domain is empty";
+const DOMAIN_WITHOUT_DOT: &str = "email domain must contain a dot";
+const DOMAIN_LABEL_EMPTY: &str = "email domain has an empty label";
+const DOMAIN_INVALID: &str = "email domain is not a valid domain name";
 
 fn format_char() -> ValidationError {
     ValidationError::new(
@@ -46,7 +51,8 @@ fn control_char() -> ValidationError {
 /// Returns an error when the address exceeds 254 bytes, does not contain exactly one `@`, has an
 /// empty local or domain part, has no dot in its domain, or has an empty domain label (a leading,
 /// trailing or doubled dot: `example.com.` would otherwise escape an exact `example.com` policy
-/// entry and register a second spelling of one address).
+/// entry and register a second spelling of one address). Each of these structure rules is
+/// `Malformed` with a message of its own, which names the rule and never the address.
 pub fn validate_email(email: &str) -> Result<()> {
     if email.len() > 254 {
         return Err(ValidationError::new(
@@ -58,14 +64,23 @@ pub fn validate_email(email: &str) -> Result<()> {
     if email.chars().any(char::is_control) {
         return Err(control_char());
     }
-    if email.matches('@').count() != 1 {
-        return Err(malformed());
-    }
-    let Some((local, domain)) = email.split_once('@') else {
-        return Err(malformed());
+    let Some((local, domain)) = email
+        .split_once('@')
+        .filter(|(_, domain)| !domain.contains('@'))
+    else {
+        return Err(malformed(ONE_AT));
     };
-    if local.is_empty() || !domain.contains('.') || domain.split('.').any(str::is_empty) {
-        return Err(malformed());
+    if local.is_empty() {
+        return Err(malformed(LOCAL_EMPTY));
+    }
+    if domain.is_empty() {
+        return Err(malformed(DOMAIN_EMPTY));
+    }
+    if !domain.contains('.') {
+        return Err(malformed(DOMAIN_WITHOUT_DOT));
+    }
+    if domain.split('.').any(str::is_empty) {
+        return Err(malformed(DOMAIN_LABEL_EMPTY));
     }
     Ok(())
 }
@@ -136,7 +151,7 @@ impl NormalizedEmail {
             return Err(format_char());
         }
         let folded = fold_like_email(input.trim());
-        let (local, domain) = folded.rsplit_once('@').ok_or_else(malformed)?;
+        let (local, domain) = folded.rsplit_once('@').ok_or_else(|| malformed(ONE_AT))?;
         if !crate::unicode::is_nfkc(local) {
             return Err(ValidationError::new(
                 ValidationErrorKind::ForbiddenChar,
@@ -191,7 +206,8 @@ fn unicode_domain(domain: &str) -> Result<String> {
     match result {
         Ok(()) if unicode.chars().any(is_format_char) => Err(format_char()),
         Ok(()) if !unicode.is_empty() => Ok(unicode),
-        _ => Err(malformed()),
+        _ if domain.is_empty() => Err(malformed(DOMAIN_EMPTY)),
+        _ => Err(malformed(DOMAIN_INVALID)),
     }
 }
 

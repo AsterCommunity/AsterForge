@@ -3,7 +3,7 @@
 use std::fmt;
 
 use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
-use aster_forge_validation::ValidationErrorKind;
+use aster_forge_validation::ValidationError;
 
 use crate::redacted::Redacted;
 
@@ -110,7 +110,7 @@ impl fmt::Debug for MailRuntimeSettings {
 /// A mail setting's refusal, the parse error of its type. `Display` names the setting and the rule
 /// broken, never the value; the `aster_forge_config::system::ConfigKey` reading or checking the setting
 /// names the key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid mail setting {field}: {problem}")]
 pub struct MailConfigError {
     /// The refused setting.
@@ -161,7 +161,7 @@ impl fmt::Display for MailConfigField {
 }
 
 /// Why a mail setting was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MailConfigProblem {
     /// The value is empty or only whitespace.
     #[error("must not be empty")]
@@ -179,9 +179,11 @@ pub enum MailConfigProblem {
         max_bytes: usize,
     },
     /// The value is not an email address by Forge's rules
-    /// ([`NormalizedEmail::parse`](aster_forge_validation::email::NormalizedEmail::parse)); the kind says which rule.
-    #[error("must be a valid email address ({0})")]
-    InvalidEmail(ValidationErrorKind),
+    /// ([`NormalizedEmail::parse`](aster_forge_validation::email::NormalizedEmail::parse)). Its
+    /// message, which is this problem's `Display`, names the rule the address broke and never the
+    /// address; its kind classifies it. It is no `source()`: the text is already here.
+    #[error("{0}")]
+    InvalidEmail(ValidationError),
 }
 
 /// The range of an SMTP port: 1 to 65535.

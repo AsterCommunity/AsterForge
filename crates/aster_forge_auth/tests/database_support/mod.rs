@@ -5,7 +5,7 @@
 
 use aster_forge_db_migration::MigrationLockOptions;
 use aster_forge_test::database::TestDatabase;
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use sea_orm::DatabaseConnection;
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 // The unit tests' macro, one file for both.
@@ -49,18 +49,20 @@ fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
 /// `n` independent connections to the same database, each a pool of exactly one connection,
 /// for transactions that really race; a test observes a contender's lock wait through its
 /// session (`aster_forge_db::testing::lock_wait::Session::of`). On `SQLite` they are separate
-/// connections to one file: writers then contend for the file lock, and a loser may fail with
-/// `SQLITE_BUSY` instead of waiting.
+/// connections to one file, opened by Forge's own opener as two product processes would open it
+/// (WAL, busy timeout, foreign keys): writers contend for the file lock, and a loser that waited
+/// the whole busy timeout fails with `SQLITE_BUSY`.
 pub async fn independent_connections(database: &TestDatabase, n: usize) -> Vec<DatabaseConnection> {
+    let config = aster_forge_db::DatabaseConfigInput {
+        pool_size: 1,
+        ..Default::default()
+    }
+    .resolve(database.url())
+    .expect("the test database's URL");
     let mut connections = Vec::with_capacity(n);
     for _ in 0..n {
-        let mut options = ConnectOptions::new(database.url());
-        options.max_connections(1);
-        connections.push(
-            Database::connect(options)
-                .await
-                .expect("another connection"),
-        );
+        let opened = config.opener().open().await.expect("another connection");
+        connections.push(opened.writer().clone());
     }
     connections
 }

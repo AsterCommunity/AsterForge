@@ -33,14 +33,17 @@ fn refusals_name_the_setting_and_the_rule_never_the_value() {
             MailConfigProblem::ContainsWhitespace
         )
     );
-    assert_eq!(
-        "secret-user@example"
-            .parse::<MailFromAddress>()
-            .unwrap_err(),
-        refused(
-            MailConfigField::FromAddress,
-            MailConfigProblem::InvalidEmail(aster_forge_validation::ValidationErrorKind::Malformed)
-        )
+    let address = "secret-user@example"
+        .parse::<MailFromAddress>()
+        .unwrap_err();
+    assert_eq!(address.field, MailConfigField::FromAddress);
+    assert!(
+        matches!(
+            &address.problem,
+            MailConfigProblem::InvalidEmail(error)
+                if error.kind() == aster_forge_validation::ValidationErrorKind::Malformed
+        ),
+        "{address:?}"
     );
     assert_eq!(
         "a".repeat(129).parse::<MailFromName>().unwrap_err(),
@@ -66,7 +69,7 @@ fn refusals_name_the_setting_and_the_rule_never_the_value() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "invalid mail setting from_address: must be a valid email address (malformed)"
+        "invalid mail setting from_address: email domain must contain a dot"
     );
     assert!(!format!("{error:?}").contains("secret-user"));
 }
@@ -195,6 +198,36 @@ aster_forge_config::define_config_group! {
     const NAME: MailFromName = ("mail_from_name", MailFromName::default);
     const SUBJECT: MailTemplateSubject = ("mail_subject", || "Reset your password".parse().unwrap());
     const BODY: MailTemplateBody = ("mail_body", || "<p>Hi</p>".parse().unwrap());
+}
+
+/// A sender address the registry refuses: the rule it broke is the text of the error's source, once,
+/// and no link of the chain holds the address, in `Display` or `Debug`.
+#[test]
+fn a_refused_sender_address_says_which_rule_it_broke() {
+    use std::error::Error as _;
+
+    let error = MAIL_SETTINGS
+        .normalize_value(
+            &MAIL_SETTINGS.lookup(std::collections::HashMap::<String, String>::new()),
+            "mail_from_address",
+            "distinctive-sender@localhost",
+        )
+        .unwrap_err();
+    let source = error.source().expect("the type's own refusal");
+    assert_eq!(
+        source.to_string(),
+        "invalid mail setting from_address: email domain must contain a dot"
+    );
+    assert!(source.source().is_none(), "the rule is not said twice");
+    let mut link: Option<&dyn std::error::Error> = Some(&error);
+    while let Some(current) = link {
+        for text in [current.to_string(), format!("{current:?}")] {
+            for part in ["distinctive-sender", "localhost"] {
+                assert!(!text.contains(part), "{text}");
+            }
+        }
+        link = current.source();
+    }
 }
 
 /// Every mail setting type stores what it reads, the port and the encryption switch included.

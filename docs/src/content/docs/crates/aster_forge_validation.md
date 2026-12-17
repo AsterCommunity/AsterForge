@@ -269,8 +269,8 @@ let hit = candidates.into_iter().find(|file| wanted.matches(&file.name));
 | `DisplayText` | `too_long`、`control_char` |
 | `PublicAssetUrl` | `too_long`、`whitespace`、`malformed` |
 | `EmailPolicyList`（`FromStr`） | `malformed`（不是 JSON 字符串数组），或第一个非法条目的类别 |
-| `validate_email` | `control_char`、`too_long`、`malformed` |
-| `NormalizedEmail::parse` | `control_char`、`forbidden_char`（格式字符、本地部分兼容字符）、`too_long`、`malformed` |
+| `validate_email` | `control_char`、`too_long`、`malformed`（每条结构规则一句消息：恰好一个 `@`、本地部分为空、域名为空、域名没有点、域名有空标签） |
+| `NormalizedEmail::parse` | `control_char`、`forbidden_char`（格式字符、本地部分兼容字符）、`too_long`、`malformed`（同 `validate_email`，另加 UTS46 不接受的域名） |
 | `normalize_email_policy_domain` | `empty`、`too_long`、`non_ascii`、`control_char`、`malformed` |
 | `validate_name` | `empty`、`too_long`、`reserved_name`、`forbidden_char`、`control_char`、`malformed` |
 | `storage_path_from_blob_key` | `too_short`、`non_ascii`、`control_char`、`forbidden_char`、`reserved_name` |

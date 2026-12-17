@@ -229,7 +229,9 @@ async fn ready_store(
 }
 
 /// The account store a transaction locks its account with, on the system clock (the token store's
-/// clock decides; the lock's reading is not used). Migrating again finds nothing to run.
+/// clock decides; the lock's reading is not used). Migrating again finds nothing to run, but takes
+/// the migration lock: a test with concurrent tasks calls it once, before them, and gives every
+/// task a clone (on `SQLite` the migration lock is the one write lock the tasks compete for).
 async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
@@ -241,12 +243,16 @@ type Outcome<T> = Result<T, VerificationStoreError>;
 
 /// Runs one token operation in its own auth transaction that locks `$account` first, with
 /// `$subject` the account's subject and `$token` the `Token` stage. `Ok` commits; evaluates to
-/// the callback's result.
+/// the callback's result. A concurrent task passes the account store its test built before
+/// `$account`, so that it does not migrate.
 macro_rules! as_account {
     ($db:expr, $account:expr, |$subject:ident, $token:ident| $body:expr) => {{
         let accounts = accounts_of($db).await;
+        as_account!($db, &accounts, $account, |$subject, $token| $body)
+    }};
+    ($db:expr, $accounts:expr, $account:expr, |$subject:ident, $token:ident| $body:expr) => {{
         with_transaction(&AuthConnection::new($db), async |auth| {
-            let held = hold(&accounts, auth, $account).await;
+            let held = hold($accounts, auth, $account).await;
             let $subject = VerificationSubject::account_of(held.auth())?;
             let held = held.advance::<Token>();
             let $token = held.auth();
