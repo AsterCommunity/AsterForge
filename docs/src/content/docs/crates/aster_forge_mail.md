@@ -69,7 +69,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - `MailTemplateSubject` 会 trim，不能为空，不能包含换行，最长 255 字节。
 - `MailTemplateBody`（multiline）会把 CRLF/CR 规范化成 LF，不能为空，最长 64 KiB。
 
-拒绝时返回 `MailConfigError { field, problem }`：`field` 是 `MailConfigField`（`SmtpHost`、`FromAddress`、`FromName`、`TemplateSubject`、`TemplateBody`，`as_str()` 给出 snake_case 标签），`problem` 是 `MailConfigProblem`（`Empty`、`ContainsWhitespace`、`MultipleLines`、`TooLong { max_bytes }`、`InvalidEmail(ValidationErrorKind)`）。`Display` 只写设置名和规则（如 `invalid mail setting from_name: must be at most 128 bytes`），从不包含取值，也不包含产品的配置 key：key 由 `ConfigKey` 加上，registry 的拒绝是 `ConfigCoreError::InvalidTypedValue`，source 就是这个 `MailConfigError`。
+拒绝时返回 `MailConfigError { field, problem }`：`field` 是 `MailConfigField`（`SmtpHost`、`FromAddress`、`FromName`、`TemplateSubject`、`TemplateBody`，`as_str()` 给出 snake_case 标签），`problem` 是 `MailConfigProblem`（`Empty`、`ContainsWhitespace`、`MultipleLines`、`TooLong { max_bytes }`、`InvalidEmail(ValidationError)`，它的 `Display` 就是地址违反的那条规则，例如 `email domain must contain a dot`；分类用 `error.kind()`）。`Display` 只写设置名和规则（如 `invalid mail setting from_name: must be at most 128 bytes`），从不包含取值，也不包含产品的配置 key：key 由 `ConfigKey` 加上，registry 的拒绝是 `ConfigCoreError::InvalidTypedValue`，source 就是这个 `MailConfigError`。
 
 `MailRuntimeSettings` 是发送前的产品无关 SMTP 设置快照：
 

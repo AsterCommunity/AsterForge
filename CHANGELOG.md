@@ -2370,6 +2370,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   - `PreflightConnection` (`aster_forge_db_migration`) gains `query_one`, `has_table` and
     `has_column`, and `new(&SchemaManager)` for a check outside a run, such as a command line's.
 
+- **An address refused for its structure says which rule it broke (breaking, `aster_forge_mail`,
+  `aster_forge_validation`, #873)** —
+  - `validate_email` and `NormalizedEmail::parse` give each structure rule its own message (exactly
+    one `@`, an empty local part, an empty domain, a domain without a dot, an empty domain label,
+    and for `parse` a domain UTS46 refuses) instead of `invalid email format` for all. The kind
+    stays `Malformed`, and no message holds the address.
+  - `MailConfigProblem::InvalidEmail` holds the `ValidationError` instead of its
+    `ValidationErrorKind`, and its `Display` is that error's message. `MailConfigProblem` and
+    `MailConfigError` are no longer `Copy`. A caller that read the kind calls `error.kind()`.
+
 - **Upgrade refusals move to the preflight (breaking, `aster_forge_db_migration`, #874)** —
   - `ForgeMigrationsErrorKind` has a fourth kind, `RefusedData` (`refused_data`), for
     `PreflightRefused`: nothing changed, and the rows to fix are only in `operator_detail()`. A

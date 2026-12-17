@@ -265,3 +265,43 @@ fn email_errors_never_echo_the_address() {
     assert_eq!(error.kind(), ValidationErrorKind::Malformed);
     assert_log_safe(&error, "not-an-email");
 }
+
+/// Each structure rule has a message of its own, all of kind `Malformed`, and none holds the
+/// address. `validate_email` and `NormalizedEmail::parse` give the same one.
+#[test]
+fn each_structure_rule_names_itself() {
+    for (input, rule) in [
+        ("distinctive.example", "email must contain exactly one @"),
+        (
+            "distinctive@distinctive@x.example",
+            "email must contain exactly one @",
+        ),
+        ("@distinctive.example", "email local part is empty"),
+        ("distinctive@", "email domain is empty"),
+        ("distinctive@localhost", "email domain must contain a dot"),
+        ("distinctive@x.example.", "email domain has an empty label"),
+        ("distinctive@.x.example", "email domain has an empty label"),
+        ("distinctive@x..example", "email domain has an empty label"),
+    ] {
+        for error in [
+            validate_email(input).unwrap_err(),
+            NormalizedEmail::parse(input).unwrap_err(),
+        ] {
+            assert_eq!(
+                (error.kind(), error.message()),
+                (Malformed, rule),
+                "{input}"
+            );
+            assert_eq!(error.input(), None, "{input}");
+            assert_log_safe(&error, input);
+            assert_log_safe(&error, "distinctive");
+        }
+    }
+    let error = NormalizedEmail::parse("distinctive@xn--zz.example").unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (Malformed, "email domain is not a valid domain name"),
+        "only the parse maps the domain"
+    );
+    assert_log_safe(&error, "distinctive");
+}

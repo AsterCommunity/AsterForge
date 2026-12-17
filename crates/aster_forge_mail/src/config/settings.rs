@@ -86,7 +86,7 @@ impl FromStr for MailFromAddress {
             .map_err(|error| {
                 MailConfigError::new(
                     MailConfigField::FromAddress,
-                    MailConfigProblem::InvalidEmail(error.kind()),
+                    MailConfigProblem::InvalidEmail(error),
                 )
             })
     }
