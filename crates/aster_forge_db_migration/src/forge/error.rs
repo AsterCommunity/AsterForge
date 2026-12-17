@@ -73,7 +73,9 @@ pub enum ForgeMigrationsError {
          fix; fix it with the running release, then start the upgrade again"
     )]
     PreflightRefused(PreflightRefusal),
-    /// A statement of the product's preflight failed. Nothing was migrated.
+    /// A statement of the product's preflight failed in the database
+    /// ([`PreflightError::Database`](crate::PreflightError::Database)). A check that does not fit
+    /// the database is [`Self::PreflightUnfit`]. Nothing was migrated.
     #[error("running the product's upgrade preflight failed")]
     Preflight(#[source] DriverError),
     /// A check of the product's preflight cannot run on this database as the product configured

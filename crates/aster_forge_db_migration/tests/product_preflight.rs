@@ -3,9 +3,9 @@
 //! both histories are classified and before the first Forge entry, with the product migrations
 //! the run applies. A refusal leaves every table's schema and rows as they were, creates no Forge
 //! table and records no history row, on every backend (on `MySQL`, whose DDL commits statement by
-//! statement, only because nothing ran). The refusal comes back as the product's own type; its
-//! rows reach only the operator detail. A run that applies no product migration does not call
-//! it, and `testing::run_product_migrations_until` passes it only the migrations its run applies.
+//! statement, only because nothing ran). The refused rows reach only the operator detail. A run
+//! that applies no product migration does not call it, and
+//! `testing::run_product_migrations_until` passes it only the migrations its run applies.
 //!
 //! The read-only contract of `PreflightConnection` is not tested: the type offers no way to
 //! write besides the text of a statement, and nothing can tell that a statement wrote.
@@ -26,7 +26,7 @@ use aster_forge_db_migration::{
     CreateForgeTable, FORGE_MIGRATION_TABLE, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeTableName, MigrationLockOptions,
     PendingProductMigrations, PreflightConnection, PreflightFuture, PreflightRefusal,
-    RefusalReport, RefusedCheck, run_product_migrations,
+    RefusalReport, RefusedCheck, ddl, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
@@ -100,6 +100,14 @@ const CREATE_ITEMS: &str = "m20260101_000001_create_items";
 const RESHAPE_ITEMS: &str = "m20260201_000001_reshape_items";
 const ADD_LATER: &str = "m20260301_000001_add_later";
 
+fn id() -> ColumnDef {
+    ColumnDef::new(Alias::new("id"))
+        .big_integer()
+        .not_null()
+        .primary_key()
+        .to_owned()
+}
+
 struct Step(&'static str);
 
 impl MigrationName for Step {
@@ -111,20 +119,47 @@ impl MigrationName for Step {
 #[sea_orm_migration::async_trait::async_trait]
 impl MigrationTrait for Step {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let db = manager.get_connection();
         match self.0 {
             CREATE_ITEMS => {
-                db.execute_sql("CREATE TABLE items (id BIGINT NOT NULL PRIMARY KEY, name VARCHAR(32) NOT NULL)")
+                manager
+                    .create_table(
+                        Table::create()
+                            .table(Alias::new("items"))
+                            .col(id())
+                            .col(ddl::short_text("name", 32).not_null())
+                            .to_owned(),
+                    )
                     .await?;
             }
             RESHAPE_ITEMS => {
-                db.execute_sql("ALTER TABLE items ADD COLUMN name_lower VARCHAR(32) NULL")
+                manager
+                    .alter_table(
+                        Table::alter()
+                            .table(Alias::new("items"))
+                            .add_column(ddl::short_text("name_lower", 32).null())
+                            .to_owned(),
+                    )
                     .await?;
-                db.execute_sql("UPDATE items SET name = LOWER(name), name_lower = LOWER(name)")
-                    .await?;
+                let lowered = || Func::lower(Expr::col(Alias::new("name")));
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a migration rewriting its whole table, with no other writer"
+                )]
+                let update = Query::update()
+                    .table(Alias::new("items"))
+                    .value(Alias::new("name_lower"), lowered())
+                    .value(Alias::new("name"), lowered())
+                    .to_owned();
+                manager.execute(update).await?;
             }
             _ => {
-                db.execute_sql("CREATE TABLE later (id BIGINT NOT NULL PRIMARY KEY)")
+                manager
+                    .create_table(
+                        Table::create()
+                            .table(Alias::new("later"))
+                            .col(id())
+                            .to_owned(),
+                    )
                     .await?;
             }
         }
@@ -154,18 +189,31 @@ impl MigratorTrait for Current {
     }
 }
 
-/// The product's refusal, of its own type: the migrations the preflight saw and the rows it read
-/// through the run's connection.
+/// The product's refusal, of its own type: the rows the check read through the run's connection,
+/// and which of the product's migrations the preflight saw pending.
 #[derive(Debug, thiserror::Error)]
 #[error("{rows} items would collide once lowercased")]
 struct ItemsCollide {
-    pending: Vec<String>,
     rows: usize,
+    pending: Vec<&'static str>,
+}
+
+impl ItemsCollide {
+    fn new(rows: usize, pending: &PendingProductMigrations) -> Self {
+        Self {
+            rows,
+            pending: [CREATE_ITEMS, RESHAPE_ITEMS, ADD_LATER]
+                .into_iter()
+                .filter(|name| pending.contains(name))
+                .collect(),
+        }
+    }
 }
 
 impl RefusedCheck for ItemsCollide {
     fn report(&self) -> RefusalReport {
-        RefusalReport::new(format!("{self}; rename them")).list("- ", ["item 2 \"Widget\""])
+        RefusalReport::new(format!("{self}; rename them, pending {:?}", self.pending))
+            .list("- ", ["item 2 \"Widget\""])
     }
 }
 
@@ -188,10 +236,7 @@ fn refuse_collisions<'a>(
                 .await?
                 .len();
             if rows > 0 {
-                refusal.push(ItemsCollide {
-                    pending: pending.names().to_vec(),
-                    rows,
-                });
+                refusal.push(ItemsCollide::new(rows, pending));
             }
         }
         refusal.finish()
@@ -205,10 +250,7 @@ fn refuse_always<'a>(
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();
-        refusal.push(ItemsCollide {
-            pending: pending.names().to_vec(),
-            rows: 0,
-        });
+        refusal.push(ItemsCollide::new(0, pending));
         refusal.finish()
     })
 }
@@ -228,16 +270,21 @@ fn fail_reading<'a>(
     })
 }
 
-/// The product's one refusal in a preflight refusal.
-fn refused(error: &ForgeMigrationsError) -> &ItemsCollide {
-    let ForgeMigrationsError::PreflightRefused(refusal) = error else {
-        panic!("expected the preflight's refusal, got {error:?}");
-    };
-    let mut refused = refusal.refused();
-    let only: &(dyn std::error::Error + 'static) = refused.next().expect("one refusal");
-    assert!(refused.next().is_none(), "one refusal");
-    only.downcast_ref::<ItemsCollide>()
-        .expect("the product's own type")
+/// The run was refused by `refuse_collisions` alone: two colliding rows, with exactly `pending`
+/// pending.
+fn assert_items_collide(error: &ForgeMigrationsError, pending: &[&str]) {
+    assert!(
+        matches!(error, ForgeMigrationsError::PreflightRefused(_)),
+        "expected the preflight's refusal, got {error:?}"
+    );
+    let detail = error.operator_detail().to_string();
+    assert!(
+        detail.ends_with(&format!(
+            ": 2 items would collide once lowercased; rename them, pending {pending:?}\n- item 2 \
+             \"Widget\""
+        )),
+        "the operator detail lists the check's report, with {pending:?} pending: {detail}"
+    );
 }
 
 /// Every table of the database, sorted.
@@ -341,8 +388,8 @@ async fn previous_release(db: &DatabaseConnection) {
 }
 
 /// A refusing preflight leaves the database exactly as it was: no Forge table, no history row,
-/// no product migration. The refusal is the product's own, with the pending migrations it saw
-/// and the rows it read; `Display` holds no stored value, the operator detail the report.
+/// no product migration. The refusal carries what the check read and the pending migrations it
+/// saw; `Display` holds no stored value, the operator detail the report.
 async fn a_refusal_changes_nothing(db: &DatabaseConnection) {
     previous_release(db).await;
     let before = contents(db).await;
@@ -355,9 +402,7 @@ async fn a_refusal_changes_nothing(db: &DatabaseConnection) {
     .await
     .expect_err("the preflight refuses");
     assert_eq!(error.kind(), ForgeMigrationsErrorKind::RefusedData);
-    let refused = refused(&error);
-    assert_eq!(refused.pending, [RESHAPE_ITEMS, ADD_LATER]);
-    assert_eq!(refused.rows, 2);
+    assert_items_collide(&error, &[RESHAPE_ITEMS, ADD_LATER]);
     let after = contents(db).await;
     assert!(
         !after.tables.iter().any(|table| table == FORGE_TABLE),
@@ -371,12 +416,6 @@ async fn a_refusal_changes_nothing(db: &DatabaseConnection) {
         "the upgrade was refused before anything changed: 2 items would collide once \
          lowercased. The operator detail lists what to fix; fix it with the running release, \
          then start the upgrade again"
-    );
-    let detail = error.operator_detail().to_string();
-    assert!(
-        detail
-            .ends_with(": 2 items would collide once lowercased; rename them\n- item 2 \"Widget\""),
-        "{detail}"
     );
 
     // Fixed with the running release, the upgrade runs, the preflight passing.
@@ -453,7 +492,7 @@ async fn the_stepper_passes_its_run(db: &DatabaseConnection) {
     let MigrateUntilError::Migrations(error) = error else {
         panic!("expected the run's refusal, got {error:?}");
     };
-    assert_eq!(refused(&error).pending, [RESHAPE_ITEMS]);
+    assert_items_collide(&error, &[RESHAPE_ITEMS]);
 }
 
 /// A failing statement in the preflight is a failure of the run, not a refusal.

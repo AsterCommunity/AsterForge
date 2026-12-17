@@ -6,8 +6,8 @@
 //! duplicate in the same scope and nowhere else; `NameKey` reads and writes as an entity field
 //! of a model that derives `serde` as the products' do; a writer waits while `fill` holds the
 //! table (`PostgreSQL`, `MySQL`); and an id column that repeats is refused. The preflight runs in
-//! a product's upgrade preflight (#874): its refusal comes back typed from the run's error, with
-//! the rows only in the operator detail.
+//! a product's upgrade preflight (#874): the run is refused with the check's report, its rows
+//! only in the operator detail.
 
 #![expect(
     clippy::wildcard_enum_match_arm,
@@ -22,8 +22,8 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, ForgeMigrationsErrorKind, MigrationLockOptions,
     NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyRefusal, NameKeyTable,
-    PendingProductMigrations, PreflightConnection, PreflightFuture, PreflightRefusal, ddl,
-    run_product_migrations,
+    PendingProductMigrations, PreflightConnection, PreflightFuture, PreflightRefusal, RefusedCheck,
+    ddl, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
@@ -260,8 +260,8 @@ async fn preflight_and_refused_fill(db: &DatabaseConnection) {
         .await
         .expect("the check")
         .expect("duplicates");
+    the_preflight_hook_refuses(db, &refusal).await;
     assert_eq!(refused_groups(refusal), expected);
-    the_preflight_hook_refuses(db, &expected).await;
 
     // The fill refuses the same and writes no key.
     add_key_column(db).await;
@@ -356,12 +356,10 @@ async fn a_misconfigured_check_is_unfit(db: &DatabaseConnection) {
     assert_eq!(error.kind(), ForgeMigrationsErrorKind::Misconfigured);
 }
 
-/// The run calls the preflight before anything changes: its refusal comes back as the product
-/// pushed it, `Display` names no stored name, and the operator detail lists the rows.
-async fn the_preflight_hook_refuses(
-    db: &DatabaseConnection,
-    expected: &[(Vec<i64>, Vec<i64>, Vec<String>)],
-) {
+/// The run calls the preflight before anything changes and is refused with the check's
+/// `expected` refusal: neither `Display` nor `Debug` names a stored name, and the operator detail
+/// is the check's report, which lists the rows.
+async fn the_preflight_hook_refuses(db: &DatabaseConnection, expected: &NameKeyRefusal) {
     let error = run_product_migrations::<Product>(
         db,
         ForgeMigrations::new(),
@@ -373,24 +371,19 @@ async fn the_preflight_hook_refuses(
     .await
     .expect_err("the preflight refuses");
     assert_eq!(error.kind(), ForgeMigrationsErrorKind::RefusedData);
-    let ForgeMigrationsError::PreflightRefused(refusal) = &error else {
-        panic!("expected the preflight's refusal, got {error:?}");
-    };
-    let refused: Vec<NameKeyRefusal> = refusal
-        .refused()
-        .map(|refused| {
-            let refused: &(dyn std::error::Error + 'static) = refused;
-            refused
-                .downcast_ref::<NameKeyRefusal>()
-                .expect("the product's own type")
-                .clone()
-        })
-        .collect();
-    let [only] = <[NameKeyRefusal; 1]>::try_from(refused).expect("one refusal");
-    assert_eq!(refused_groups(only), expected);
-    assert!(!error.to_string().contains("REPORT.PDF"), "{error}");
+    assert!(
+        matches!(error, ForgeMigrationsError::PreflightRefused(_)),
+        "expected the preflight's refusal, got {error:?}"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("REPORT.PDF"), "{text}");
+    }
     let detail = error.operator_detail().to_string();
     assert!(detail.contains("id 2 (\"REPORT.PDF\")"), "{detail}");
+    assert!(
+        detail.ends_with(&expected.report().into_string()),
+        "{detail}"
+    );
     assert!(
         !SchemaManager::new(db)
             .has_table("seaql_migrations")

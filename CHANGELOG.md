@@ -95,13 +95,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   after both histories are classified and before the first Forge entry, with the product
   migrations the run applies (`PendingProductMigrations`); a run that applies none does not call
   it. It reads through `PreflightConnection` (`backend`, `query_all`: no `execute`, no
-  `ConnectionTrait`; read-only is the contract), runs every check and pushes each refusal, a type
-  of the check's own implementing `RefusedCheck`, into one `PreflightRefusal`. A refusal is
+  `ConnectionTrait`; read-only is the contract: a write would be committed on every backend, also
+  when the preflight refuses), runs every check and pushes each refusal, a type of the check's
+  own implementing `RefusedCheck`, into one `PreflightRefusal`. A refusal is
   `ForgeMigrationsError::PreflightRefused` with nothing changed on SQLite, PostgreSQL and MySQL;
-  `Display` names no stored value and `operator_detail()` lists each check's `RefusalReport`. A
-  failed statement in it is `ForgeMigrationsError::Preflight(DriverError)`; a check that does not
-  fit the database (a name that is no identifier, a missing table or column) is
-  `PreflightError::Unfit` holding the check's own error, reported as
+  `Display` and `Debug` name no stored value and `operator_detail()` lists each check's
+  `RefusalReport`. A failed statement in it is `ForgeMigrationsError::Preflight(DriverError)`; a
+  check that does not fit the database (a name that is no identifier, a missing table or column)
+  is `PreflightError::Unfit` holding the check's own error, reported as
   `ForgeMigrationsError::PreflightUnfit` (`Misconfigured`).
 
 - **`aster_forge_db::check_server` (#866)** — the server check of `DatabaseOpen::open`, public:

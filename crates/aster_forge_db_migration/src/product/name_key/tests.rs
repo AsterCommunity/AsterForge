@@ -238,6 +238,12 @@ fn the_report_lists_every_group_escaped_and_display_lists_none() {
     };
     assert_eq!(report.lines().count(), 2, "{report}");
     assert!(
+        report.starts_with(
+            "1 groups of rows share a name key within their scope; no key was written. Rename"
+        ),
+        "the fill's refusal says it wrote nothing: {report}"
+    );
+    assert!(
         report.ends_with("- files scope [0, 1]: id 1 (\"a\\nforged line\"), id 2 (\"A\")"),
         "{report}"
     );

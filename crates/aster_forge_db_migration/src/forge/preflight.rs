@@ -15,11 +15,13 @@ use std::future::Future;
 use std::pin::Pin;
 
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait as _, DatabaseBackend, DatabaseConnection, DatabaseExecutor, DbErr,
-    QueryResult, Statement,
+    ConnectionTrait as _, DatabaseBackend, DatabaseExecutor, DbErr, QueryResult, Statement,
 };
 
 use crate::RefusalReport;
+
+#[cfg(test)]
+mod tests;
 
 /// The future a [`ProductPreflight`] returns.
 pub type PreflightFuture<'a> =
@@ -60,9 +62,9 @@ pub type ProductPreflight =
 
 /// The connection a preflight reads through: the migration run's own, under its lock.
 ///
-/// **Read-only is the contract.** A preflight never writes: the run commits whatever the
-/// connection did when the preflight passes, and on `MySQL` a write is committed even when it
-/// refuses. The type keeps the usual ways to write out of reach: it has no `execute`, gives no
+/// **Read-only is the contract.** A preflight never writes: on every backend the run commits what
+/// the connection wrote, whether the preflight passes or refuses; a refusal does not roll back.
+/// The type keeps the usual ways to write out of reach: it has no `execute`, gives no
 /// `SchemaManager` or transaction, and is no `ConnectionTrait`, so no write helper accepts it.
 /// The text of a [`Statement`] is not checked: a statement that writes breaks the contract, and
 /// no test can detect that it did.
@@ -71,9 +73,11 @@ pub struct PreflightConnection<'a> {
 }
 
 impl<'a> PreflightConnection<'a> {
-    /// Reads through `db`, outside a migration run: for a test of a product's own check.
+    /// Reads through `db`, outside a migration run, for a test of a check (feature
+    /// `test-support`). A run gives its preflight the run's own connection.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub const fn new(db: &'a DatabaseConnection) -> Self {
+    pub const fn new(db: &'a sea_orm_migration::sea_orm::DatabaseConnection) -> Self {
         Self {
             executor: DatabaseExecutor::Connection(db),
         }
@@ -124,21 +128,16 @@ impl PendingProductMigrations {
     pub fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|pending| pending == name)
     }
-
-    /// The migrations the run applies, in run order.
-    #[must_use]
-    pub fn names(&self) -> &[String] {
-        &self.names
-    }
 }
 
-/// One refusal a preflight check found: an error type of the check's own, which a product gets
-/// back from [`PreflightRefusal::refused`] by downcasting.
+/// One refusal a preflight check found: an error type of the check's own, pushed into the
+/// preflight's [`PreflightRefusal`].
 ///
-/// Its `Display` names no stored value (it reaches logs through
-/// [`ForgeMigrationsError`](crate::ForgeMigrationsError)'s `Display`); [`Self::report`] lists the
-/// refused items for the operator, stored values included, and reaches the operator only through
-/// the startup error's `operator_detail()`.
+/// **Neither its `Display` nor its `Debug` writes a stored value**: both reach logs (`Display`
+/// through [`ForgeMigrationsError`](crate::ForgeMigrationsError)'s). A type that holds stored
+/// values writes its own `Debug`, or holds them in a type whose `Debug` leaves them out
+/// (`NamedRow`). [`Self::report`] lists the refused items for the operator, stored values
+/// included, and reaches the operator only through the startup error's `operator_detail()`.
 pub trait RefusedCheck: Error + Send + Sync + 'static {
     /// The operator's report: what was refused and how to fix it, through [`RefusalReport`].
     fn report(&self) -> RefusalReport;
@@ -146,8 +145,8 @@ pub trait RefusedCheck: Error + Send + Sync + 'static {
 
 /// Every refusal of a preflight, in the order its checks pushed them.
 ///
-/// `Display` writes each refusal's `Display`; the operator's reports are revealed only by the
-/// startup error's `operator_detail()`.
+/// `Display` and `Debug` write each refusal's `Display`, never its `Debug`; the operator's reports
+/// are revealed only by the startup error's `operator_detail()`.
 pub struct PreflightRefusal {
     refused: Vec<Box<dyn RefusedCheck>>,
     reports: OperatorReports,
@@ -173,7 +172,8 @@ impl PreflightRefusal {
         self.refused.push(Box::new(refused));
     }
 
-    /// `Ok` without a refusal, the refusal otherwise: the preflight's result.
+    /// `Ok` without a refusal, the refusal otherwise: the preflight's result. Outside Forge it is
+    /// the only way to a [`PreflightError::Refused`], which is therefore never empty.
     ///
     /// # Errors
     ///
@@ -184,12 +184,6 @@ impl PreflightRefusal {
         } else {
             Err(PreflightError::Refused(self))
         }
-    }
-
-    /// The refusals, in order. A product gets its own type back with
-    /// `(refused as &dyn Error).downcast_ref::<T>()`.
-    pub fn refused(&self) -> impl Iterator<Item = &dyn RefusedCheck> {
-        self.refused.iter().map(AsRef::as_ref)
     }
 
     /// The reports of every refusal, for `operator_detail()`.
@@ -208,7 +202,15 @@ impl fmt::Debug for PreflightRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("PreflightRefusal")
-            .field("refused", &self.refused)
+            .field("count", &self.refused.len())
+            .field(
+                "refused",
+                &self
+                    .refused
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -248,9 +250,18 @@ impl Error for OperatorReports {}
 pub enum PreflightError {
     /// A check refused: nothing changed
     /// ([`ForgeMigrationsError::PreflightRefused`](crate::ForgeMigrationsError::PreflightRefused)).
+    /// A product builds it only with [`PreflightRefusal::finish`], so it is never empty:
+    ///
+    /// ```compile_fail,E0603
+    /// use aster_forge_db_migration::{PreflightError, PreflightRefusal};
+    ///
+    /// let empty = PreflightError::Refused(PreflightRefusal::new());
+    /// ```
+    #[non_exhaustive]
     Refused(PreflightRefusal),
     /// A statement failed
-    /// ([`ForgeMigrationsError::Preflight`](crate::ForgeMigrationsError::Preflight)).
+    /// ([`ForgeMigrationsError::Preflight`](crate::ForgeMigrationsError::Preflight)). A check
+    /// that does not fit the database is [`Self::Unfit`].
     Database(DbErr),
     /// A check cannot run on this database as the product configured it: a name that is no
     /// identifier, a table or column it reads is missing, ids that repeat, or another state the

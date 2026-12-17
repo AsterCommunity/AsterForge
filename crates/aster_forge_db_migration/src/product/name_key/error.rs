@@ -110,7 +110,7 @@ impl NameKeyColumnsError {
     /// `Display`, and for [`Self::Refused`] the refusal's report.
     fn report(&self) -> String {
         match self {
-            Self::Refused(refusal) => refusal.report().into_string(),
+            Self::Refused(refusal) => refusal.report_under(self).into_string(),
             other @ (Self::InvalidName { .. }
             | Self::NoTables
             | Self::DuplicateTable { .. }
@@ -133,19 +133,27 @@ pub struct NameKeyRefusal {
     pub collisions: Vec<NameKeyCollision>,
 }
 
-/// The listed groups: at most [`crate::REFUSAL_REPORT_LINES`] groups and [`REPORT_ROWS`] rows of
-/// each, then how many more the refusal holds. Stored names are written escaped (`{:?}`).
+/// The listed groups: at most [`crate::REFUSAL_REPORT_LINES`] groups and 20 rows of each, then
+/// how many more the refusal holds. Stored names are written escaped (`{:?}`).
 impl RefusedCheck for NameKeyRefusal {
     fn report(&self) -> RefusalReport {
+        self.report_under(self)
+    }
+}
+
+impl NameKeyRefusal {
+    /// The report under `summary`: the refusal's own `Display`, or the error's, which adds that
+    /// `fill` wrote no key.
+    fn report_under(&self, summary: &impl fmt::Display) -> RefusalReport {
         RefusalReport::new(format!(
-            "{self}. Rename the listed rows so that their names differ in more than case and \
+            "{summary}. Rename the listed rows so that their names differ in more than case and \
              Unicode form, then start again"
         ))
         .list("- ", self.collisions.iter().map(CollisionLine))
     }
 }
 
-/// The most rows of one group [`NameKeyColumnsError`]'s `DbErr` report writes.
+/// The most rows of one group a [`NameKeyRefusal`]'s report writes.
 pub(super) const REPORT_ROWS: usize = 20;
 
 /// One group's line of the report: its table and scope, then its rows, at most [`REPORT_ROWS`]
