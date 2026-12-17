@@ -135,6 +135,129 @@ async fn rotated(
 
 pub(super) const KEEP: BearerSessions = BearerSessions::new::<10>();
 
+/// What [`Sessions::bearer_by_id`] answers for `sid` at `now`: `Some` with the session's account,
+/// `None`, or the error.
+async fn by_id(
+    db: &DatabaseConnection,
+    sid: &SessionId,
+    now: i64,
+) -> Result<Option<(AccountId, SessionId)>, AccountStoreError> {
+    sessions_at(db, now)
+        .await
+        .bearer_by_id(sid)
+        .await
+        .map(|request| request.map(|request| (request.account().id(), request.session().clone())))
+}
+
+/// `bearer_by_id` reads a bearer session by its id with the rule `bearer` applies: `Some` for a
+/// live bearer session, also after a rotation; `None` for an unknown id, a browser session's id,
+/// and once the session is revoked or expired, its version moved, or its account was disabled or
+/// deleted.
+pub(super) async fn a_bearer_session_is_read_by_its_id(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (session, token) = bearer_session(&db, &alice, T0, KEEP).await;
+    assert_eq!(
+        by_id(&db, &session, T0).await.expect("read"),
+        Some((alice.id(), session.clone())),
+        "a live bearer session"
+    );
+
+    let rotated_at = T0 + 60;
+    let issued = rotated(&db, alice.id(), &token, rotated_at)
+        .await
+        .expect("rotated");
+    assert_eq!(issued.session(), &session, "a rotation keeps the id");
+    assert_eq!(
+        by_id(&db, &session, rotated_at).await.expect("read"),
+        Some((alice.id(), session.clone())),
+        "live after a rotation"
+    );
+
+    let unknown = SessionId::new("0123456789abcdef0123456789abcdef").expect("an id");
+    assert_eq!(
+        by_id(&db, &unknown, rotated_at).await.expect("read"),
+        None,
+        "an unknown id"
+    );
+    let (_, browser) = live_session(&db, &alice, rotated_at).await;
+    let read = by_id(&db, browser.session(), rotated_at).await;
+    assert!(
+        matches!(read, Ok(None)),
+        "a browser session's id is no bearer session: {read:?}"
+    );
+
+    assert_eq!(
+        by_id(&db, &session, rotated_at + BEARER_LIFETIME.get::<i64>())
+            .await
+            .expect("read"),
+        None,
+        "expired"
+    );
+
+    let (other, other_token) = bearer_session(&db, &alice, rotated_at, KEEP).await;
+    assert_eq!(
+        invalidated(&db, alice.id(), &other_token, rotated_at).await,
+        Revocation::Revoked
+    );
+    assert_eq!(
+        by_id(&db, &other, rotated_at).await.expect("read"),
+        None,
+        "revoked"
+    );
+    assert!(
+        by_id(&db, &session, rotated_at)
+            .await
+            .expect("read")
+            .is_some(),
+        "the other bearer session stays live"
+    );
+
+    // A password change bumps the version and revokes the rows in one transaction, so the row
+    // check alone would end the session; moving only the version shows the version check holds.
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET session_version = session_version + 1 WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
+    assert_eq!(
+        by_id(&db, &session, rotated_at).await.expect("read"),
+        None,
+        "the version moved"
+    );
+
+    let moved = locked(&db, &store, alice.id()).await.expect("live");
+    let (again, _) = bearer_session(&db, &moved, rotated_at, KEEP).await;
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET status = 'disabled' WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
+    assert_eq!(
+        by_id(&db, &again, rotated_at).await.expect("read"),
+        None,
+        "a disabled account"
+    );
+
+    let bob = create_with(&db, &store, "bobby", "bobby@example.com")
+        .await
+        .account();
+    let (bobs, _) = bearer_session(&db, &bob, rotated_at, KEEP).await;
+    mark_deleted(&db, bob.id()).await;
+    assert_eq!(
+        by_id(&db, &bobs, rotated_at).await.expect("read"),
+        None,
+        "a deleted account"
+    );
+    close(database, db).await;
+}
+
 /// A bearer session is live until its expiry, a version bump or the account's disabling ends it;
 /// it is listed as a bearer session; its token is no access token.
 pub(super) async fn a_bearer_session_is_live_until_it_ends(backend: Backend) {

@@ -142,6 +142,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 - **bearer 会话（启动器，Yggdrasil 协议）**：同一张表、同一套生命周期，只是凭据不同（`SessionCredential::Bearer`）。协议本身留在 Ygg，Forge 只管会话。
   - `issue_bearer_in(signed_in, lifetime, keep)` 对必须改密码或访问复查到期的账号返回 `BearerIssue::Restricted`，什么都不写（启动器没法让用户改密码或做复查，用户先在网站上完成）；否则写一行会话，只存新 token 的 SHA-256（token 是 32 个小写十六进制字符，和启动器现在见到的一样），并在同一把锁下吊销这个账号超出 `keep`（`BearerSessions`，1 到 100）的最旧的 bearer 会话，按最近一次轮换或签发排序。
   - `sessions.bearer(&token)` 按 hash 查行再读账号，每个请求都查，不缓存；已吊销、过期、版本变了或账号不能登录时是 `None`。它不产生会话证明：启动器从不作为已登录用户行事，`live` 也不接受 bearer token。
+  - `sessions.bearer_by_id(&sid)`（#876）按会话 id 读同一个 bearer 会话，给只留了 id、没有 token 的产品用（AsterYggdrasil 的 `join` 记下会话，之后游戏服务器的 `hasJoined` 只带玩家名来查）。它和 `bearer(&token)` 用同一条规则（`rows::is_live`，两条路径共用一个私有函数），轮换保留 id，所以刷新之后仍然可读。它只承诺一件事：有效的 bearer 会话才返回 `Some`。`None` 不区分原因：id 不存在、是浏览器会话的 id，或者会话已吊销、过期、版本变了（改密码、管理员结束会话）、账号不能登录（停用、删除）。依赖这个会话的每次检查都要调用它，不缓存。
   - `rotate_bearer_in(&held, &token, lifetime)` 是启动器的 refresh：先不加锁按 hash 读行，确认属于锁住的账号之后才按主键锁行（`FOR UPDATE`）再检查一次，所以别的账号的行从不被锁；然后换新 token、保留 `sid`、续期，旧 token 立即失效。同一个 token 的第二次轮换（并发 refresh、重放）什么也拿不到。
   - `revoke_bearers_in(&held)` 是启动器的登出：只吊销这个账号的 bearer 会话，浏览器会话不受影响，也不推进版本。`revoke_bearer_in(&held, &token)` 是 invalidate，按 token 的 hash 限定，同样返回 `Revocation`：并发 refresh 已经换掉的旧 token 什么也不吊销（`NotLive`），换出来的会话留着。反过来，`revoke_others_in` 只吊销其他浏览器会话。版本推进两种都吊销。
   - 数据库用一个 CHECK 约束（`ck_aster_forge_auth_sessions_kind`）把两种行的列分开：浏览器行有当前 token 对、没有 hash；bearer 行有 hash、没有 token 对和旧 refresh id、没有 restriction。读取时也再检查，不对就是 `CorruptRow`。
