@@ -18,10 +18,7 @@ use crate::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
 use aster_forge_db_migration::MigrationLockOptions;
 use aster_forge_test::database::TestDatabase;
 use chrono::{DateTime, Utc};
-use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DbErr,
-    Statement, Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement, Value};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 // The external sign-in tests' migrated stores and hand-set clocks (feature `external`).
@@ -96,20 +93,22 @@ pub(crate) async fn racing_connections(
 }
 
 /// `n` independent pools of exactly one connection each on `database`: on `SQLite` each is its
-/// own writer pool on the same file, as two product processes would open it.
+/// own writer pool on the same file, as two product processes would open it: through Forge's own
+/// opener, with its WAL, busy timeout and foreign keys, not sqlx's defaults.
 pub(crate) async fn independent_connections(
     database: &TestDatabase,
     n: usize,
 ) -> Vec<DatabaseConnection> {
+    let config = aster_forge_db::DatabaseConfigInput {
+        pool_size: 1,
+        ..Default::default()
+    }
+    .resolve(database.url())
+    .expect("the test database's URL");
     let mut connections = Vec::with_capacity(n);
     for _ in 0..n {
-        let mut options = ConnectOptions::new(database.url());
-        options.max_connections(1);
-        connections.push(
-            Database::connect(options)
-                .await
-                .expect("a one-connection pool"),
-        );
+        let opened = config.opener().open().await.expect("a one-connection pool");
+        connections.push(opened.writer().clone());
     }
     connections
 }
