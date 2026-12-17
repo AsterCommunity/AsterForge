@@ -109,7 +109,8 @@ use link::{
 use mail_step::{
     a_confirmed_mail_creates_the_account, an_address_with_an_account_signs_in_to_link,
     the_ask_at_the_cap_starts_again, the_ask_is_refused_and_limited,
-    the_ask_links_on_the_requests_origin_or_is_refused, the_confirmation_is_refused,
+    the_ask_links_on_the_requests_origin_or_is_refused, the_confirmation_asks_the_provider_again,
+    the_confirmation_is_refused,
 };
 #[cfg(feature = "database-container-tests")]
 use race::{
@@ -932,6 +933,7 @@ crate::testing::backend_tests! {
         an_address_with_an_account_signs_in_to_link,
         the_ask_is_refused_and_limited,
         the_confirmation_is_refused,
+        the_confirmation_asks_the_provider_again,
         the_ask_at_the_cap_starts_again,
         a_recent_session_links,
         a_provider_sign_in_waits_for_the_review,
