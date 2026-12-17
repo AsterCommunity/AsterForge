@@ -15,9 +15,9 @@ use sea_orm::DatabaseBackend;
 
 use super::*;
 
-const IMPORT_ACCOUNTS: &str = "m20261217_000001_import_accounts";
+pub(super) const IMPORT_ACCOUNTS: &str = "m20261217_000001_import_accounts";
 
-struct ImportAccounts;
+pub(super) struct ImportAccounts;
 
 impl MigrationName for ImportAccounts {
     fn name(&self) -> &'static str {
@@ -90,13 +90,13 @@ const USER_COLUMNS: [&str; 14] = [
 
 /// Every table with its schema, and the legacy users, every column as text.
 #[derive(Debug, PartialEq, Eq)]
-struct Contents {
+pub(super) struct Contents {
     tables: Vec<String>,
     schemas: Vec<SchemaCapture>,
     users: Vec<Vec<Option<String>>>,
 }
 
-async fn contents(db: &DatabaseConnection) -> Contents {
+pub(super) async fn contents(db: &DatabaseConnection) -> Contents {
     let backend = db.get_database_backend();
     let sql = match backend {
         DatabaseBackend::Postgres => {

@@ -43,7 +43,7 @@ cargo clippy -p aster_forge_auth --all-targets --all-features -- -D warnings
 bash scripts/test-auth-features.sh
 ```
 
-产品的 TOTP 因子只经 `mfa::TotpImport` 导入：先判定全部记录、有拒绝就什么都不写，再一个事务写入；不要加回逐账号的公开导入入口（`adopt_totp_secret_in` 已删除，写入步骤 `store/adopt.rs` 是 crate 私有的），也不要让拒绝、错误或日志带 secret（`TotpImportSecret` 没有显示值的 `Debug`）。导入不删产品的表。
+产品的 TOTP 因子只经 `mfa::TotpImport` 导入：先判定全部记录、有拒绝就什么都不写，再一个事务写入；不要加回逐账号的公开导入入口（`adopt_totp_secret_in` 已删除，写入步骤 `store/adopt.rs` 是 crate 私有的），也不要让拒绝、错误或日志带 secret（`TotpImportSecret` 没有显示值的 `Debug`）。导入不删产品的表。`check` 在产品的升级预检里跑，那时还没有任何 Forge 表：账号是否存在由 `AccountImport::legacy_ids` 回答，旧表搬走后才看账号表；`check` 和 `run` 共用 `judge`，不要各写一份判定。
 
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 

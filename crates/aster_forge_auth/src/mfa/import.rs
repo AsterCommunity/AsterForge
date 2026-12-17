@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::transaction::with_transaction;
+use aster_forge_db_migration::PreflightConnection;
 use aster_forge_utils::time::storable;
 use chrono::{DateTime, Utc};
 use sea_orm_migration::prelude::SchemaManager;
@@ -15,12 +16,13 @@ use super::store::adopt::{accounts_with_totp, adopt};
 use super::totp::TotpSecret;
 use super::{MfaSecretKeys, TOTP_SKEW_STEPS, TOTP_STEP_SECONDS, TotpStep};
 use crate::AccountId;
+use crate::accounts::import::AccountImport;
 
 mod error;
 mod report;
 
 pub use error::TotpImportError;
-pub use report::{TotpImportProblem, TotpImportReport, TotpRefusal};
+pub use report::{TotpImportCheck, TotpImportProblem, TotpImportReport, TotpRefusal, TotpRefusals};
 
 /// A TOTP secret the product decrypted with its own key, for [`ImportedTotp`]. It has no `Debug`
 /// or `Display` of its value, and its memory is zeroed on drop; no refusal, error or log line
@@ -102,7 +104,8 @@ pub enum TotpImportOutcome {
 /// `aster_forge_auth_totp_factors` and sealed with Forge's keys, in one transaction.
 ///
 /// Every record is judged before anything changes, and a refusal lists each refused account with
-/// its problem and what to do ([`TotpImportProblem`]); it never carries a secret. The import
+/// its problem and what to do ([`TotpImportProblem`]); it never carries a secret. The product's
+/// upgrade preflight runs [`Self::check`] first, so a refused upgrade changes nothing. The import
 /// reads the account table and Forge's factor table only, and deletes nothing of the product's:
 /// dropping its own MFA tables is the product's later migration, once this one is recorded.
 ///
@@ -154,21 +157,64 @@ impl TotpImport {
 
     /// What the import would do with `records`, changing nothing: every refused account and its
     /// first problem (a record with several shows the first in [`TotpImportProblem`]'s order).
-    /// `None` when the import already ran. Products run it before an upgrade, on a
-    /// `SchemaManager::new(&db)`, and print the report. The records hold decrypted secrets:
+    ///
+    /// It needs no Forge table, so it runs before a product's first adoption. `users` is the
+    /// product's account import: while its legacy table was not moved, an account exists when that
+    /// table has its id; afterwards the account table answers. Without a factor table no account
+    /// has a Forge factor.
+    ///
+    /// A product runs it twice. Its command line runs it before an upgrade, on
+    /// `PreflightConnection::new(&SchemaManager::new(&db))`, and prints the answer. Its upgrade
+    /// preflight (`MigrationLockOptions::with_preflight`) runs it while the migration that calls
+    /// [`Self::run`] is pending, and pushes the refusals:
+    ///
+    /// ```ignore
+    /// if pending.contains(IMPORT_TOTP) && !pending.contains(ADD_MFA) {
+    ///     let records = drive_totp_factors(&db, &drive_key).await?;
+    ///     match totp_import.check(&db, &drive_users(), &records).await? {
+    ///         TotpImportCheck::Refused(refused) => refusal.push(refused),
+    ///         TotpImportCheck::AlreadyImported | TotpImportCheck::Importable => {}
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// It does not replace [`Self::run`]'s own judgement: the clock moves and rows may change
+    /// between the two, so `run` judges every record again. The records hold decrypted secrets:
     /// decrypt them in the process that runs the check, and never log or store the records.
     ///
     /// # Errors
     ///
-    /// [`TotpImportError::TargetMissing`] without the account or factor table,
-    /// [`TotpImportError::Clock`] and [`TotpImportError::Database`]. Refusals are in the report.
+    /// [`TotpImportError::LegacyUsers`] when `users` does not fit the database or its table cannot
+    /// be read, [`TotpImportError::Clock`] and [`TotpImportError::Database`]. Refused records are
+    /// an answer, not an error.
     pub async fn check(
         &self,
-        manager: &SchemaManager<'_>,
+        db: &PreflightConnection<'_>,
+        users: &AccountImport,
         records: &[ImportedTotp],
-    ) -> Result<Option<TotpImportReport>, TotpImportError> {
-        let judged = self.judge(manager, records).await?;
-        Ok((!judged.already_imported).then_some(judged.report))
+    ) -> Result<TotpImportCheck, TotpImportError> {
+        let legacy = users
+            .legacy_ids(db)
+            .await
+            .map_err(TotpImportError::LegacyUsers)?;
+        let accounts = match legacy {
+            Some(ids) => ids,
+            None if db.has_table(crate::ACCOUNTS_TABLE).await? => live(db, records).await?,
+            None => BTreeSet::new(),
+        };
+        let with_totp = if db.has_table(TOTP_TABLE).await? {
+            accounts_with_totp(db).await?
+        } else {
+            BTreeSet::new()
+        };
+        let judged = self.judge(&accounts, &with_totp, records)?;
+        Ok(if judged.already_imported {
+            TotpImportCheck::AlreadyImported
+        } else if judged.report.is_importable() {
+            TotpImportCheck::Importable
+        } else {
+            TotpImportCheck::Refused(TotpRefusals::new(judged.report))
+        })
     }
 
     /// Imports `records`, as the type describes: judges every record first, then writes all of
@@ -176,15 +222,24 @@ impl TotpImport {
     ///
     /// # Errors
     ///
-    /// As [`Self::check`], plus [`TotpImportError::Refused`] with the report when any record is
-    /// refused (nothing changed), and [`TotpImportError::Store`] when a write fails (the
+    /// [`TotpImportError::TargetMissing`] without the account or factor table,
+    /// [`TotpImportError::Clock`] and [`TotpImportError::Database`];
+    /// [`TotpImportError::Refused`] with the report when any record is refused (nothing changed), and [`TotpImportError::Store`] when a write fails (the
     /// transaction rolls back).
     pub async fn run(
         &self,
         manager: &SchemaManager<'_>,
         records: Vec<ImportedTotp>,
     ) -> Result<TotpImportOutcome, TotpImportError> {
-        let judged = self.judge(manager, &records).await?;
+        for table in [crate::ACCOUNTS_TABLE, TOTP_TABLE] {
+            if !manager.has_table(table).await? {
+                return Err(TotpImportError::TargetMissing { table });
+            }
+        }
+        let source = &PreflightConnection::new(manager);
+        let accounts = live(source, &records).await?;
+        let with_totp = accounts_with_totp(source).await?;
+        let judged = self.judge(&accounts, &with_totp, &records)?;
         if judged.already_imported {
             aster_forge_logging::debug!(table = TOTP_TABLE, "TOTP factors already imported");
             return Ok(TotpImportOutcome::AlreadyImported);
@@ -216,21 +271,14 @@ impl TotpImport {
         Ok(TotpImportOutcome::Imported { factors })
     }
 
-    /// Judges every record against the account table, Forge's factors and the clock.
-    async fn judge(
+    /// Judges every record against the `accounts` that exist, those `with_totp` in Forge's factor
+    /// table, and the clock.
+    fn judge(
         &self,
-        manager: &SchemaManager<'_>,
+        accounts: &BTreeSet<i64>,
+        with_totp: &BTreeSet<i64>,
         records: &[ImportedTotp],
     ) -> Result<Judged, TotpImportError> {
-        for table in [crate::ACCOUNTS_TABLE, TOTP_TABLE] {
-            if !manager.has_table(table).await? {
-                return Err(TotpImportError::TargetMissing { table });
-            }
-        }
-        let db = manager.get_connection();
-        let named: Vec<AccountId> = records.iter().map(ImportedTotp::account).collect();
-        let live = crate::accounts::live_ids(db, &named).await?;
-        let with_totp = accounts_with_totp(db).await?;
         if !records.is_empty()
             && records
                 .iter()
@@ -255,7 +303,7 @@ impl TotpImport {
         let mut ready = Vec::with_capacity(records.len());
         for record in records {
             let account = record.account;
-            match judge_one(record, &live, &with_totp, &mut seen, latest) {
+            match judge_one(record, accounts, with_totp, &mut seen, latest) {
                 Ok(passed) => ready.push(passed),
                 Err(problem) => refused.push(TotpRefusal { account, problem }),
             }
@@ -266,6 +314,15 @@ impl TotpImport {
             already_imported: false,
         })
     }
+}
+
+/// The live accounts the records name.
+async fn live(
+    db: &PreflightConnection<'_>,
+    records: &[ImportedTotp],
+) -> Result<BTreeSet<i64>, TotpImportError> {
+    let named: Vec<AccountId> = records.iter().map(ImportedTotp::account).collect();
+    Ok(crate::accounts::live_ids(db, &named).await?)
 }
 
 /// One record judged: ready to write, or its problem. `seen` holds the accounts judged before.

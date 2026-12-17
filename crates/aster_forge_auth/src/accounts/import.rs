@@ -315,6 +315,27 @@ impl AccountImport {
         })
     }
 
+    /// The ids of the accounts the import makes, while the legacy table is still the truth; `None`
+    /// once it was moved (or never existed), when the account table answers. For the imports that
+    /// follow this one and are checked before it ran (the TOTP import).
+    ///
+    /// A legacy id is a live account after the import: a legacy row becomes an active or a disabled
+    /// account, and every other status refuses the whole import. A status that imported a row as
+    /// deleted would have to leave its id out here.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn legacy_ids(
+        &self,
+        db: &PreflightConnection<'_>,
+    ) -> Result<Option<std::collections::BTreeSet<i64>>, AccountImportError> {
+        self.check_names()
+            .map_err(|name| AccountImportError::InvalidName { name })?;
+        if !source::not_moved(self, db).await? {
+            return Ok(None);
+        }
+        source::check_shape(self, db).await?;
+        Ok(Some(source::ids(self, db).await?))
+    }
+
     /// Reads and judges every legacy row.
     async fn judge(
         &self,

@@ -1,11 +1,12 @@
 //! Why a [`super::TotpImport`] refused or failed.
 
 use aster_forge_db::DbError;
-use aster_forge_db_migration::RefusalReport;
+use aster_forge_db_migration::{PreflightError, RefusalReport};
 use aster_forge_utils::time::TimestampProblem;
 use sea_orm_migration::prelude::DbErr;
 
 use super::report::TotpImportReport;
+use crate::accounts::import::AccountImportError;
 use crate::mfa::MfaStoreError;
 use crate::shared::report::error_summary;
 
@@ -34,6 +35,10 @@ pub enum TotpImportError {
     /// Writing a factor failed; the transaction rolled back.
     #[error("writing an imported TOTP factor failed")]
     Store(#[source] MfaStoreError),
+    /// [`super::TotpImport::check`] could not read the product's legacy users, whose ids say which
+    /// accounts the account import makes: the account import's own error.
+    #[error("the legacy users a TOTP factor belongs to cannot be read")]
+    LegacyUsers(#[source] AccountImportError),
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
     /// classification.
     #[error("the TOTP import's database operation failed")]
@@ -52,6 +57,8 @@ impl From<TotpImportError> for DbErr {
             TotpImportError::Database(
                 DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
             ) => driver.into_driver(),
+            // The account import's own conversion: a failed statement keeps the driver's error.
+            TotpImportError::LegacyUsers(error) => Self::from(error),
             other @ (TotpImportError::TargetMissing { .. }
             | TotpImportError::Refused(_)
             | TotpImportError::Clock(_)
@@ -59,6 +66,24 @@ impl From<TotpImportError> for DbErr {
             | TotpImportError::Database(
                 DbError::PastDeadline { .. } | DbError::Inferred { .. },
             )) => Self::Migration(other.report()),
+        }
+    }
+}
+
+/// A [`TotpImport::check`](super::TotpImport::check) that failed in a product's upgrade preflight
+/// (what it refuses is its `Ok` answer): a failed statement is [`PreflightError::Database`], also
+/// one that read the legacy users, and everything else is [`PreflightError::Unfit`]. `check` never
+/// returns `TargetMissing`, `Refused` and `Store`: they belong to
+/// [`run`](super::TotpImport::run), which no preflight can call.
+impl From<TotpImportError> for PreflightError {
+    fn from(error: TotpImportError) -> Self {
+        match error {
+            database @ TotpImportError::Database(_) => Self::Database(DbErr::from(database)),
+            TotpImportError::LegacyUsers(error) => Self::from(error),
+            unfit @ (TotpImportError::TargetMissing { .. }
+            | TotpImportError::Refused(_)
+            | TotpImportError::Clock(_)
+            | TotpImportError::Store(_)) => Self::Unfit(Box::new(unfit)),
         }
     }
 }
@@ -71,17 +96,16 @@ impl TotpImportError {
     fn report(&self) -> String {
         let report = RefusalReport::new(error_summary(self));
         match self {
-            Self::Refused(found) => report.list(
-                "  ",
-                found
-                    .refused
-                    .iter()
-                    .map(|refusal| format!("account {}: {}", refusal.account, refusal.problem)),
-            ),
-            Self::TargetMissing { .. } | Self::Clock(_) | Self::Store(_) | Self::Database(_) => {
-                report
-            }
+            Self::Refused(found) => report.list("  ", found.lines()),
+            Self::TargetMissing { .. }
+            | Self::Clock(_)
+            | Self::Store(_)
+            | Self::LegacyUsers(_)
+            | Self::Database(_) => report,
         }
         .into_string()
     }
 }
+
+#[cfg(test)]
+mod tests;
