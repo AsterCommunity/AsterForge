@@ -124,7 +124,8 @@ impl<'a> PreflightConnection<'a> {
         self.executor.query_one_raw(statement).await
     }
 
-    /// Whether `table` exists, as a migration's `SchemaManager::has_table` reads it.
+    /// Whether `table` exists, as a migration's `SchemaManager::has_table` reads it. The name is a
+    /// value the catalog query compares, never part of its text.
     ///
     /// # Errors
     ///
@@ -133,7 +134,8 @@ impl<'a> PreflightConnection<'a> {
         self.schema().has_table(table).await
     }
 
-    /// Whether `table` has `column`, as a migration's `SchemaManager::has_column` reads it.
+    /// Whether `table` has `column`, as a migration's `SchemaManager::has_column` reads it. Both
+    /// names are values the catalog query compares, never part of its text.
     ///
     /// # Errors
     ///

@@ -70,12 +70,30 @@ async fn upgrade(db: &DatabaseConnection) -> Result<(), ForgeMigrationsError> {
     .map(|_| ())
 }
 
-/// Every table with its schema, and the legacy users.
+/// Every column of the legacy users table.
+const USER_COLUMNS: [&str; 14] = [
+    "id",
+    "policy_group_id",
+    "nickname",
+    "username",
+    "email",
+    "password_hash",
+    "role",
+    "status",
+    "must_change_password",
+    "session_version",
+    "pending_email",
+    "email_verified_at",
+    "created_at",
+    "updated_at",
+];
+
+/// Every table with its schema, and the legacy users, every column as text.
 #[derive(Debug, PartialEq, Eq)]
 struct Contents {
     tables: Vec<String>,
     schemas: Vec<SchemaCapture>,
-    users: Vec<(i64, String, String, String, i64)>,
+    users: Vec<Vec<Option<String>>>,
 }
 
 async fn contents(db: &DatabaseConnection) -> Contents {
@@ -101,22 +119,23 @@ async fn contents(db: &DatabaseConnection) -> Contents {
     for table in &tables {
         schemas.push(capture_schema(db, table).await);
     }
+    let text = match backend {
+        DatabaseBackend::MySql => "CHAR",
+        _ => "TEXT",
+    };
+    let columns = USER_COLUMNS.map(|column| format!("CAST({column} AS {text})"));
     let users = db
         .query_all_raw(Statement::from_string(
             backend,
-            format!("SELECT id, username, email, status, session_version FROM {USERS} ORDER BY id"),
+            format!("SELECT {} FROM {USERS} ORDER BY id", columns.join(", ")),
         ))
         .await
         .expect("users")
         .iter()
         .map(|row| {
-            (
-                row.try_get_by_index(0).expect("id"),
-                row.try_get_by_index(1).expect("username"),
-                row.try_get_by_index(2).expect("email"),
-                row.try_get_by_index(3).expect("status"),
-                row.try_get_by_index(4).expect("session version"),
-            )
+            (0..USER_COLUMNS.len())
+                .map(|index| row.try_get_by_index(index).expect("a column as text"))
+                .collect()
         })
         .collect();
     Contents {
