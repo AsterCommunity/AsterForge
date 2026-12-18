@@ -30,6 +30,7 @@ pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
                     password.clone(),
                 ),
                 must_change_password: true,
+                status: aster_forge_auth::accounts::AccountStatus::Active,
             },
         )
         .await?
@@ -141,6 +142,7 @@ pub(super) async fn a_refused_create_leaves_the_transaction_usable(backend: Back
                     password.clone(),
                 ),
                 must_change_password: false,
+                status: aster_forge_auth::accounts::AccountStatus::Active,
             },
         )
         .await?;
@@ -216,6 +218,7 @@ async fn race_on(backend: Backend, shared: Shared) {
                                         password.clone(),
                                     ),
                                 must_change_password: false,
+                                status: aster_forge_auth::accounts::AccountStatus::Active,
                             },
                         )
                         .await?
@@ -308,6 +311,7 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
                             password.clone(),
                         ),
                         must_change_password: false,
+                        status: aster_forge_auth::accounts::AccountStatus::Active,
                     },
                 )
                 .await?
@@ -388,6 +392,7 @@ async fn create_on(db: &DatabaseConnection, store: &AccountStore, username: &str
                     password.clone(),
                 ),
                 must_change_password: false,
+                status: aster_forge_auth::accounts::AccountStatus::Active,
             },
         )
         .await?;
@@ -447,6 +452,7 @@ pub(super) async fn concurrent_first_accounts_record_once(backend: Backend) {
                                 password.clone(),
                             ),
                             must_change_password: false,
+                            status: aster_forge_auth::accounts::AccountStatus::Active,
                         },
                     )
                     .await?;
@@ -529,6 +535,7 @@ fn open_creation(
                         password.clone(),
                     ),
                     must_change_password: false,
+                    status: aster_forge_auth::accounts::AccountStatus::Active,
                 },
             )
             .await;
@@ -604,6 +611,7 @@ pub(super) async fn open_creations_hold_up_no_unrelated_one(backend: Backend) {
                             password.clone(),
                         ),
                         must_change_password: false,
+                        status: aster_forge_auth::accounts::AccountStatus::Active,
                     },
                 )
                 .await?,

@@ -206,13 +206,14 @@ fn delete<'a>(name: NameAfterDeletion, allowed: &mut Option<Permission>) -> Deci
     }
 }
 
-/// An administrator's creation: an active account whose address is assumed (an administrator
-/// can waive the proof of an address, not supply it), with the password it was given, a change
-/// of it due when the administrator asks. Nothing is pending and no session exists to end.
+/// An administrator's creation: an account with the requested status whose address is assumed
+/// (an administrator can waive the proof of an address, not supply it), with the password it was
+/// given, a change of it due when the administrator asks. Nothing is pending and no session
+/// exists to end.
 fn create<'e, 'a>(new: &'a NewAccount<'a>) -> Decision<'e, 'a> {
     Decision::Next(Transition {
         state: State::Live(Live {
-            status: AccountStatus::Active,
+            status: new.status,
             standing: Standing::Assumed,
             password: if new.must_change_password {
                 Password::Temporary
@@ -226,6 +227,7 @@ fn create<'e, 'a>(new: &'a NewAccount<'a>) -> Decision<'e, 'a> {
             writes: vec![Write::Create {
                 standing: Standing::Assumed,
                 must_change_password: new.must_change_password,
+                status: new.status,
             }],
             audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
             ..Effects::default()
@@ -254,6 +256,7 @@ fn accept_invitation<'e, 'a>(state: State) -> Decision<'e, 'a> {
                 Write::Create {
                     standing: Standing::Assumed,
                     must_change_password: false,
+                    status: AccountStatus::Active,
                 },
                 Write::Prove,
             ],

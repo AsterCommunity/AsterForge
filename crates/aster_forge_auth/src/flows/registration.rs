@@ -179,6 +179,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             Write::Create {
                 standing,
                 must_change_password,
+                status,
             },
         ] = transition.effects.writes.as_slice()
         else {
@@ -203,6 +204,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             password: Some(new.password.hash()),
             standing,
             must_change_password,
+            status,
         };
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {

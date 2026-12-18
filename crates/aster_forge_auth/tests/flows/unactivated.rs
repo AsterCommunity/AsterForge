@@ -476,6 +476,7 @@ async fn claimed_only(accounts: &AccountStore, db: &DatabaseConnection, name: &s
                     hash.clone(),
                 ),
                 must_change_password: false,
+                status: aster_forge_auth::accounts::AccountStatus::Active,
             },
         )
         .await?;
@@ -691,6 +692,7 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
                             hash.clone(),
                         ),
                         must_change_password: false,
+                        status: aster_forge_auth::accounts::AccountStatus::Active,
                     },
                 )
                 .await?;

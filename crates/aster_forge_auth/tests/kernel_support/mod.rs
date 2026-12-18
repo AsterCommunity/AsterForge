@@ -172,6 +172,7 @@ pub async fn create_with(
                 password.clone(),
             ),
             must_change_password: false,
+            status: aster_forge_auth::accounts::AccountStatus::Active,
         },
     )
     .await

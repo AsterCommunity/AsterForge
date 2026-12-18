@@ -89,6 +89,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             email: &email,
             password: &password,
             must_change_password: false,
+            status: aster_forge_auth::accounts::AccountStatus::Active,
         };
         let Created::Held(created) = flows
             .create_account_in(auth, &Actor::Offline, new, Recency::Any, &request)

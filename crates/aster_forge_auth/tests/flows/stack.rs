@@ -122,6 +122,7 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
                 password.clone(),
             ),
             must_change_password: false,
+            status: aster_forge_auth::accounts::AccountStatus::Active,
         };
         let creation = flows.create_account_in(auth, &Actor::Offline, new, Recency::Any, &"admin");
         let size = std::mem::size_of_val(&creation);

@@ -435,7 +435,7 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **创建**：账号只经账号流程创建（#709）：管理员或服务器命令行用 `AccountFlows::create_account_in`（见“管理员操作”），注册用 `register_in`，外部登录由 provider 建号；邀请（#683）也走同一个内部写入。它们共用 store 里唯一的写入（crate 私有的 `create_row`），产品没有绕过流程（密码登录开关、审计）的公开建号入口；`accounts::test_support::create_account`（feature `test-support`，release 构建拒绝）只给没有账号流程的测试用。写入先在用户名保留表 `aster_forge_auth_username_holds` 里认领用户名（一次 upsert，锁住这一行，同名的并发创建要等它；仍在保留期的用户名直接回答 `UsernameTaken`），然后插入账号，由插入判定（`insert_locked`）：插入前先用共享锁读名字和地址，被占就不插入（MySQL 上被拒的插入会在唯一索引上锁住被占的项和它前面的间隙，直到事务结束，让名字或地址排在那个间隙里的无关建号一直等它，#663），没读到也照样插入、由插入回答；返回锁住的新账号（`Created::Held(NewlyCreated)`，只有创建能给出的见证），或者 `UsernameTaken`（任何账号，包括已删除的，或者保留中的用户名）、`EmailTaken(TakenAddress)`（存活账号）；两者都被占时报告用户名。被拒时除了认领留下的占位行什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只建一次号：被拒会消耗见证，事务还持有认领和占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL 或保留用户名，要尽快结束；换个候选名要开新事务。
 - **注册窗口**：`flows::RegistrationWindow`（10 分钟到 30 天）是注册等待激活的时长，属于账号流程的策略（`FlowPolicy::with_registration_window`，默认 `DEFAULT_REGISTRATION_WINDOW` 一天），`AccountStore` 没有自己的配置（`AccountStore::connect(&ready, ())`）。每次注册读当时策略里的窗口，所以 `AccountFlows::set_policy` 改了它，下一次注册就用新值；已经注册的账号和保留留着注册时写下的截止时间（#681）。用户名保留和清理从未激活的账号都用同一个截止时间，地址空闲和被占用在整个窗口里看起来一样。
 - **登录只看能登录的账号**（47，2026-12-09）：`find_login_in` 是登录的查找，只返回能登录的账号；待激活或停用的账号在这里和不存在的名字一样：验证器跑假哈希（从不验它自己的哈希）、把失败计入退避、给同样的通用回答，所以正确的密码也不会给这种账号清零退避，登录分不出它和不存在的账号。产品在登录页常驻一句"还没激活？重新发送激活邮件"，任何情况都显示。
-- **保留用户名**：待激活、地址已被占用的注册由 `AccountFlows::register_in`（注册唯一的入口；密码登录关闭时拒绝）把它认领的用户名保留到注册窗口结束（一次 update，并给出寄给地址主人的通知），再注册这个用户名和地址空闲时一样回答"用户名已被占用"。地址空闲、待激活的新账号也在同一个事务里把名字保留到同一个截止时间（同一个值、同样的算法），所以两种注册释放名字的方式只有一种：`AccountFlows::delete_unactivated` 删除过期的保留，账号从未激活时在同一个事务里一起删除账号（过期本身不释放名字）。保留不指向任何账号，也不存地址。用户名是否可用只由建号判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，改名也同样先认领（待激活账号改名时一并移动保留）。没有窗口的账号的建号留下不保留任何名字的占位行，同一个维护任务另行删除。新账号是 `active`、会话版本 1。`create_account_in(auth, &Actor, NewAccount, ctx)` 只建 `Assumed` 的账号（管理员、命令行）；注册经 `register_in` 选 `flows::NewStanding`，只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
+- **保留用户名**：待激活、地址已被占用的注册由 `AccountFlows::register_in`（注册唯一的入口；密码登录关闭时拒绝）把它认领的用户名保留到注册窗口结束（一次 update，并给出寄给地址主人的通知），再注册这个用户名和地址空闲时一样回答"用户名已被占用"。地址空闲、待激活的新账号也在同一个事务里把名字保留到同一个截止时间（同一个值、同样的算法），所以两种注册释放名字的方式只有一种：`AccountFlows::delete_unactivated` 删除过期的保留，账号从未激活时在同一个事务里一起删除账号（过期本身不释放名字）。保留不指向任何账号，也不存地址。用户名是否可用只由建号判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，改名也同样先认领（待激活账号改名时一并移动保留）。没有窗口的账号的建号留下不保留任何名字的占位行，同一个维护任务另行删除。新账号的状态由 `NewAccount.status` 决定（注册、邀请和 provider 建号传 `active`；管理员或命令行可以直接建 `disabled`），会话版本 1。`create_account_in(auth, &Actor, NewAccount, ctx)` 只建 `Assumed` 的账号（管理员、命令行）；注册经 `register_in` 选 `flows::NewStanding`，只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
 - **写入**：`bump_session_version(&mut Held 或 AdminHeld)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。被放行的登录换 hash（`LoginStore::replace_hash`，经 `CredentialVerifier::admit`）在事务外用一条语句写，只在存储的 hash 仍是登录时读到的那个时才写，否则（密码已改、已移除、账号已删除，或登录本来就没有密码）什么也不写；会话保留。
 - **删除只做标记**：账号行不删除（唯一的例外是注册后窗口内没有激活的账号，由 `delete_unactivated` 彻底删除，见下面的"从未激活的账号被删除"），`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号。`any_ever_in` 回答"这里是否创建或导入过账号"，首次安装向导问它，不问存活账号数：它读 `aster_forge_auth_first_account` 的唯一一行（第一个账号的建号或导入在同一个事务里写入，永不删除），不读账号行，所以删除从未激活的最后一个账号也不会重新开放首次安装。删除本身是管理员操作 `delete_account_in`（见"删除账号"）。
 - **管理员加锁**：`lock_for_admin(auth, &Actor, target, Recency)` 按 id 升序锁住操作者和目标（同一个账号只锁一次），作为事务的第一批语句（产品自己更早的锁除外）。`Actor::Session(&SessionProof)` 的会话在它自己的锁下判断，先于目标：会话结束、已不能登录，或者要求 `Recent` 而登录时间不在两把锁之后读到的时钟的 10 分钟内时是 `SignInAgain`，此时不透露目标是否存在；`Actor::Offline` 是服务器上的命令行，没有登录时间，不看 recency。目标不是存活账号时是 `NotFound`，被禁用的账号照样锁住。返回的 `AdminHeld<'t, S>` 和 `Held` 一样按值 `advance` 到后面的阶段，给出目标（`target()`，见证记下的就是它）、操作者的 id（`actor()`，仍被锁着，产品按它在同一事务里读角色）和 `auth()`。能不能做这个修改由产品在锁住的行上决定；所有管理写入都经过它，`bump_session_version` 接受 `Held` 和 `AdminHeld`（密封 trait `HoldsAccount`）。持有两个账号时，产品也按 id 升序锁它们的 profile 行，不锁别的账号的 profile 行。
@@ -747,7 +747,7 @@ AsterYggdrasil（`accounts` + `external` + `invitations`，#828）实现 12 个�
   - `Rename(&Username)`：和注册一样先认领新名字（保留也算），再用加锁的读确认别的账号（包括已删除的）没在用；占用时回答 `UsernameTaken`。旧名字从提交起空出，但窗口内激活的账号的保留还在，要到窗口结束才空出。窗口内的待激活账号不改名（它的名字被保留到窗口结束），回答 `AwaitsActivation`，同一批里先 `Activate` 就可以改。
   - `Email(&NormalizedEmail)`（K6）：先用加锁的读确认别的存活账号没在用这个地址，在用时回答 `AdminOutcome::EmailTaken`，什么都不写；否则写新地址，状态变成已假定（`Assumed`：管理员可以免掉证明，不能代为证明；待激活的保持原状），清掉待确认的改邮箱，会话版本加一，结束重置链接和改邮箱链接，给旧地址寄 `FlowMail::EmailChanged` 通知。检查和写入之间被别人抢先写进这个地址（唯一索引拒绝）时整批回滚，回答 `FlowError::AddressTakenMeanwhile`。
 - **审计**：每项成功的变更记一条 `Administered(action)`（`AdminAction::as_str`，例如 `admin_temporary_password_set`），`FlowAudit::actor()` 是操作者。
-- **建号**（#709）：`AccountFlows::create_account_in(auth, &Actor, NewAccount { username, email, password, must_change_password }, Recency, ctx) -> Created`（`password` 是 `hash_new_password` 给出的 `&NewPasswordHash`），是管理员和服务器命令行建号的唯一入口，在产品的事务里执行，由产品提交。密码登录关闭时在做任何事之前拒绝（`FlowError::Disabled`，和 `register_in` 一样）。然后锁操作者并在锁下判断它的会话（和 `lock_for_admin` 一样，登录要多新由产品传入的 `Recency` 决定：建号设置一个管理员知道的密码，和临时密码同一类风险，路由一般要 `Recent`；会话已结束或不够新回答 `Created::SignInAgain`，什么都不写）；`Actor::Offline` 是服务器命令行（首个管理员、恢复），能访问服务器的数据库就是授权，和删除、管理员变更里的 `Actor::Offline` 一样。新账号的 id 通常比操作者大，但 PostgreSQL 落后的序列或插入换新键重试可能让它更小；这无害：新行是本事务自己的插入，提交前别的事务拿不到它。建号在操作者的锁下真正会等的是锁序之外的两样：新名字的保留，以及插入前（被拒后再一次）对占着名字或地址的账号加的共享锁；那个账号的 id 可能更小、被一个正在等操作者的事务锁着（比如对两者的 `lock_for_admin`），这时由数据库打破环，一方得到可重试的错误（见“账号与锁序”里的“锁序之外的等待”）。接着经 `lifecycle::next` 从 `Absent` 决定 `Event::Create`（唯一的写入是插入：名字或地址被占由插入前的共享锁读或插入本身回答），认领名字、插入账号（`UsernameTaken`、`EmailTaken`），再由执行器记 `Administered(AdminAction::Create)`（`admin_created`，`FlowAudit::actor()` 是操作者，命令行是 `None`），核对新账号就是 `next` 给的状态（`active`、`Assumed`、密码 `Set` 或要求修改时 `Temporary`）。返回的 `Created::Held` 锁在锁序最后一段，产品用它的 `auth().transaction()` 在同一个事务里写自己的行（profile、角色）。**谁能建号是产品的规则**，由产品唯一的管理员 hook 决定（#721，47 批准）：在操作者的锁下、认领名字之前问 `may_administer_in(txn, actor, AdminRequest::Create { new })`；拒绝回答 `Created::Refused`，记 `AdministrationRefused(AdminAction::Create)`（`admin_created_refused`），审计的账号是 `AuditedAccount::NotCreated(&NewAccount)`（没有 id，`id()` 是 `None`，产品用用户名命名它），别的什么都不写，名字也不认领。审计写在产品的事务里，只有产品提交才留下：先提交，再回答拒绝（`403`），和管理员变更被拒时一样。
+- **建号**（#709）：`AccountFlows::create_account_in(auth, &Actor, NewAccount { username, email, password, must_change_password, status }, Recency, ctx) -> Created`（`password` 是 `hash_new_password` 给出的 `&NewPasswordHash`），是管理员和服务器命令行建号的唯一入口，在产品的事务里执行，由产品提交。密码登录关闭时在做任何事之前拒绝（`FlowError::Disabled`，和 `register_in` 一样）。然后锁操作者并在锁下判断它的会话（和 `lock_for_admin` 一样，登录要多新由产品传入的 `Recency` 决定：建号设置一个管理员知道的密码，和临时密码同一类风险，路由一般要 `Recent`；会话已结束或不够新回答 `Created::SignInAgain`，什么都不写）；`Actor::Offline` 是服务器命令行（首个管理员、恢复），能访问服务器的数据库就是授权，和删除、管理员变更里的 `Actor::Offline` 一样。新账号的 id 通常比操作者大，但 PostgreSQL 落后的序列或插入换新键重试可能让它更小；这无害：新行是本事务自己的插入，提交前别的事务拿不到它。建号在操作者的锁下真正会等的是锁序之外的两样：新名字的保留，以及插入前（被拒后再一次）对占着名字或地址的账号加的共享锁；那个账号的 id 可能更小、被一个正在等操作者的事务锁着（比如对两者的 `lock_for_admin`），这时由数据库打破环，一方得到可重试的错误（见“账号与锁序”里的“锁序之外的等待”）。接着经 `lifecycle::next` 从 `Absent` 决定 `Event::Create`（唯一的写入是插入：名字或地址被占由插入前的共享锁读或插入本身回答），认领名字、插入账号（`UsernameTaken`、`EmailTaken`），再由执行器记 `Administered(AdminAction::Create)`（`admin_created`，`FlowAudit::actor()` 是操作者，命令行是 `None`），核对新账号就是 `next` 给的状态（`status`、`Assumed`、密码 `Set` 或要求修改时 `Temporary`）。`status` 由 `NewAccount.status` 决定，可以直接创建 `disabled` 账号。返回的 `Created::Held` 锁在锁序最后一段，产品用它的 `auth().transaction()` 在同一个事务里写自己的行（profile、角色）。**谁能建号是产品的规则**，由产品唯一的管理员 hook 决定（#721，47 批准）：在操作者的锁下、认领名字之前问 `may_administer_in(txn, actor, AdminRequest::Create { new })`；拒绝回答 `Created::Refused`，记 `AdministrationRefused(AdminAction::Create)`（`admin_created_refused`），审计的账号是 `AuditedAccount::NotCreated(&NewAccount)`（没有 id，`id()` 是 `None`，产品用用户名命名它），别的什么都不写，名字也不认领。审计写在产品的事务里，只有产品提交才留下：先提交，再回答拒绝（`403`），和管理员变更被拒时一样。
 - **不在这里**："重置登录方式"放在 K9（预建账号）。
 
 #### 删除账号（`flows`，设计 §2.9 两步删除）
@@ -876,7 +876,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(Assumed, must_change_password: false); audit admin_created |
+| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(Assumed, must_change_password: false, status: Active); audit admin_created |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -885,7 +885,25 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(Assumed, must_change_password: true); audit admin_created |
+| Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(Assumed, must_change_password: true, status: Active); audit admin_created |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Create, disabled
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Disabled, Assumed, Set, email change None, access review Done; write Create(Assumed, must_change_password: false, status: Disabled); audit admin_created |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Create, disabled, a password change due
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Disabled, Assumed, Temporary, email change None, access review Done; write Create(Assumed, must_change_password: true, status: Disabled); audit admin_created |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -894,7 +912,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Proven, Set, email change None, access review Done; write Create(Assumed, must_change_password: false), Prove; audit created_through_invitation |
+| Absent | → live: Active, Proven, Set, email change None, access review Done; write Create(Assumed, must_change_password: false, status: Active), Prove; audit created_through_invitation |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -903,7 +921,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Proven, None, email change None, access review Done; write Create(Assumed, must_change_password: false), Prove; hooks [AccountCreated { display_name: None }]; audit created_through_provider |
+| Absent | → live: Active, Proven, None, email change None, access review Done; write Create(Assumed, must_change_password: false, status: Active), Prove; hooks [AccountCreated { display_name: None }]; audit created_through_provider |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -912,7 +930,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Assumed, None, email change None, access review Done; write Create(Assumed, must_change_password: false); hooks [AccountCreated { display_name: None }]; audit created_through_provider |
+| Absent | → live: Active, Assumed, None, email change None, access review Done; write Create(Assumed, must_change_password: false, status: Active); hooks [AccountCreated { display_name: None }]; audit created_through_provider |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -1078,7 +1096,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, AwaitingActivation(Open), Set, email change None, access review Done; write Create(AwaitingActivation(Open), must_change_password: false) |
+| Absent | → live: Active, AwaitingActivation(Open), Set, email change None, access review Done; write Create(AwaitingActivation(Open), must_change_password: false, status: Active) |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -1087,7 +1105,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(Assumed, must_change_password: false) |
+| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(Assumed, must_change_password: false, status: Active) |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
