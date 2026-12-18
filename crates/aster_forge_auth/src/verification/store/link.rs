@@ -71,6 +71,40 @@ impl VerificationTokenStore {
         })
     }
 
+    /// The live link of `purpose` and `subject`, as read now without a lock: its target, with
+    /// the binding its issue carried, or `None` when no live link is stored. For a flow's own
+    /// re-issue decisions, which must judge the row the way [`Self::mail_link_in`] will: in the
+    /// transaction holding the account (for an account subject) the read is current, since
+    /// every writer of the account's tokens holds the account. Its lock stage is free (it locks
+    /// nothing), only the order matters, and its clock reading takes no lock.
+    ///
+    /// # Errors
+    ///
+    /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld)
+    /// for an account subject the transaction does not hold;
+    /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
+    /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
+    pub(crate) async fn live_link_in<S, H: Holder>(
+        &self,
+        txn: &AuthTxn<'_, S, H>,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+    ) -> Result<Option<VerificationTarget>> {
+        check_holder(txn, subject)?;
+        let row = token::Entity::find()
+            .filter(key(subject, purpose))
+            .one(&txn.transaction())
+            .await
+            .map_err(database)?;
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(VerificationStoreError::Clock)?;
+        Ok(row
+            .filter(|row| row.kind == LINK && live(row, now))
+            .and_then(|row| VerificationTarget::stored(row.target, row.binding)))
+    }
+
     /// Mails a link for `plan`'s purpose, subject and target, judged on the row under its lock
     /// with the clock read after the lock, whatever the plan read before. The live link is mailed
     /// again when it

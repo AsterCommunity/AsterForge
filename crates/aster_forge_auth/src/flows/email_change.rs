@@ -49,7 +49,8 @@ pub enum EmailChangeRequest {
         /// How long until it may ask again.
         retry_after: Duration,
     },
-    /// Nothing is pending (a resend): nothing written.
+    /// Nothing is pending (a resend), or the pending change was asked for a confirmed address
+    /// the account no longer has, so there is nothing to mail again: nothing written.
     NothingPending,
     /// The session ended, or (for a new address) the sign-in is not recent: confirm who you are
     /// (`AccountStore::reverify`) or sign in again. Nothing written.
@@ -81,8 +82,8 @@ pub enum EmailChangeConfirmation {
     /// nothing is pending any more.
     ChooseAnother,
     /// "Link not valid": unknown, used, expired or superseded, another account's, or the account
-    /// has another address or change pending now, or the product refuses the address now. One
-    /// answer for all.
+    /// has another address or change pending now, or the product refuses the address now, or the
+    /// confirmed address the change was asked from has moved meanwhile. One answer for all.
     LinkNotValid,
     /// The session ended: sign in, then open the link again. Nothing written.
     SignInAgain,
@@ -154,7 +155,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// Asks to change the address of the account `proof`'s session to `new` (design §3.4), in a
     /// transaction of its own under the account's lock. A new address needs a recent sign-in.
     /// Then, under the product's address policy ([`AccountHooks::admits_new_address_in`]): the
-    /// account's allowance, the pending address, a link (target: the new address), and the new
+    /// account's allowance, the pending address, a link (target: the new address, bound to the
+    /// account's confirmed address), and the new
     /// address's allowance. A free address gets the link ([`FlowMail::Link`] with
     /// [`MailFlow::EmailChange`]); another account's gets a notice ([`FlowMail::AddressInUse`])
     /// and never the secret; an address whose allowance is used up gets nothing. One answer,
@@ -210,8 +212,10 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Mails the pending email change's link again (or its notice), as
     /// [`Self::request_email_change`] does for the pending address read under the lock, at any
-    /// sign-in age: the same link while half its lifetime is left.
-    /// [`EmailChangeRequest::NothingPending`] when nothing is.
+    /// sign-in age: the same link while half its lifetime is left. A change whose binding — the
+    /// confirmed address it was asked from, still on its link — no longer matches the account's
+    /// address, or whose link carries no binding at all, has nothing to mail again:
+    /// the answer is [`EmailChangeRequest::NothingPending`].
     ///
     /// # Errors
     ///
@@ -262,8 +266,12 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Confirms an email change with its link `secret`, in a session of the account it is for
     /// (D1: opened anywhere else it changes nothing). Under the account's lock the link must be
-    /// for the account's pending address, the product must still admit it, and no other account
-    /// may have it (a locking read). Then the address is the account's, proven now, nothing is
+    /// for the account's pending address and still carry the binding it was issued with — the
+    /// confirmed address the change was asked from, which must still be the account's — the
+    /// product must still admit it, and no other account
+    /// may have it (a locking read). A link whose confirmed address has moved meanwhile is
+    /// refused (`LinkNotValid`) and not consumed: nothing is spent, and the owner starts a new
+    /// change. Then the address is the account's, proven now, nothing is
     /// pending, the change's allowance is cleared, the link is spent, the former address gets a
     /// notice ([`FlowMail::EmailChanged`]) and the change is audited
     /// ([`AccountEvent::EmailChanged`]). A link for the account's own address (asked for to
@@ -372,10 +380,29 @@ impl<H: AccountHooks> Inner<H> {
                 return Ok(EmailChangeRequest::SignInAgain);
             }
             Some((address, _)) => address.clone(),
-            None => match self.accounts.pending_email_in(held.held()).await? {
-                Some(address) => address,
-                None => return Ok(EmailChangeRequest::NothingPending),
-            },
+            None => {
+                let Some(address) = self.accounts.pending_email_in(held.held()).await? else {
+                    return Ok(EmailChangeRequest::NothingPending);
+                };
+                // The pending change is bound to the confirmed address it was asked from
+                // ([`Inner::send_in`] wrote it). Once that address moved by another path, its
+                // link confirms nothing and there is nothing to mail again: answer as if
+                // nothing were pending, and write nothing — the change stays pending for the
+                // owner to cancel, or for a new request to replace.
+                let subject = VerificationSubject::account_of(held.held().auth())?;
+                let issued = self
+                    .tokens
+                    .live_link_in(held.held().auth(), purpose(MailFlow::EmailChange), &subject)
+                    .await?;
+                if issued
+                    .as_ref()
+                    .and_then(VerificationTarget::binding)
+                    .is_none_or(|binding| binding != current)
+                {
+                    return Ok(EmailChangeRequest::NothingPending);
+                }
+                address
+            }
         };
         self.send_in(held, &address, policy, origin, context).await
     }
@@ -456,7 +483,11 @@ impl<H: AccountHooks> Inner<H> {
         let mail = policy.email_change();
         let flow_purpose = purpose(MailFlow::EmailChange);
         let subject = VerificationSubject::account_of(held.held().auth())?;
-        let target = VerificationTarget::new(address.as_str())?;
+        // The change is bound to the confirmed address it is asked from: confirming and
+        // resending compare the binding with the account's address under the lock, so a change
+        // of it by another path ends the change instead of moving the address again.
+        let target = VerificationTarget::new(address.as_str())?
+            .with_binding(lock.account().email().to_owned())?;
         let plan = self
             .tokens
             .plan_link_in(held.held().auth(), flow_purpose, &subject, Some(&target))
@@ -621,7 +652,17 @@ impl<H: AccountHooks> Inner<H> {
         let held = held.into_held();
         let target = found.target().map(VerificationTarget::value);
         let pending = self.accounts.pending_email_in(&held).await?;
-        let address = pending.filter(|pending| target == Some(pending.as_str()));
+        // The link is bound to the confirmed address it was asked from ([`Inner::send_in`] wrote
+        // it): under the lock that binding must still be the account's address, or the change
+        // confirms nothing — the refusal keeps the link and the pending change, and the owner
+        // starts a new change.
+        let asked_from = found
+            .target()
+            .and_then(VerificationTarget::binding)
+            .is_some_and(|binding| binding == held.account().email());
+        let address = pending
+            .filter(|_| asked_from)
+            .filter(|pending| target == Some(pending.as_str()));
         let state = State::Live(Live::of(held.account(), held.locked_at()));
         let mut event = Event::ConfirmEmailChange {
             link: MailedLink(found),

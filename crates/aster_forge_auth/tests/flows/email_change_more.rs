@@ -175,10 +175,163 @@ pub(super) async fn an_administrator_changes_the_address(backend: Backend) {
         PasswordReset::LinkNotValid
     ));
     let fresh = signed_in(&world, &sessions, 53).await;
+    // The change is over: a resend reports nothing pending and mails no link for the old
+    // target.
+    let mailed = outbox_rows(&world).await;
+    assert_eq!(
+        flows
+            .resend_email_change(&fresh, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::NothingPending,
+        "the administrator's change ended the pending one"
+    );
+    assert_eq!(
+        outbox_rows(&world).await,
+        mailed,
+        "no link for the ended change's target"
+    );
     assert_eq!(
         confirm(&flows, &change, &fresh).await,
         EmailChangeConfirmation::LinkNotValid,
         "the pending change ended"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A confirmed address moved by another path than the flow's — one that does not end the change,
+/// as the lifecycle does for an administrator's change, so the change stands for any path like
+/// it: the link confirms nothing, is not consumed, and writes nothing; with the address the one
+/// it was asked for again, the very link confirms.
+pub(super) async fn a_moved_confirmed_address_refuses_its_change_link(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 61, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 61).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        request(&flows, &proof, "new61@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let link = last_link(&world, "new61@example.com").await;
+    // Another path moves the confirmed address without ending the change. The link was asked
+    // for `user61@example.com`.
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email = 'elsewhere61@example.com' WHERE id = 61"
+        ))
+        .await
+        .expect("moved elsewhere");
+    assert_eq!(
+        confirm(&flows, &link, &proof).await,
+        EmailChangeConfirmation::LinkNotValid,
+        "the change was asked for another address"
+    );
+    assert_eq!(
+        find_account(&world, 61).await.email(),
+        "elsewhere61@example.com",
+        "the refusal wrote nothing"
+    );
+    assert_eq!(
+        change_links(&world, 61).await,
+        1,
+        "the link is not consumed"
+    );
+    // Unconsumed and unforgotten: with the address the one it was asked for again, the very
+    // link confirms.
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email = 'user61@example.com' WHERE id = 61"
+        ))
+        .await
+        .expect("restored");
+    assert_eq!(
+        confirm(&flows, &link, &proof).await,
+        EmailChangeConfirmation::Changed
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A resend of a change whose confirmed address has moved elsewhere: nothing to mail again,
+/// nothing written — the link and the pending change stay. A link issued without a binding (one
+/// this fix predates) has nothing to mail again: the binding is what ties the link to the
+/// confirmed address, and without it neither a confirm nor a resend vouches for the change.
+pub(super) async fn a_moved_confirmed_address_leaves_a_resend_nothing_to_mail(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 62, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 62).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        request(&flows, &proof, "new62@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let link = last_link(&world, "new62@example.com").await;
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email = 'elsewhere62@example.com' WHERE id = 62"
+        ))
+        .await
+        .expect("moved elsewhere");
+    let mailed = outbox_rows(&world).await;
+    assert_eq!(
+        flows
+            .resend_email_change(&proof, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::NothingPending,
+        "nothing to mail again for another address's change"
+    );
+    assert_eq!(outbox_rows(&world).await, mailed, "nothing was mailed");
+    assert_eq!(
+        pending_of(&world, 62).await.as_deref(),
+        Some("new62@example.com"),
+        "the change stays, for the owner to cancel or a new request to replace"
+    );
+    assert_eq!(
+        change_links(&world, 62).await,
+        1,
+        "the row stays; the confirm leg below proves it was not consumed"
+    );
+    // A link whose row carries no binding is not a change the resend can vouch for: the binding
+    // is what ties it to the confirmed address, so without one nothing is pending to mail.
+    world
+        .db
+        .execute_sql(
+            "UPDATE aster_forge_auth_verification_tokens SET binding = NULL \
+             WHERE subject = 'account:62'",
+        )
+        .await
+        .expect("unbound");
+    let confirmed = confirm(&flows, &link, &proof).await;
+    assert!(
+        matches!(confirmed, EmailChangeConfirmation::LinkNotValid),
+        "an unbound link confirms nothing, and is not consumed: {confirmed:?}"
+    );
+    assert_eq!(
+        change_links(&world, 62).await,
+        1,
+        "the refused confirm leaves the row in place"
+    );
+    assert_eq!(
+        flows
+            .resend_email_change(&proof, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::NothingPending,
+        "an unbound link is nothing to mail again"
+    );
+    assert_eq!(
+        outbox_rows(&world).await,
+        mailed,
+        "still nothing was mailed"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
