@@ -174,6 +174,7 @@ impl<H: AccountHooks> Inner<H> {
                     | Reason::NotEligible
                     | Reason::PasswordSignInOff
                     | Reason::ProductRefused
+                    | Reason::NothingToMail
                     | Reason::UsernameTaken
                     | Reason::EmailTaken
                     | Reason::AwaitsActivation

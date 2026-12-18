@@ -289,11 +289,14 @@ fn owner_events(inputs: &Inputs) -> Vec<Event<'_>> {
         events.push(Event::FailActivation { address_matches });
     }
     for own in [false, true] {
-        events.push(Event::RequestEmailChange {
-            address: &inputs.address,
-            own,
-            admitted: None,
-        });
+        for binding in [None, Some(LinkBinding::Current), Some(LinkBinding::Moved)] {
+            events.push(Event::RequestEmailChange {
+                address: &inputs.address,
+                own,
+                binding,
+                admitted: None,
+            });
+        }
     }
     for address in [None, Some(&inputs.address)] {
         events.push(Event::ConfirmEmailChange {
@@ -485,7 +488,10 @@ fn refusal_audits(state: State, event: &Event<'_>, reason: Reason) -> Option<Vec
         Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
         Event::ConfirmActivation { .. } => AccountEvent::ActivationRefused,
         Event::RequestEmailChange { .. } | Event::ConfirmEmailChange { .. }
-            if !matches!(reason, Reason::NothingToDo | Reason::MayNotSignIn) =>
+            if !matches!(
+                reason,
+                Reason::NothingToDo | Reason::NothingToMail | Reason::MayNotSignIn
+            ) =>
         {
             AccountEvent::EmailChangeRefused
         }
@@ -679,6 +685,7 @@ async fn stay_at_stage_refuses_every_stage_bound_effect() {
     let mut event = Event::RequestEmailChange {
         address: &inputs.address,
         own: false,
+        binding: None,
         admitted: Some(Permission::Allowed),
     };
     let Decision::Next(transition) = next(State::Live(live), &mut event) else {

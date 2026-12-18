@@ -3,7 +3,7 @@
 use super::super::audit::AccountEvent;
 use super::super::effect::{AddressStanding, Allowances, Audit, Decision, Effects, Links};
 use super::super::effect::{Notice, Purpose, Reason, Refusal, Transition, Write};
-use super::super::event::{AddressCheck, Ask, Event, MailedLink, Need, Permission};
+use super::super::event::{AddressCheck, Ask, Event, LinkBinding, MailedLink, Need, Permission};
 use super::super::state::{AccessReview, EmailChange, Live, Password, Standing, State, Window};
 use super::{refused, takes_activation};
 use crate::accounts::AccountStatus;
@@ -59,6 +59,18 @@ pub(super) fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'
         {
             refused(Reason::NothingToDo)
         }
+        // A resend of a change whose stored link no longer binds the address the account has
+        // (the confirmed address it was asked from moved since, or the link carries no
+        // binding): its link confirms nothing and there is nothing to mail again. Nothing is
+        // written: the change stays pending for the owner to cancel, or for a new request to
+        // replace.
+        (
+            State::Live(_),
+            Event::RequestEmailChange {
+                binding: Some(LinkBinding::Moved),
+                ..
+            },
+        ) => refused(Reason::NothingToMail),
         (
             State::Live(live),
             Event::RequestEmailChange {

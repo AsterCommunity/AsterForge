@@ -1,6 +1,10 @@
 //! The rest of K6: the product's address policy and the allowances of an email change, a reset
 //! that recovers the account from a pending change, an administrator's new address, and a
 //! confirmation that proves the account's own address (#865).
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::EmailStanding;
 use aster_forge_auth::flows::{
@@ -11,7 +15,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use super::activation::last_link;
 use super::admin::{administer, find_account, sessions};
 use super::email_change::{
-    change_links, confirm, links_of, pending_of, request, sent_to, signed_in,
+    change_links, confirm, generous_policy, links_of, pending_of, request, sent_to, signed_in,
 };
 use super::reset::{confirm_reset, reset_link};
 use super::*;
@@ -175,10 +179,269 @@ pub(super) async fn an_administrator_changes_the_address(backend: Backend) {
         PasswordReset::LinkNotValid
     ));
     let fresh = signed_in(&world, &sessions, 53).await;
+    // The change is over: a resend reports nothing pending and mails no link for the old
+    // target.
+    let mailed = outbox_rows(&world).await;
+    assert_eq!(
+        flows
+            .resend_email_change(&fresh, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::NothingPending,
+        "the administrator's change ended the pending one"
+    );
+    assert_eq!(
+        outbox_rows(&world).await,
+        mailed,
+        "no link for the ended change's target"
+    );
     assert_eq!(
         confirm(&flows, &change, &fresh).await,
         EmailChangeConfirmation::LinkNotValid,
         "the pending change ended"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A confirmed address moved by another path than the flow's — one that does not end the change,
+/// as the lifecycle does for an administrator's change, so the change stands for any path like
+/// it: the link confirms nothing, is not consumed, and writes nothing; with the address the one
+/// it was asked for again, the very link confirms.
+pub(super) async fn a_moved_confirmed_address_refuses_its_change_link(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 61, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 61).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        request(&flows, &proof, "new61@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let link = last_link(&world, "new61@example.com").await;
+    // Another path moves the confirmed address without ending the change. The link was asked
+    // for `user61@example.com`.
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email = 'elsewhere61@example.com' WHERE id = 61"
+        ))
+        .await
+        .expect("moved elsewhere");
+    assert_eq!(
+        confirm(&flows, &link, &proof).await,
+        EmailChangeConfirmation::LinkNotValid,
+        "the change was asked for another address"
+    );
+    assert_eq!(
+        find_account(&world, 61).await.email(),
+        "elsewhere61@example.com",
+        "the refusal wrote nothing"
+    );
+    assert_eq!(
+        change_links(&world, 61).await,
+        1,
+        "the link is not consumed"
+    );
+    // Unconsumed and unforgotten: with the address the one it was asked for again, the very
+    // link confirms.
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email = 'user61@example.com' WHERE id = 61"
+        ))
+        .await
+        .expect("restored");
+    assert_eq!(
+        confirm(&flows, &link, &proof).await,
+        EmailChangeConfirmation::Changed
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A resend of a change whose confirmed address has moved elsewhere: nothing to mail again,
+/// nothing written — the link and the pending change stay. A link issued without a binding (one
+/// this fix predates) has nothing to mail again: the binding is what ties the link to the
+/// confirmed address, and without it neither a confirm nor a resend vouches for the change.
+pub(super) async fn a_moved_confirmed_address_leaves_a_resend_nothing_to_mail(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 62, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 62).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        request(&flows, &proof, "new62@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let link = last_link(&world, "new62@example.com").await;
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email = 'elsewhere62@example.com' WHERE id = 62"
+        ))
+        .await
+        .expect("moved elsewhere");
+    let mailed = outbox_rows(&world).await;
+    assert_eq!(
+        flows
+            .resend_email_change(&proof, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::NothingPending,
+        "nothing to mail again for another address's change"
+    );
+    assert_eq!(outbox_rows(&world).await, mailed, "nothing was mailed");
+    assert_eq!(
+        pending_of(&world, 62).await.as_deref(),
+        Some("new62@example.com"),
+        "the change stays, for the owner to cancel or a new request to replace"
+    );
+    assert_eq!(
+        change_links(&world, 62).await,
+        1,
+        "the row stays; the confirm leg below proves it was not consumed"
+    );
+    // A link whose row carries no binding is not a change the resend can vouch for: the binding
+    // is what ties it to the confirmed address, so without one nothing is pending to mail.
+    world
+        .db
+        .execute_sql(
+            "UPDATE aster_forge_auth_verification_tokens SET binding = NULL \
+             WHERE subject = 'account:62'",
+        )
+        .await
+        .expect("unbound");
+    let confirmed = confirm(&flows, &link, &proof).await;
+    assert!(
+        matches!(confirmed, EmailChangeConfirmation::LinkNotValid),
+        "an unbound link confirms nothing, and is not consumed: {confirmed:?}"
+    );
+    assert_eq!(
+        change_links(&world, 62).await,
+        1,
+        "the refused confirm leaves the row in place"
+    );
+    assert_eq!(
+        flows
+            .resend_email_change(&proof, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::NothingPending,
+        "an unbound link is nothing to mail again"
+    );
+    assert_eq!(
+        outbox_rows(&world).await,
+        mailed,
+        "still nothing was mailed"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A resend of a change whose link has expired while its binding still matches the account's
+/// address: a fresh, bound link within the allowance (`Sent`), which confirms — the pending
+/// change is still the one to mail, whatever happened to the link already out. A link that
+/// expired carrying no binding is still nothing to mail again.
+pub(super) async fn an_expired_bound_link_is_mailed_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 63, "proven", "active").await;
+    seed(&world.db, 64, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 63).await;
+    let (flows, _worker) = world.flows_with(generous_policy());
+    assert_eq!(
+        request(&flows, &proof, "new63@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let mailed = outbox_rows(&world).await;
+    let backend = world.db.get_database_backend();
+    let placeholder = if backend == DatabaseBackend::Postgres {
+        "$1"
+    } else {
+        "?"
+    };
+    // The link expires; the change is still bound to the address it was asked from.
+    world
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "UPDATE aster_forge_auth_verification_tokens \
+                 SET expires_at = {placeholder} WHERE subject = 'account:63'"
+            ),
+            [at(T0 - 1).into()],
+        ))
+        .await
+        .expect("expired");
+    assert_eq!(
+        flows
+            .resend_email_change(&proof, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::Sent,
+        "an expired link's change is still the pending one to mail"
+    );
+    assert_eq!(
+        outbox_rows(&world).await,
+        mailed + 1,
+        "the fresh link is mailed"
+    );
+    assert_eq!(
+        change_links(&world, 63).await,
+        1,
+        "the new issue superseded the expired one"
+    );
+    assert_eq!(
+        pending_of(&world, 63).await.as_deref(),
+        Some("new63@example.com")
+    );
+    let fresh = last_link(&world, "new63@example.com").await;
+    assert_eq!(
+        confirm(&flows, &fresh, &proof).await,
+        EmailChangeConfirmation::Changed,
+        "the reissued link carries the binding, and confirms"
+    );
+    assert_eq!(find_account(&world, 63).await.email(), "new63@example.com");
+    // A link that expired carrying no binding has nothing to mail again.
+    let other = signed_in(&world, &sessions, 64).await;
+    assert_eq!(
+        request(&flows, &other, "new64@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let mailed = outbox_rows(&world).await;
+    world
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "UPDATE aster_forge_auth_verification_tokens \
+                 SET expires_at = {placeholder}, binding = NULL WHERE subject = 'account:64'"
+            ),
+            [at(T0 - 1).into()],
+        ))
+        .await
+        .expect("expired, unbound");
+    assert_eq!(
+        flows
+            .resend_email_change(&other, &REQUEST, &"resend")
+            .await
+            .expect("resend"),
+        EmailChangeRequest::NothingPending,
+        "an expired link with no binding is nothing to mail again"
+    );
+    assert_eq!(
+        outbox_rows(&world).await,
+        mailed,
+        "nothing was mailed for the unbound change"
+    );
+    assert_eq!(
+        pending_of(&world, 64).await.as_deref(),
+        Some("new64@example.com"),
+        "the change stays, for the owner to cancel or replace"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;

@@ -216,11 +216,15 @@ fn email_change_invariants(
         Event::RequestEmailChange {
             address,
             own,
+            binding,
             admitted,
         } => {
-            // The own address, proven already, is nothing to ask for; else only what the
-            // product admits. Applied after the allowance, at that stage (`execute_at`).
+            // The own address, proven already, is nothing to ask for; a resend whose stored
+            // link no longer binds the address the account has has nothing to mail again. Else
+            // only what the product admits. Applied after the allowance, at that stage
+            // (`execute_at`).
             assert!(!own || before.standing != Standing::Proven, "{}", context());
+            assert_ne!(binding, Some(LinkBinding::Moved), "{}", context());
             assert_eq!(admitted, Some(Permission::Allowed), "{}", context());
             assert!(effects.stay_at_stage(), "{}", context());
             (

@@ -125,6 +125,10 @@ pub enum Event<'a> {
         address: &'a NormalizedEmail,
         /// Whether it is the account's own address (asking to prove it).
         own: bool,
+        /// A resend's fact: whether the stored link of the pending change still carries the
+        /// binding — the confirmed address the change was asked from — as the address the
+        /// account has now. `None` for a new request, which binds it as it asks.
+        binding: Option<LinkBinding>,
         /// The product's admission of the address, once asked.
         admitted: Option<Permission>,
     },
@@ -368,6 +372,17 @@ pub enum AddressCheck {
     Taken,
     /// Free.
     Free,
+}
+
+/// Whether a pending email change's stored link still binds the address the account has: a
+/// resend's fact ([`Event::RequestEmailChange`], [`LinkBinding::Moved`] refuses it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkBinding {
+    /// The stored link's binding is the account's address: the change may be mailed again.
+    Current,
+    /// The stored link has no binding, or another address's: its link confirms nothing, so
+    /// there is nothing to mail again.
+    Moved,
 }
 
 impl<'a> AdminBatch<'a> {

@@ -13,7 +13,9 @@ use super::email_change::{
     an_address_taken_during_the_confirmation_spends_the_link,
 };
 use super::email_change_more::{
-    a_reset_ends_a_pending_change, an_administrator_changes_the_address,
+    a_moved_confirmed_address_leaves_a_resend_nothing_to_mail,
+    a_moved_confirmed_address_refuses_its_change_link, a_reset_ends_a_pending_change,
+    an_administrator_changes_the_address, an_expired_bound_link_is_mailed_again,
     confirming_the_own_address_proves_it_without_a_change_notice,
     the_own_address_typed_in_another_case_is_proven, the_policy_and_the_allowance_decide,
 };
@@ -28,6 +30,9 @@ crate::database_support::backend_tests! {
         the_policy_and_the_allowance_decide,
         a_reset_ends_a_pending_change,
         an_administrator_changes_the_address,
+        a_moved_confirmed_address_refuses_its_change_link,
+        a_moved_confirmed_address_leaves_a_resend_nothing_to_mail,
+        an_expired_bound_link_is_mailed_again,
         confirming_the_own_address_proves_it_without_a_change_notice,
         the_own_address_typed_in_another_case_is_proven,
     ],

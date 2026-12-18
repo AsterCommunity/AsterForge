@@ -253,6 +253,7 @@ fn outcome_of<'a, E>(
         | Reason::NoAccount
         | Reason::AccountExists
         | Reason::MayNotSignIn
+        | Reason::NothingToMail
         | Reason::AccessReviewInProgress => {
             return Err(FlowError::LifecycleMismatch);
         }

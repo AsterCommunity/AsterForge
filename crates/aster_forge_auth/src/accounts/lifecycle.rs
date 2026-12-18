@@ -41,8 +41,8 @@ pub use effect::{
 };
 pub use event::{
     AddressCheck, AdminBatch, AdminChange, Ask, Delivery, Event, ExpiredRegistration, Holder,
-    MailedLink, NameAfterDeletion, NameClaim, Need, OtherWaysIn, PasswordChangeDue, Permission,
-    SecondFactorsRemoval, SessionOrigin,
+    LinkBinding, MailedLink, NameAfterDeletion, NameClaim, Need, OtherWaysIn, PasswordChangeDue,
+    Permission, SecondFactorsRemoval, SessionOrigin,
 };
 pub use next::{next, preview};
 pub(crate) use state::restriction;

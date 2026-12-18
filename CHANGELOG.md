@@ -8521,6 +8521,22 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **An email change is bound to the confirmed address it was asked from (`aster_forge_auth`,
+  #885)** — the change's link carried only its target address, so once the account's confirmed
+  address moved by another path, confirming the link still moved the address to the link's
+  target and resending still mailed a fresh link for the old one. The link now carries a
+  binding — the confirmed address at issue time (`VerificationTarget::with_binding`, as the
+  other flows' targets already do) — and `confirm_email_change` and `resend_email_change`
+  compare it with the account's confirmed address under the account's lock: a moved address
+  refuses the confirmation (`EmailChangeConfirmation::LinkNotValid`, the link stays live and
+  unconsumed). A resend reads the binding off the stored link record, live or expired: still
+  bound, the change is mailed again (the same link within half its lifetime, a fresh one
+  within the allowance past it); moved or unbound, it answers
+  `EmailChangeRequest::NothingPending`, nothing written. The administrator's address change
+  already ends a pending change and its links in the same transaction; the binding guards
+  every other path. A link with no recorded binding is refused like a moved one: no released
+  product signed any in, so none exist to grandfather. Existing answers' serialized forms are
+  unchanged.
 - **On `MySQL` an open account creation no longer holds up unrelated ones (`aster_forge_auth`,
   #663)** — an account insert refused for a taken name or address locked that key's unique index
   entry and the gap before it (`InnoDB` takes next-key locks for duplicate checks even at

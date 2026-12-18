@@ -43,9 +43,13 @@ fn expected_to_happen(state: State, event: &Event<'_>) -> Option<bool> {
         Event::Register {
             password_sign_in, ..
         } => state == State::Absent && password_sign_in,
-        // In a session: only an account that may sign in has one.
-        Event::RequestEmailChange { own, .. } => live
-            .is_some_and(|live| live.may_sign_in() && (!own || live.standing != Standing::Proven)),
+        // In a session: only an account that may sign in has one. A resend whose stored link
+        // no longer binds the address the account has has nothing to mail again.
+        Event::RequestEmailChange { own, binding, .. } => live.is_some_and(|live| {
+            live.may_sign_in()
+                && (!own || live.standing != Standing::Proven)
+                && binding != Some(LinkBinding::Moved)
+        }),
         Event::CancelEmailChange => {
             live.is_some_and(|live| live.may_sign_in() && live.email_change == EmailChange::Pending)
         }
