@@ -969,3 +969,7 @@ pub(super) async fn the_validator_and_the_hash_agree(backend: Backend) {
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+#[path = "admin/standing.rs"]
+mod standing;
+pub(super) use standing::an_admin_proves_and_unproves_the_address;

@@ -108,11 +108,13 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// 2. The product's [`AccountHooks::may_administer_in`] decides each change, under the locks.
     ///    One `false` refuses the batch: each refused change is audited
     ///    ([`AccountEvent::AdministrationRefused`]), nothing else is written.
-    /// 3. Every check before any write, in the canonical order (status, activation, name,
-    ///    password, second factors, sessions), each reading the account as the earlier changes
-    ///    leave it: a temporary password for an account that stays disabled is refused (audited),
-    ///    a taken name or one of an account awaiting activation answers so; nothing is written.
-    ///    A change that finds the account so already is skipped.
+    /// 3. Every check before any write, in the canonical order (status, activation, the email
+    ///    standing, name, address, password, second factors, sessions), each reading the account
+    ///    as the earlier changes leave it: a temporary password for an account that stays
+    ///    disabled is refused (audited), a taken name or one of an account awaiting activation
+    ///    answers so; nothing is written. A change that finds the account so already is skipped.
+    ///    A batch naming a prove or an unprove beside an activation or an address move is
+    ///    refused before the product is asked: two decisions of one standing in one batch.
     /// 4. The writes in that order: the target's row, the second factors, the session version
     ///    once, the reset links, the credentials ([`OtherWaysIn::Remove`]), in the lock order.
     /// 5. Each written change's notice and audit ([`AccountEvent::Administered`], with the

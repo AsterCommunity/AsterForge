@@ -105,6 +105,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   is `PreflightError::Unfit` holding the check's own error (no stored value in its `Display`,
   `Debug` or sources), reported as `ForgeMigrationsError::PreflightUnfit` (`Misconfigured`).
 
+- **An administrator proves or unproves an account's address (`aster_forge_auth`, #891)** — two
+  new `AdminChange`s for `administer_in` (both products' admin user management: AsterYggdrasil
+  #132, Drive's `PatchUserReq.email_verified` move onto it). `Prove` asserts the address proven
+  from any standing (an account awaiting activation leaves its wait and its window),
+  `email_proven_at` stamped; already proven, nothing to do; nothing else moves. `Unprove`
+  withdraws the proof, only of a proven account, to the explicit target `Unchecked` — never to
+  `AwaitingActivation`, which would put a real account under the registration window upkeep's
+  removal — with the time of the proof cleared. The withdrawal's consequences are decided in
+  `lifecycle::next`: every session ends (the session version moves) and every outstanding reset
+  link ends (a live one would prove the address again); the account may still sign in
+  (`Unchecked`'s rule — a product that wants it out batches `Status(Disabled)`), and a password
+  reset stays possible but removes what gives access without a sign-in and re-proves the address
+  by the mail that carried the link. Each change is audited (`admin_email_proven`,
+  `admin_email_unproven`), each refusal likewise; no notice is mailed. A batch naming a prove or
+  an unprove beside an activation or an address move — or both a prove and an unprove — is
+  refused before the product is asked (`FlowError::ConflictingChanges`): one decision of the
+  standing per batch. The product's guards stay in `may_administer_in`
+  (`AdminRequest::Change`), which matches the new variants exhaustively: Drive's
+  initial-admin-email-verification guard is its own rule there, and Forge hard-codes no
+  "first account" rule. Breaking: `AdminChange` and `AdminAction` gain variants, so products
+  match them in `may_administer_in` and their audit filters.
+
 - **`Sessions::bearer_by_id` (`aster_forge_auth`, #876)** — reads a bearer session by its id, for
   a product that kept the id and not the token (AsterYggdrasil's `hasJoined` checks the session
   a launcher's `join` recorded). It applies `bearer(token)`'s rule (`rows::is_live`, one private

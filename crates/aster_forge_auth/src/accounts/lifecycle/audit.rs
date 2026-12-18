@@ -20,6 +20,10 @@ pub enum AdminAction {
     EndSessions,
     /// `AdminChange::Activate`.
     Activate,
+    /// `AdminChange::Prove`.
+    Prove,
+    /// `AdminChange::Unprove`.
+    Unprove,
     /// `AdminChange::RemoveSecondFactor`.
     RemoveSecondFactor,
     /// `AdminChange::Rename`.
@@ -49,6 +53,8 @@ impl AdminAction {
             Self::Disable => "admin_disabled",
             Self::EndSessions => "admin_sessions_ended",
             Self::Activate => "admin_activated",
+            Self::Prove => "admin_email_proven",
+            Self::Unprove => "admin_email_unproven",
             Self::RemoveSecondFactor => "admin_second_factor_removed",
             Self::Rename => "admin_renamed",
             Self::Email => "admin_email_changed",
@@ -71,6 +77,8 @@ impl AdminAction {
             Self::Disable => "admin_disabled_refused",
             Self::EndSessions => "admin_sessions_ended_refused",
             Self::Activate => "admin_activated_refused",
+            Self::Prove => "admin_email_proven_refused",
+            Self::Unprove => "admin_email_unproven_refused",
             Self::RemoveSecondFactor => "admin_second_factor_removed_refused",
             Self::Rename => "admin_renamed_refused",
             Self::Email => "admin_email_changed_refused",
@@ -91,6 +99,8 @@ impl AdminAction {
         Self::Disable,
         Self::EndSessions,
         Self::Activate,
+        Self::Prove,
+        Self::Unprove,
         Self::RemoveSecondFactor,
         Self::Rename,
         Self::Email,

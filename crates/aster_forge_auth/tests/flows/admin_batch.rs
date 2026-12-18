@@ -6,6 +6,7 @@ use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_auth::flows::{AdminOutcome, FlowError};
 use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::admin::{admin_events, find_account, temporary_password};
@@ -97,8 +98,9 @@ pub(super) async fn a_batch_is_applied_in_order(backend: Backend) {
 }
 
 /// A batch whose last change is refused (by the product, or a taken name) writes nothing but the
-/// refusal; one naming a change twice, or disabling with a temporary password, is refused before
-/// the product is asked.
+/// refusal; one naming a change twice, disabling with a temporary password, or deciding the
+/// standing twice (a prove or an unprove beside an activation or an address move), is refused
+/// before the product is asked.
 pub(super) async fn a_refused_batch_writes_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -106,7 +108,6 @@ pub(super) async fn a_refused_batch_writes_nothing(backend: Backend) {
     seed(&world.db, 16, "proven", "active").await;
     let name = |text: &str| UsernamePolicy::ASCII_4_TO_16.parse(text).expect("name");
     let renamed = name("user16");
-    let hash = temporary_password(&world).await;
     let (flows, _worker) = world.flows();
     let before = find_account(&world, 15).await;
     let audits = world.audits().await.len();
@@ -151,6 +152,24 @@ pub(super) async fn a_refused_batch_writes_nothing(backend: Backend) {
     );
     assert_eq!(find_account(&world, 15).await, before, "nothing written");
     // Conflicting batches are refused before anything.
+    conflicting_batches_are_refused_before_the_product_is_asked(&world, &flows, 15).await;
+    assert_eq!(find_account(&world, 15).await, before, "nothing written");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The conflicting batches, each refused before the product is asked, nothing written: one kind
+/// twice, a temporary password with a disabling, and two decisions of one standing in one batch.
+async fn conflicting_batches_are_refused_before_the_product_is_asked(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    target: i64,
+) {
+    let renamed = UsernamePolicy::ASCII_4_TO_16.parse("zorro").expect("name");
+    let second = UsernamePolicy::ASCII_4_TO_16.parse("alpha").expect("name");
+    let moved = NormalizedEmail::parse("moved@example.test").expect("an address");
+    let hash = temporary_password(world).await;
+    let before = find_account(world, target).await;
     for (changes, why) in [
         (
             vec![AdminChange::EndSessions, AdminChange::EndSessions],
@@ -164,7 +183,7 @@ pub(super) async fn a_refused_batch_writes_nothing(backend: Backend) {
             "two statuses",
         ),
         (
-            vec![AdminChange::Rename(&renamed), AdminChange::Rename(&other)],
+            vec![AdminChange::Rename(&renamed), AdminChange::Rename(&second)],
             "two renames",
         ),
         (
@@ -181,11 +200,31 @@ pub(super) async fn a_refused_batch_writes_nothing(backend: Backend) {
             ],
             "disabling with a temporary password",
         ),
+        (
+            vec![AdminChange::Prove, AdminChange::Activate],
+            "a prove beside an activation",
+        ),
+        (
+            vec![AdminChange::Prove, AdminChange::Email(&moved)],
+            "a prove beside an address move",
+        ),
+        (
+            vec![AdminChange::Unprove, AdminChange::Activate],
+            "an unprove beside an activation",
+        ),
+        (
+            vec![AdminChange::Unprove, AdminChange::Email(&moved)],
+            "an unprove beside an address move",
+        ),
+        (
+            vec![AdminChange::Prove, AdminChange::Unprove],
+            "a prove and an unprove",
+        ),
     ] {
         let asked = world.hooks.0.admin_asked.lock().expect("asked").len();
         assert!(
             matches!(
-                run(&world, &flows, 15, &changes).await,
+                run(world, flows, target, &changes).await,
                 Err(FlowError::ConflictingChanges)
             ),
             "{why}"
@@ -196,9 +235,7 @@ pub(super) async fn a_refused_batch_writes_nothing(backend: Backend) {
             "{why}: the product was not asked"
         );
     }
-    assert_eq!(find_account(&world, 15).await, before, "nothing written");
-    world.db.close().await.expect("close");
-    database.cleanup().await;
+    assert_eq!(find_account(world, target).await, before, "nothing written");
 }
 
 /// The checks read the account as the batch's earlier changes leave it: a disabled account
