@@ -59,7 +59,7 @@ where
     B: CloudFilesBackend + 'static,
     S: LinuxWritebackStore + 'static,
 {
-    fn destroy(&mut self) {
+    fn destroy(&self) {
         self.dispatcher.close();
     }
 

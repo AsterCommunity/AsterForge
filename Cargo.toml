@@ -123,7 +123,7 @@ aster_forge_xml = { path = "crates/aster_forge_xml", version = "=0.1.0-beta.1" }
 libc = { version = "0.2" }
 log = { version = "0.4.35", features = ["std"] }
 proptest = { version = "1.12.0" }
-roxmltree = { version = "0.21.2" }
+roxmltree = { version = "0.21.3" }
 # `aster_forge_validation`'s one Unicode normalizer (#513: file names, email addresses) and the
 # name key's folding (`aster_forge_validation::name_key`): exact versions, because stored keys
 # depend on the Unicode data they carry; a different version is a migration that recomputes
@@ -139,7 +139,7 @@ icu_properties_data = { version = "=2.4.0" }
 icu_locale_core = { version = "2.4.0", default-features = false }
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 xmltree = { version = "0.12.0" }
-toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
+toml_edit = { version = "0.25.22", default-features = false, features = ["parse", "display"] }
 zeroize = { version = "1.9.2" }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 # Only `TempPath::persist_noclobber`: the no-replace rename on Linux, macOS and Windows, without
@@ -153,10 +153,10 @@ prost = "0.14"
 # No default features through the workspace: each Forge crate names what it uses, so Forge never
 # compiles actix-web's `cookies` (cookie 0.16, RUSTSEC-2026-0594) or `http2` (h2 0.3,
 # RUSTSEC-2026-0258) for a product; the product chooses those on its own actix-web dependency.
-actix-web = { version = "4.21.0", default-features = false }
+actix-web = { version = "4.24.2", default-features = false }
 # actix-web's service traits (`IntoServiceFactory`), for a test that builds an app on its own
 # `AppConfig`.
-actix-service = "2.0.3"
+actix-service = "2.1.0"
 # actix-web's runtime; without `macros`, a test calls `System::block_on` as `#[actix_web::test]` does.
 actix-rt = { version = "2.16.0", default-features = false }
 axum = "0.8.9"
@@ -165,15 +165,15 @@ async-trait = "0.1"
 argon2 = "0.6.0"
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 bytes = "1"
-chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
+chrono = { version = "0.4.46", default-features = false, features = ["serde"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
-cookie = { version = "0.18.3", features = ["percent-encode"] }
+cookie = { version = "0.18.4", features = ["percent-encode"] }
 # Test-only: an independent RFC 4180 reader for `aster_forge_utils::csv` and audit's CSV export.
 csv = "1.4"
 data-encoding = "2.11"
 criterion = { version = "0.8", features = ["async_tokio"] }
 fs2 = "0.4"
-fuser = "0.19.0"
+fuser = "0.21.0"
 futures = "0.3"
 governor = "0.10"
 headers = "0.4.2"
@@ -186,21 +186,21 @@ http-body-util = "0.1"
 httpdate = "1"
 idna = { version = "1.1.0" }
 ipnet = "2.12.3"
-lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport"] }
 md-5 = "0.11"
 moka = { version = "0.12.16", features = ["future"] }
 parking_lot = "0.13"
 percent-encoding = "2.3"
 pin-project-lite = "0.2.19"
-process-wrap = { version = "11.0.0", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
 proc-macro2 = "1"
 proc-macro-crate = "3.5.0"
 syn = { version = "3", features = ["full"] }
 quick-xml = { version = "0.42", default-features = false }
 quote = "1"
 openidconnect = { version = "4.1.0", default-features = false }
-rand = { version = "0.10.4", default-features = false, features = ["std", "std_rng", "thread_rng"] }
-redis = { version = "1.8.4", default-features = false, features = ["connection-manager", "tokio-comp", "script"] }
+rand = { version = "0.10.5", default-features = false, features = ["std", "std_rng", "thread_rng"] }
+redis = { version = "1.8.5", default-features = false, features = ["connection-manager", "tokio-comp", "script"] }
 # Test certificates only. aws-lc-rs, not its default ring: Forge's one crypto provider (RFC 0003).
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13", default-features = false }
@@ -216,7 +216,7 @@ sqlx = { version = "0.9.1", default-features = false }
 # `sqlite-use-returning-for-3_35` and `schema-sync` (14 crates, +0.18 to 0.39 MB). Forge does not
 # `[patch]` it: a patch applies only to this workspace, not to products.
 sea-orm-migration = { version = "2.0.4", default-features = false }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_urlencoded = "0.7.1"
 sha1 = "0.11"
@@ -227,13 +227,13 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # Not testcontainers's default `ring` (bollard's `ssl`, a provider Forge does not support): its
 # `aws-lc-rs`, the one provider Forge's rustls features choose (RFC 0003), so a test build has
 # exactly that one whichever TLS backend the crate under test chose.
-testcontainers = { version = "0.28", default-features = false, features = ["aws-lc-rs", "reusable-containers"] }
+testcontainers = { version = "0.29", default-features = false, features = ["aws-lc-rs", "reusable-containers"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"] }
 tokio-util = "0.7"
 tower = "0.5"
-tracing = { version = "0.1.44", default-features = false }
+tracing = { version = "0.1.45", default-features = false }
 tracing-appender = "0.2"
 tracing-log = { version = "0.2", default-features = false, features = ["std", "log-tracer"] }
 # No features through the workspace: `aster_forge_logging` builds a `log`-only output without
