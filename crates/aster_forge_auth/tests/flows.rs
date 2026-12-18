@@ -122,6 +122,8 @@ struct Record {
     /// `flow_mail` fails, retryably, this many more times.
     failing_mails: AtomicU32,
     mail_attempts: AtomicU32,
+    /// Whether `flow_mail` saw the delivery's profile, per composed mail, oldest first.
+    mail_profiles: Mutex<Vec<bool>>,
     panic_for: Mutex<Option<AccountId>>,
     profile_locks: AtomicU32,
     /// When set, `lock_profile_in` waits for a permit: holds deliveries.
@@ -626,6 +628,7 @@ database_support::backend_tests! {
         a_dropped_worker_rolls_its_delivery_back,
         a_failing_audit_rolls_the_mail_back,
         a_mailed_link_writes_its_outbox_and_audit_rows,
+        a_delivery_composes_with_its_profile_and_a_notice_without,
         a_declined_audit_still_mails,
         forge_owns_the_key_and_the_recipient,
         a_second_reset_supersedes_the_unsent_first,
@@ -965,7 +968,10 @@ use reset::{
     password_sign_in_off_meanwhile_refuses, the_window_passing_meanwhile_refuses,
     two_confirmations_of_one_link_reset_once,
 };
-use rows::{activation_rows, password_reset_rows, the_allowance_of_new_links_and_repeats};
+use rows::{
+    a_delivery_composes_with_its_profile_and_a_notice_without, activation_rows,
+    password_reset_rows, the_allowance_of_new_links_and_repeats,
+};
 #[cfg(feature = "database-container-tests")]
 use unactivated::{
     a_held_account_delays_the_release_without_skipping,

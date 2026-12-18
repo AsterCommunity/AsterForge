@@ -209,6 +209,7 @@ impl AccountHooks for Product {
     fn flow_mail(
         &self,
         mail: &FlowMail<'_>,
+        _profile: Option<&()>,
         _context: &&'static str,
     ) -> Result<MailOutboxCreate, Failed> {
         let sent = match mail {

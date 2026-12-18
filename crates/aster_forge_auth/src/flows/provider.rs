@@ -194,7 +194,8 @@ impl<H: AccountHooks> AccountFlows<H> {
             pending: step.pending,
             key: &key,
         });
-        self.inner.queue_mail_in(txn, &mail, context).await
+        // No account yet: the external mail step composes with no profile.
+        self.inner.queue_mail_in(txn, &mail, None, context).await
     }
 
     /// The held account just got an external provider's identity, on the link page: its notice
@@ -219,7 +220,14 @@ impl<H: AccountHooks> AccountFlows<H> {
             key: &key,
         });
         self.inner
-            .queue_mail_and_audit(held, &notice, AccountEvent::IdentityLinked, context, None)
+            .queue_mail_and_audit(
+                held,
+                &notice,
+                None,
+                AccountEvent::IdentityLinked,
+                context,
+                None,
+            )
             .await
     }
 }

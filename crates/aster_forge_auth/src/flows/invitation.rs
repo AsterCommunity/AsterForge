@@ -632,7 +632,8 @@ impl<H: AccountHooks> AccountFlows<H> {
             expires_at: link.expires_at(),
             key: &key,
         });
-        inner.queue_mail_in(token, &mail, context).await
+        // No account yet: the invitation's mail composes with no profile.
+        inner.queue_mail_in(token, &mail, None, context).await
     }
 
     /// Applies `transition` to `target`, its effects in order: the one executor of the invitation

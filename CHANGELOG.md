@@ -2358,6 +2358,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`flow_mail` receives the delivery's profile (breaking, `aster_forge_auth`, #887)** —
+  `AccountHooks::flow_mail(mail, profile, context)` gains `profile: Option<&Self::Profile>`:
+  the profile row `lock_profile_in` locked for a deferred delivery's admission — a password
+  reset or activation link mailed again (a registration's activation mail arrives the same
+  way), or a taken-address notice — handed to the product at compose time, so a mail can greet
+  by the profile's display name and name the envelope `To` accordingly (`to_name` through
+  `MailOutboxDelivery` → `Mailbox::new`; lettre encodes the header). Mails composed outside a
+  delivery that locks a profile — an email change's link and notices, the notices of changes, a
+  sign-in's email code, the external mail step, its linked notice, an invitation — pass `None`,
+  and the product falls back to the username. Implementations add the parameter; the hook stays
+  synchronous and transaction-free.
+
 - **Create a disabled account in one transaction (breaking, `aster_forge_auth`, #883)** —
   `NewAccount` gains `status: AccountStatus`. `AccountFlows::create_account_in` inserts the
   account with that status through `lifecycle::next` and `Write::Create`; a disabled account

@@ -135,9 +135,15 @@ impl AccountHooks for Hooks {
     fn flow_mail(
         &self,
         mail: &FlowMail<'_>,
+        profile: Option<&()>,
         _context: &&'static str,
     ) -> Result<MailOutboxCreate, HookFailed> {
         self.0.mail_attempts.fetch_add(1, Ordering::SeqCst);
+        self.0
+            .mail_profiles
+            .lock()
+            .expect("profiles")
+            .push(profile.is_some());
         let failing = self.0.failing_mails.load(Ordering::SeqCst);
         if failing > 0 {
             self.0.failing_mails.store(failing - 1, Ordering::SeqCst);

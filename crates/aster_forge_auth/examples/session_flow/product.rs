@@ -83,6 +83,7 @@ impl AccountHooks for Product {
     fn flow_mail(
         &self,
         _mail: &FlowMail<'_>,
+        _profile: Option<&()>,
         _context: &Request,
     ) -> Result<MailOutboxCreate, NoMail> {
         Err(NoMail)
