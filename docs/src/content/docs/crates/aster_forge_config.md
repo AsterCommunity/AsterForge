@@ -266,7 +266,7 @@ if let Some(collision) = environment.collisions().next() {
 - `ConfigRegistry<R>`：配置定义注册表，`R` 是宏声明的标记类型，持有它列出的所有 group 的定义，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
 - `ConfigValue`：API-facing 配置值，当前支持 scalar string 和 string array，并提供存储转换、展示脱敏和读取容错。
 - `ConfigValueType`：存储值类型，包括 `string`、`multiline`、`string_array`、`string_enum`、`string_enum_set`、`number`、`boolean`。`number` 的结构校验要求有限数值——`NaN`/`inf`/`-inf` 字面量虽然能被 f64 解析，但会被拒绝，防止非有限值传播进读取方的算术。
-- `parse_single_string_enum_selection()`：给产品单选类型的 `FromStr` 用，解析 `string_enum`，并兼容历史单元素 JSON array。
+- `parse_single_string_enum_selection()`：给产品单选类型的 `FromStr` 用，解析 `string_enum` 存量普通字符串（先 trim），数组等其它形态按未知值拒绝。
 - `parse_string_enum_set_selection()`：给产品枚举集合类型的 `FromStr` 用，解析 `string_enum_set`，按权威顺序返回。
 - `StringList`：JSON string array 设置；产品在它之上做 URL、域名、枚举等业务规范化。
 - `ConfigSource`：`system` / `custom` 来源。
@@ -693,13 +693,12 @@ aster_forge_config::define_config_group! {
 }
 ```
 
-`str_enum!` 的 `FromStr` 只认精确的值：不 trim（`" skin-2d"` 被拒绝），也不接受下面的历史单元素数组。需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`（见下一节），直到 #399 的 TODO(1.0) 迁移改写了旧值。注意两者的差别：包装类型会先 trim，拒绝时返回 `ConfigValueProblem::NotAllowed`；去掉包装后改由 `str_enum!` 解析，不再 trim，拒绝时返回 `StrEnumError`，产品的错误映射要一并调整。
+`str_enum!` 的 `FromStr` 只认精确的值：不 trim（`" skin-2d"` 被拒绝）。带空白存储的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`（见下一节）。注意两者的差别：包装类型会先 trim，拒绝时返回 `ConfigValueProblem::NotAllowed`；去掉包装后改由 `str_enum!` 解析，不再 trim，拒绝时返回 `StrEnumError`，产品的错误映射要一并调整。
 
-### String Enum 兼容解析
+### String Enum 解析
 
-新的 `string_enum` 配置值应该存成普通字符串，例如 `"quality"`。早期部分 Aster 配置页曾把单选枚举按
-enum set 写成 `["quality"]`，产品的单选类型如果要兼容这类历史值，在 `FromStr` 里用
-`parse_single_string_enum_selection()`：
+`string_enum` 配置值存成普通字符串，例如 `"quality"`。产品的单选类型在 `FromStr` 里用
+`parse_single_string_enum_selection()`：它先 trim，再把值交给产品自己的解析。数组等其它形态不会被拆开，原样交给 `parse` 失败后按未知值拒绝：
 
 ```rust
 use aster_forge_config::ConfigValueProblem;
@@ -714,7 +713,7 @@ aster_forge_macros::str_enum! {
     }
 }
 
-/// The stored setting: a `PreviewProfile`, or a legacy single-item array of one (#399).
+/// The stored setting: a `PreviewProfile`.
 pub struct StoredPreviewProfile(pub PreviewProfile);
 
 impl std::str::FromStr for StoredPreviewProfile {
@@ -730,12 +729,17 @@ impl std::str::FromStr for StoredPreviewProfile {
 
 // Display 写回 self.0.as_str()；SettingValue::VALUE_TYPE 是 ConfigValueType::StringEnum。
 assert_eq!(
-    r#"["quality"]"#.parse::<StoredPreviewProfile>().unwrap().0,
+    " quality ".parse::<StoredPreviewProfile>().unwrap().0,
     PreviewProfile::Quality
+);
+// 数组形态不是普通字符串，按未知值拒绝：
+assert_eq!(
+    r#"["quality"]"#.parse::<StoredPreviewProfile>().unwrap_err().to_string(),
+    "must be one of: fast or quality"
 );
 ```
 
-Forge 只处理“标量字符串或单元素字符串数组”这层兼容格式。具体枚举值、默认值、错误映射和业务含义仍然留在产品类型。
+Forge 只处理 trim 和拒绝文案这层共享格式。具体枚举值、默认值、错误映射和业务含义仍然留在产品类型。
 
 ### String Enum Set 解析
 
@@ -787,7 +791,7 @@ impl std::str::FromStr for PublicBaseUrls {
 
 Forge 只保证输入必须是 JSON string array。数组项是否允许为空、是否去重、是否要求 HTTPS、是否支持 wildcard，都应该继续由产品类型决定。
 
-解析失败的错误（`ConfigValueProblem`）只描述结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身；key 由读取或检查它的 `ConfigKey` 加上。`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()`（以及展示与审计路径内部的 lossy 读取，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
+解析失败的错误（`ConfigValueProblem`）只描述结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身；key 由读取或检查它的 `ConfigKey` 加上。`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()`（以及展示与审计路径内部的 lossy 读取，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的未知值拒绝同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
 
 ## Runtime Config
 

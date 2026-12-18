@@ -173,7 +173,7 @@ fn storage_value_validation_enforces_structural_types() {
 }
 
 #[test]
-fn single_string_enum_selection_accepts_scalar_and_legacy_single_array() {
+fn single_string_enum_selection_accepts_trimmed_scalar_strings() {
     let parse = |value: &str| match value {
         "fast" | "quality" => Some(value.to_string()),
         _ => None,
@@ -183,25 +183,21 @@ fn single_string_enum_selection_accepts_scalar_and_legacy_single_array() {
         parse_single_string_enum_selection(" fast ", "fast or quality", parse).unwrap(),
         "fast"
     );
-    assert_eq!(
-        parse_single_string_enum_selection(r#"["quality"]"#, "fast or quality", parse).unwrap(),
-        "quality"
-    );
 }
 
 #[test]
-fn single_string_enum_selection_rejects_invalid_legacy_arrays_and_values() {
+fn single_string_enum_selection_refuses_array_shapes_as_unknown_values() {
     let parse = |value: &str| (value == "fast").then_some(value.to_string());
 
-    assert_eq!(
-        parse_single_string_enum_selection(r"[]", "fast", parse),
-        Err(ConfigValueProblem::NotExactlyOne)
-    );
-    assert_eq!(
-        parse_single_string_enum_selection(r#"["fast","quality"]"#, "fast", parse),
-        Err(ConfigValueProblem::NotExactlyOne)
-    );
-    for refused in [r#"["unknown"]"#, "unknown"] {
+    // `["fast"]` was the accepted legacy form (#886); its refusal is this change's mutation
+    // check, so re-adding the array branch fails here.
+    for refused in [
+        r"[]",
+        r#"["fast"]"#,
+        r#"["slim"]"#,
+        r#"["unknown"]"#,
+        "unknown",
+    ] {
         assert_eq!(
             parse_single_string_enum_selection(refused, "fast", parse),
             Err(ConfigValueProblem::NotAllowed { allowed: "fast" }),
@@ -402,22 +398,15 @@ fn enum_selection_errors_report_positions_not_values() {
     .unwrap_err();
     assert_value_free(&error, &["secret"]);
 
-    let error = parse_single_string_enum_selection(
-        r#"["secret-profile", 3"#,
-        "fast, balanced, quality",
-        parse_test_enum,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("is not valid JSON"));
-    assert_value_free(&error, &["secret"]);
-    let error = parse_single_string_enum_selection(
-        r#"[{"secret": 1}]"#,
-        "fast, balanced, quality",
-        parse_test_enum,
-    )
-    .unwrap_err();
-    assert!(error.to_string().ends_with("has a JSON object at index 0"));
-    assert_value_free(&error, &["secret"]);
+    // An array shape is no longer unpacked: it reaches `parse` as-is and is refused without
+    // echoing any part of the value.
+    for value in [r#"["secret-profile", 3"#, r#"[{"secret": 1}]"#] {
+        let error =
+            parse_single_string_enum_selection(value, "fast, balanced, quality", parse_test_enum)
+                .unwrap_err();
+        assert_eq!(error.to_string(), "must be one of: fast, balanced, quality");
+        assert_value_free(&error, &["secret"]);
+    }
     let error = parse_single_string_enum_selection("secret", "fast, balanced", parse_test_enum)
         .unwrap_err();
     assert_eq!(error.to_string(), "must be one of: fast, balanced");
