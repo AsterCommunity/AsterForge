@@ -63,6 +63,11 @@ pub enum Reason {
     NotEligible,
     /// Every change finds the account so already.
     NothingToDo,
+    /// A resend of a pending email change whose stored link no longer binds the address the
+    /// account has — the confirmed address the change was asked from moved since, or the link
+    /// carries no binding: its link confirms nothing, so there is nothing to mail again. The
+    /// change stays pending; nothing is written.
+    NothingToMail,
     /// A rename's name is taken.
     UsernameTaken,
     /// An email change's address is another live account's.

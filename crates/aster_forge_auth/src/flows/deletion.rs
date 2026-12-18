@@ -197,6 +197,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                             | Reason::NotEligible
                             | Reason::PasswordSignInOff
                             | Reason::NothingToDo
+                            | Reason::NothingToMail
                             | Reason::UsernameTaken
                             | Reason::EmailTaken
                             | Reason::AwaitsActivation

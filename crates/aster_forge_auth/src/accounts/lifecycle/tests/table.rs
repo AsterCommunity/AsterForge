@@ -307,6 +307,30 @@ fn email_change_rows(inputs: &Inputs) -> Vec<Row<'_>> {
             Event::RequestEmailChange {
                 address: &inputs.address,
                 own,
+                binding: None,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
+    for (binding, answers, title) in [
+        (
+            Some(LinkBinding::Current),
+            Answers::allowed(),
+            "Resend an email change, its link still bound",
+        ),
+        (
+            Some(LinkBinding::Moved),
+            Answers::default(),
+            "Resend an email change, its link unbound or bound elsewhere",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::RequestEmailChange {
+                address: &inputs.address,
+                own: false,
+                binding,
                 admitted: None,
             },
             answers,

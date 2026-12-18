@@ -4,8 +4,8 @@
 //! [`AccountFlows::cancel_email_change`], [`AccountFlows::confirm_email_change`].
 
 use crate::accounts::lifecycle::{
-    self, AccountEvent, AddressCheck, Decision, Effects, Event, Live, MailedLink, Need, Permission,
-    Reason, Refusal, State, Transition,
+    self, AccountEvent, AddressCheck, Decision, Effects, Event, LinkBinding, Live, MailedLink,
+    Need, Permission, Reason, Refusal, State, Transition,
 };
 use std::time::Duration;
 
@@ -212,8 +212,9 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Mails the pending email change's link again (or its notice), as
     /// [`Self::request_email_change`] does for the pending address read under the lock, at any
-    /// sign-in age: the same link while half its lifetime is left. A change whose binding — the
-    /// confirmed address it was asked from, still on its link — no longer matches the account's
+    /// sign-in age: the same link while half its lifetime is left, a fresh one within the
+    /// allowance once it has expired. A change whose binding — the confirmed address it was
+    /// asked from, as its stored link carries it, live or not — no longer matches the account's
     /// address, or whose link carries no binding at all, has nothing to mail again:
     /// the answer is [`EmailChangeRequest::NothingPending`].
     ///
@@ -371,7 +372,7 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(EmailChangeRequest::SignInAgain);
         };
         let current = held.held().account().email().to_owned();
-        let address = match asked {
+        let (address, binding) = match asked {
             // A new address read before the lock is now the account's own: ask again.
             Some((address, false)) if address.as_str() == current => {
                 return Ok(EmailChangeRequest::SignInAgain);
@@ -379,32 +380,35 @@ impl<H: AccountHooks> Inner<H> {
             Some((address, true)) if address.as_str() != current => {
                 return Ok(EmailChangeRequest::SignInAgain);
             }
-            Some((address, _)) => address.clone(),
+            Some((address, _)) => (address.clone(), None),
             None => {
                 let Some(address) = self.accounts.pending_email_in(held.held()).await? else {
                     return Ok(EmailChangeRequest::NothingPending);
                 };
                 // The pending change is bound to the confirmed address it was asked from
-                // ([`Inner::send_in`] wrote it). Once that address moved by another path, its
-                // link confirms nothing and there is nothing to mail again: answer as if
-                // nothing were pending, and write nothing — the change stays pending for the
-                // owner to cancel, or for a new request to replace.
+                // ([`Inner::send_in`] wrote it). Whether the stored link still carries that
+                // binding — the address the account has now — is the fact the lifecycle
+                // decides by: the record as it is stored, live or not, since a link that
+                // expired is still the change's own to mail again.
                 let subject = VerificationSubject::account_of(held.held().auth())?;
-                let issued = self
+                let stored = self
                     .tokens
-                    .live_link_in(held.held().auth(), purpose(MailFlow::EmailChange), &subject)
+                    .stored_link_in(held.held().auth(), purpose(MailFlow::EmailChange), &subject)
                     .await?;
-                if issued
+                let binding = if stored
                     .as_ref()
                     .and_then(VerificationTarget::binding)
-                    .is_none_or(|binding| binding != current)
+                    .is_some_and(|binding| binding == current)
                 {
-                    return Ok(EmailChangeRequest::NothingPending);
-                }
-                address
+                    LinkBinding::Current
+                } else {
+                    LinkBinding::Moved
+                };
+                (address, Some(binding))
             }
         };
-        self.send_in(held, &address, policy, origin, context).await
+        self.send_in(held, &address, binding, policy, origin, context)
+            .await
     }
 
     /// [`Event::RequestEmailChange`] (`event`) decided for the account `lock` holds in `state`,
@@ -441,11 +445,13 @@ impl<H: AccountHooks> Inner<H> {
         }
     }
 
-    /// The request's writes and mail, for `address`, under the session's lock.
+    /// The request's (`None`: the link binds the address as it asks) or a resend's (`Some`: what
+    /// its stored link still binds) writes and mail, for `address`, under the session's lock.
     async fn send_in(
         &self,
         held: HeldSession<'_>,
         address: &NormalizedEmail,
+        binding: Option<LinkBinding>,
         policy: &FlowPolicy,
         origin: &PublicOrigin,
         context: &H::Context,
@@ -456,6 +462,7 @@ impl<H: AccountHooks> Inner<H> {
         let event = Event::RequestEmailChange {
             address,
             own,
+            binding,
             admitted: None,
         };
         let pending = match self.decide_request_in(lock, state, event).await? {
@@ -463,21 +470,11 @@ impl<H: AccountHooks> Inner<H> {
             Err(refusal) if refusal.reason == Reason::NothingToDo => {
                 return Ok(EmailChangeRequest::SameAddress);
             }
+            Err(refusal) if refusal.reason == Reason::NothingToMail => {
+                return Ok(EmailChangeRequest::NothingPending);
+            }
             Err(refusal) => {
-                let refused = Transition {
-                    state,
-                    effects: Effects {
-                        audits: refusal.audits,
-                        ..Effects::default()
-                    },
-                };
-                let held = held.into_held();
-                let Executed::Kept { .. } =
-                    self.execute_in(held, None, refused, Some(context)).await?
-                else {
-                    return Err(FlowError::LifecycleMismatch);
-                };
-                return Ok(EmailChangeRequest::Refused);
+                return self.refused_request_in(held, state, refusal, context).await;
             }
         };
         let mail = policy.email_change();
@@ -558,8 +555,33 @@ impl<H: AccountHooks> Inner<H> {
         Ok(EmailChangeRequest::Sent)
     }
 
-    /// The request's allowances, in the `Cooldown` stage: the account's (`Err` with its wait when
-    /// used up), then the address's, one slot kind whether the address is free or another
+    /// A request refused with its audits: they are written, nothing else, and the answer is
+    /// [`EmailChangeRequest::Refused`].
+    async fn refused_request_in(
+        &self,
+        held: HeldSession<'_>,
+        state: State,
+        refusal: Refusal,
+        context: &H::Context,
+    ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
+        let refused = Transition {
+            state,
+            effects: Effects {
+                audits: refusal.audits,
+                ..Effects::default()
+            },
+        };
+        let Executed::Kept { .. } = self
+            .execute_in(held.into_held(), None, refused, Some(context))
+            .await?
+        else {
+            return Err(FlowError::LifecycleMismatch);
+        };
+        Ok(EmailChangeRequest::Refused)
+    }
+
+    /// The request's allowances, in the `Cooldown` stage: the account's (`Err` with its wait
+    /// when used up), then the address's, one slot kind whether the address is free or another
     /// account's. Whether the address may get a mail.
     async fn take_allowances_in(
         &self,

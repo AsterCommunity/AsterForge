@@ -71,20 +71,21 @@ impl VerificationTokenStore {
         })
     }
 
-    /// The live link of `purpose` and `subject`, as read now without a lock: its target, with
-    /// the binding its issue carried, or `None` when no live link is stored. For a flow's own
-    /// re-issue decisions, which must judge the row the way [`Self::mail_link_in`] will: in the
-    /// transaction holding the account (for an account subject) the read is current, since
+    /// The stored link of `purpose` and `subject`, as read now without a lock: its target, with
+    /// the binding its issue carried, whether the link is live or not (`None` when none is
+    /// stored, or what is stored no longer parses). For judging whether a pending change still
+    /// carries the binding it was asked from: the answer is the flow's, and liveness is
+    /// [`Self::mail_link_in`]'s own, judged on the locked row with the clock read after it. In
+    /// the transaction holding the account (for an account subject) the read is current, since
     /// every writer of the account's tokens holds the account. Its lock stage is free (it locks
-    /// nothing), only the order matters, and its clock reading takes no lock.
+    /// nothing), only the order matters, and it reads no clock.
     ///
     /// # Errors
     ///
     /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld)
     /// for an account subject the transaction does not hold;
-    /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub(crate) async fn live_link_in<S, H: Holder>(
+    pub(crate) async fn stored_link_in<S, H: Holder>(
         &self,
         txn: &AuthTxn<'_, S, H>,
         purpose: &VerificationPurpose,
@@ -96,12 +97,8 @@ impl VerificationTokenStore {
             .one(&txn.transaction())
             .await
             .map_err(database)?;
-        let now = self
-            .clock
-            .now_unlocked(WaitBound::NoLock)
-            .map_err(VerificationStoreError::Clock)?;
         Ok(row
-            .filter(|row| row.kind == LINK && live(row, now))
+            .filter(|row| row.kind == LINK)
             .and_then(|row| VerificationTarget::stored(row.target, row.binding)))
     }
 

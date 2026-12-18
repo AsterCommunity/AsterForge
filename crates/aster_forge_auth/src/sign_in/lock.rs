@@ -116,6 +116,7 @@ impl AccountStore {
                         | Reason::PasswordSignInOff
                         | Reason::ProductRefused
                         | Reason::NothingToDo
+                        | Reason::NothingToMail
                         | Reason::UsernameTaken
                         | Reason::EmailTaken
                         | Reason::AwaitsActivation
@@ -215,6 +216,7 @@ impl AccountStore {
                 | Reason::PasswordSignInOff
                 | Reason::ProductRefused
                 | Reason::NothingToDo
+                | Reason::NothingToMail
                 | Reason::UsernameTaken
                 | Reason::EmailTaken
                 | Reason::AwaitsActivation
