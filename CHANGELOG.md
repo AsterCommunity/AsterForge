@@ -114,7 +114,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `AwaitingActivation`, which would put a real account under the registration window upkeep's
   removal — with the time of the proof cleared. The withdrawal's consequences are decided in
   `lifecycle::next`: every session ends (the session version moves) and every outstanding reset
-  link ends (a live one would prove the address again); the account may still sign in
+  and email-change link ends (a live one would prove the address again — a reset by its mail, a
+  confirmation by its own; the pending change itself stays, to cancel or re-mail); the account
+  may still sign in
   (`Unchecked`'s rule — a product that wants it out batches `Status(Disabled)`), and a password
   reset stays possible but removes what gives access without a sign-in and re-proves the address
   by the mail that carried the link. Each change is audited (`admin_email_proven`,

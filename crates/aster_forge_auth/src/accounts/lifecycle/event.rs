@@ -446,9 +446,10 @@ pub enum AdminChange<'a> {
     /// (`may_administer_in`); Forge writes what it says.
     Prove,
     /// The address's proof is withdrawn: the one proven standing becomes unchecked, the time of
-    /// the proof cleared, every session ended and every outstanding reset link ended (a live link
-    /// would prove the address again, and access built on the withdrawn proof stops at the next
-    /// sign-in). Not proven: nothing to do. Never to an account awaiting activation: that
+    /// the proof cleared, every session ended and every outstanding reset and email-change link
+    /// ended (a live link would prove the address again — a reset by its mail, a confirmation by
+    /// its own —, and access built on the withdrawn proof stops at the next sign-in). Not
+    /// proven: nothing to do. Never to an account awaiting activation: that
     /// standing would put a real account under the registration window upkeep's removal. What
     /// the unchecked standing answers is decided once, in
     /// [`Standing`](super::state::Standing): the account may sign in

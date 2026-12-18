@@ -744,7 +744,7 @@ AsterYggdrasil（`accounts` + `external` + `invitations`，#828）实现 12 个�
   - `EndSessions`：会话版本加一（"登出所有设备"）。
   - `Activate`：待激活的账号变成已假定（`Assumed`：管理员可以免掉地址证明，但不能代为证明，设计 §1.3），并离开注册窗口，清理不再删除它。其他账号什么都不做。
   - `Prove`（#891）：管理员断言地址已证明，任何 standing 都可以（待激活的离开等待和窗口，清理也不再删它；未核实、已假定的照常登录），`email_proven_at` 盖章为现在。已证明时什么都不做。不结束会话，不结束链接，不寄信；证明的后果从写入起生效：此后重置保留免登录的凭据（`reset_credentials`）。断言是产品的判断（`may_administer_in`），Forge 照写。
-  - `Unprove`（#891）：撤回地址的证明，只对已证明的账号（其他什么都不做），落回显式目标 `Unchecked`——绝不是 `AwaitingActivation`（那会把真实账号放进注册窗口清理的删除之下），`email_proven_at` 清掉。建立在被撤回证明上的访问随它停止：会话版本加一、所有会话结束，未用的重置链接也结束（还活着的链接会重新证明刚被撤回的地址）。撤回后登录和重置的后果由 standing 的既有单一规则决定（`Unchecked` 可以登录，要停用就在同一批里加 `Status(Disabled)`——但注意 prove/unprove 和激活、改邮箱不能同批，和 `Status` 可以；重置仍可走，会清掉免登录的凭据、再由邮寄的链接重新证明地址）。不寄信。
+  - `Unprove`（#891）：撤回地址的证明，只对已证明的账号（其他什么都不做），落回显式目标 `Unchecked`——绝不是 `AwaitingActivation`（那会把真实账号放进注册窗口清理的删除之下），`email_proven_at` 清掉。建立在被撤回证明上的访问随它停止：会话版本加一、所有会话结束，未用的重置链接和改邮箱链接也结束（还活着的链接会重新证明刚被撤回的地址）。撤回后登录和重置的后果由 standing 的既有单一规则决定（`Unchecked` 可以登录，要停用就在同一批里加 `Status(Disabled)`——但注意 prove/unprove 和激活、改邮箱不能同批，和 `Status` 可以；重置仍可走，会清掉免登录的凭据、再由邮寄的链接重新证明地址）。不寄信。
   - `RemoveSecondFactor`：经 `SecondFactors` 删除 TOTP 和恢复码，会话版本加一，并寄通知。没有第二因子时什么都不做。
   - `Rename(&Username)`：和注册一样先认领新名字（保留也算），再用加锁的读确认别的账号（包括已删除的）没在用；占用时回答 `UsernameTaken`。旧名字从提交起空出，但窗口内激活的账号的保留还在，要到窗口结束才空出。窗口内的待激活账号不改名（它的名字被保留到窗口结束），回答 `AwaitsActivation`，同一批里先 `Activate` 就可以改。
   - `Email(&NormalizedEmail)`（K6）：先用加锁的读确认别的存活账号没在用这个地址，在用时回答 `AdminOutcome::EmailTaken`，什么都不写；否则写新地址，状态变成已假定（`Assumed`：管理员可以免掉证明，不能代为证明；待激活的保持原状），清掉待确认的改邮箱，会话版本加一，结束重置链接和改邮箱链接，给旧地址寄 `FlowMail::EmailChanged` 通知。检查和写入之间被别人抢先写进这个地址（唯一索引拒绝）时整批回滚，回答 `FlowError::AddressTakenMeanwhile`。
@@ -870,7 +870,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；只有建号让账号从不存在变成存活，建出的账号可以登录、地址已假定、没有待办，唯一的写入是插入、唯一的审计是 `Administered(Create)`，产品拒绝时只审计 `AdministrationRefused(Create)`；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话，撤回证明（批里有 `Unprove` 的写入）同样结束所有会话并结束重置链接；写入和新状态一致；除批里管理员证明的写入外，没有事件证明地址），不证明没接入 `next` 的流程。
 
-管理员对 email standing 的两个变更（#891，照其它 `AdminChange` 的通道，产品的 `may_administer_in` 在 `AdminRequest::Change` 里逐个决定）：`Prove` 断言地址已证明——任何 standing（待激活的离开等待和窗口），`email_proven_at` 盖章，已证明的没有可做；它不结束会话，也不结束任何链接，只让证明的后果跟着生效（此后重置保留免登录的凭据）。`Unprove` 撤回证明——只对已证明的账号，落回 `Unchecked`（显式目标，绝不是 `AwaitingActivation`：那会把真实账号放进注册窗口清理的删除之下），清掉 `email_proven_at`，结束所有会话（建立在被撤回证明上的访问在下一次登录前停止，会话版本移动）并结束未完成的重置链接（一个还活着的重置链接会重新证明刚被撤回的地址）；`Unchecked` 的登录和重置后果由 `Standing`/`may_sign_in`/`reset_credentials` 的既有单一规则决定：账号可以再登录（要在同一批里停用就再加 `Status(Disabled)`），密码重置仍然可走但会清掉免登录的凭据、然后由邮寄链接重新证明地址。一批里同时给出 prove/unprove 与激活或改地址，在问产品之前就以 `ConflictingChanges` 拒绝（一次保存里对同一个 standing 的两个决定；prove 和 unprove 也同一 rank 互斥）。谁是第一个管理员、哪些管理员可以改 standing，由产品在 `may_administer_in` 里按 `AdminRequest::Change` 的 `target` 自己拒绝（Drive 的 initial-admin guard 先例），Forge 不写死"第一个账号"规则。
+管理员对 email standing 的两个变更（#891，照其它 `AdminChange` 的通道，产品的 `may_administer_in` 在 `AdminRequest::Change` 里逐个决定）：`Prove` 断言地址已证明——任何 standing（待激活的离开等待和窗口），`email_proven_at` 盖章，已证明的没有可做；它不结束会话，也不结束任何链接，只让证明的后果跟着生效（此后重置保留免登录的凭据）。`Unprove` 撤回证明——只对已证明的账号，落回 `Unchecked`（显式目标，绝不是 `AwaitingActivation`：那会把真实账号放进注册窗口清理的删除之下），清掉 `email_proven_at`，结束所有会话（建立在被撤回证明上的访问在下一次登录前停止，会话版本移动）并结束未完成的重置链接和改邮箱链接（还活着的链接会重新证明刚被撤回的地址：重置靠邮寄、确认靠自己的确认动作；待确认的改邮箱本身留着，主人可以取消，或寄一条新链接、由现在的 standing 重新判定）；`Unchecked` 的登录和重置后果由 `Standing`/`may_sign_in`/`reset_credentials` 的既有单一规则决定：账号可以再登录（要在同一批里停用就再加 `Status(Disabled)`），密码重置仍然可走但会清掉免登录的凭据、然后由邮寄链接重新证明地址。一批里同时给出 prove/unprove 与激活或改地址，在问产品之前就以 `ConflictingChanges` 拒绝（一次保存里对同一个 standing 的两个决定；prove 和 unprove 也同一 rank 互斥）。谁是第一个管理员、哪些管理员可以改 standing，由产品在 `may_administer_in` 里按 `AdminRequest::Change` 的 `target` 自己拒绝（Drive 的 initial-admin guard 先例），Forge 不写死"第一个账号"规则。
 
 下表由 `next` 生成（`ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1` 重新生成；测试 `the_table_in_the_docs_is_the_code_s` 比对），不手写。表里的状态、事件和效果都是代码里的标识符，所以保留英文：每节是一个事件（事实已回答），每行是代码不区分的一组状态和它们得到的结果。
 
@@ -1404,7 +1404,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
 | live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed | refused: NothingToDo |
-| live: Proven | → Unchecked; write Unprove; sessions Every; links [PasswordReset]; audit admin_email_unproven |
+| live: Proven | → Unchecked; write Unprove; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_unproven |
 
 #### Administer: RemoveSecondFactor (some removed)
 

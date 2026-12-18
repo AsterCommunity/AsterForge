@@ -661,6 +661,7 @@ database_support::backend_tests! {
         disabling_ends_the_reset_links,
         activation_by_an_administrator_ends_the_window,
         an_admin_proves_and_unproves_the_address,
+        an_unprove_ends_the_email_change_link,
         removing_second_factors_ends_sessions,
         a_rename_claims_the_name,
         the_product_decides_and_the_actor_is_audited,
@@ -878,9 +879,9 @@ use admin::{
     a_temporary_password_ends_the_reset_links, a_temporary_password_keeps_the_standing,
     a_waiver_with_a_temporary_password_ends_a_due_review,
     activation_by_an_administrator_ends_the_window, an_admin_proves_and_unproves_the_address,
-    an_administrator_waives_a_password_change, disabling_ends_the_reset_links,
-    new_passwords_meet_the_policy_and_are_hashed_as_typed, removing_second_factors_ends_sessions,
-    stored_passwords_outside_the_policy_still_sign_in,
+    an_administrator_waives_a_password_change, an_unprove_ends_the_email_change_link,
+    disabling_ends_the_reset_links, new_passwords_meet_the_policy_and_are_hashed_as_typed,
+    removing_second_factors_ends_sessions, stored_passwords_outside_the_policy_still_sign_in,
     the_product_decides_and_the_actor_is_audited, the_validator_and_the_hash_agree,
 };
 #[cfg(feature = "database-container-tests")]

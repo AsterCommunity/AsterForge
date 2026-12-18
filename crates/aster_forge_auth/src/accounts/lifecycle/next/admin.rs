@@ -311,8 +311,9 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
 
 /// What the written changes end together, after each one's own write: the second factors the
 /// flow removed, every session but a proof's and an activation's, the reset links a withdrawal,
-/// a disabling, a new address or a new password ends, the email-change link a new address ends,
-/// and the product's credentials a temporary password with [`OtherWaysIn::Remove`] ends.
+/// a disabling, a new address or a new password ends, the email-change link a new address or a
+/// withdrawal ends, and the product's credentials a temporary password with
+/// [`OtherWaysIn::Remove`] ends.
 fn ends<'a>(effects: &mut Effects<'a>, written: &[&AdminChange<'a>]) {
     // Kept only when the flow removed some: it did, before asking again.
     if written
@@ -340,10 +341,14 @@ fn ends<'a>(effects: &mut Effects<'a>, written: &[&AdminChange<'a>]) {
     }) {
         effects.links.push(Links::Of(Purpose::PasswordReset));
     }
-    // A new address: the pending change was cleared with it, its link goes too.
+    // A new address: the pending change was cleared with it, its link goes too. A withdrawal
+    // ends the email-change link as well: its confirmation proves the address, so a link mailed
+    // before the withdrawal would prove it again at a confirmation made after it. The pending
+    // change itself stays: the owner can cancel it, or mail a fresh link and have it judged
+    // under the standing the account has now.
     if written
         .iter()
-        .any(|change| matches!(change, AdminChange::Email(_)))
+        .any(|change| matches!(change, AdminChange::Email(_) | AdminChange::Unprove))
     {
         effects.links.push(Links::Of(Purpose::EmailChange));
     }

@@ -972,4 +972,6 @@ pub(super) async fn the_validator_and_the_hash_agree(backend: Backend) {
 
 #[path = "admin/standing.rs"]
 mod standing;
-pub(super) use standing::an_admin_proves_and_unproves_the_address;
+pub(super) use standing::{
+    an_admin_proves_and_unproves_the_address, an_unprove_ends_the_email_change_link,
+};

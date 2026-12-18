@@ -296,7 +296,10 @@ async fn an_admin_prove_and_unprove_decide_the_standing() {
             };
             if matches!(change, AdminChange::Unprove) {
                 expected.sessions = Some(Sessions::Every);
-                expected.links = vec![Links::Of(Purpose::PasswordReset)];
+                expected.links = vec![
+                    Links::Of(Purpose::PasswordReset),
+                    Links::Of(Purpose::EmailChange),
+                ];
             }
             assert_eq!(transition.effects, expected, "{}", context());
         }

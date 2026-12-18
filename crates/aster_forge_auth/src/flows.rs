@@ -104,7 +104,7 @@
 //! | [`AdminChange::EndSessions`] | nothing | every session | none |
 //! | [`AdminChange::Activate`] | awaiting activation → assumed, the window ended | nothing | none |
 //! | [`AdminChange::Prove`] | the address proven now, `email_proven_at` stamped (any standing; one awaiting activation leaves its wait and window) | nothing | none |
-//! | [`AdminChange::Unprove`] | proven → unchecked, the time of the proof cleared | every session, the reset links | none |
+//! | [`AdminChange::Unprove`] | proven → unchecked, the time of the proof cleared | every session, the reset and email-change links | none |
 //! | [`AdminChange::RemoveSecondFactor`] | the second factors ([`SecondFactors`]) | every session | "second factor removed" |
 //! | [`AdminChange::Rename`] | the username, claimed as a registration claims it | nothing | none |
 //!

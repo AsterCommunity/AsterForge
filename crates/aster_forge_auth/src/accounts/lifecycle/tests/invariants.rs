@@ -98,15 +98,9 @@ pub(super) fn transition_invariants(
         assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
     }
     // A proof withdrawal ends every session: access built on the withdrawn proof stops, and the
-    // outstanding reset links end with it (a live one would prove the address again).
-    if wrote(|write| matches!(write, Write::Unprove)) {
-        assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
-        assert!(
-            effects.links.contains(&Links::Of(Purpose::PasswordReset)),
-            "{}",
-            context()
-        );
-    }
+    // outstanding reset and email-change links end with it (a live one would prove the address
+    // again at a confirmation made after the withdrawal).
+    unprove_invariants(effects, context);
     // Nothing here proves an address, unless the batch's administrator proved it.
     let proved = wrote(|write| matches!(write, Write::Prove));
     if after.standing == Standing::Proven && !proved {
@@ -129,6 +123,29 @@ pub(super) fn transition_invariants(
     batch_invariants(event, effects, context);
     review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// A proof withdrawal ends every session: access built on the withdrawn proof stops, and the
+/// outstanding reset and email-change links end with it (a live one would prove the address
+/// again at a confirmation made after the withdrawal).
+fn unprove_invariants(effects: &Effects<'_>, context: &dyn Fn() -> String) {
+    if effects
+        .writes
+        .iter()
+        .any(|write| matches!(write, Write::Unprove))
+    {
+        assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
+        assert!(
+            effects.links.contains(&Links::Of(Purpose::PasswordReset)),
+            "{}",
+            context()
+        );
+        assert!(
+            effects.links.contains(&Links::Of(Purpose::EmailChange)),
+            "{}",
+            context()
+        );
+    }
 }
 
 /// An account leaves the wait for its activation only by its activation link, a reset, or an
