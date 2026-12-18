@@ -486,21 +486,16 @@ fn json_type_name(value: &serde_json::Value) -> &'static str {
     }
 }
 
-/// Parses a single string enum value with legacy single-item array compatibility, for the
-/// `FromStr` of a product's single-select setting type.
+/// Parses a single string enum value, for the `FromStr` of a product's single-select setting
+/// type.
 ///
-/// New `string_enum` config values should be stored as scalar strings. Some older Aster
-/// deployments stored single-select values as a JSON array with exactly one string because the UI
-/// previously treated them like enum sets. This helper keeps that migration-compatible shape in one
-/// place while product crates still own the concrete enum and accepted values.
-///
-/// TODO(1.0): the single-item array form is accepted only for values older deployments stored;
-/// remove when every product has rewritten its stored single-select values to scalar strings
-/// (#399).
+/// The value must be the plain string form the product's `Display` writes, with surrounding
+/// whitespace trimmed. Any other shape, a JSON array included, reaches `parse` as-is, fails it,
+/// and is refused like an unknown value.
 ///
 /// # Errors
 ///
-/// Returns the [`ConfigValueProblem`] when the selection count or the selected value is invalid;
+/// Returns the [`ConfigValueProblem`] when the selected value is not one of the allowed values;
 /// the [`ConfigKey`](crate::system::ConfigKey) reading or checking the setting names the key.
 pub fn parse_single_string_enum_selection<T>(
     value: &str,
@@ -508,17 +503,7 @@ pub fn parse_single_string_enum_selection<T>(
     parse: impl Fn(&str) -> Option<T>,
 ) -> std::result::Result<T, ConfigValueProblem> {
     let trimmed = value.trim();
-    let selected = if trimmed.starts_with('[') {
-        let items = string_array(trimmed)?;
-        let [item] = items.as_slice() else {
-            return Err(ConfigValueProblem::NotExactlyOne);
-        };
-        item.clone()
-    } else {
-        trimmed.to_string()
-    };
-
-    parse(&selected).ok_or(ConfigValueProblem::NotAllowed {
+    parse(trimmed).ok_or(ConfigValueProblem::NotAllowed {
         allowed: allowed_values,
     })
 }

@@ -2358,6 +2358,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`parse_single_string_enum_selection` drops the legacy single-item array form (breaking,
+  `aster_forge_config`, #886)** — the helper only parses the plain string form (trimmed); a value
+  in any other shape, `["quality"]` included, reaches the product's `parse` as-is and is refused
+  with `NotAllowed` like an unknown value, so a hand-edited array row refuses at startup naming
+  the key and the accepted values. `ConfigValueProblem::NotExactlyOne` existed only for that
+  branch and is removed. No released product's write path ever stored the array form (writes
+  serialize through the enum's `Display`), so no stored value needs migrating.
+
 - **`flow_mail` receives the delivery's profile (breaking, `aster_forge_auth`, #887)** —
   `AccountHooks::flow_mail(mail, profile, context)` gains `profile: Option<&Self::Profile>`:
   the profile row `lock_profile_in` locked for a deferred delivery's admission — a password
