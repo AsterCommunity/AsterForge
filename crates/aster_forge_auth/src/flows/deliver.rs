@@ -186,12 +186,13 @@ fn still_named(identifier: &LoginIdentifier, account: &Account) -> bool {
 impl<H: AccountHooks> Inner<H> {
     /// The product's admission of the account `held` locks for `flow`
     /// ([`Need::Admits`](crate::accounts::lifecycle::Need::Admits)): its profile locked
-    /// (`lock_profile_in`; none refuses), then `admits_in`.
+    /// (`lock_profile_in`; none refuses), then `admits_in`. The profile comes back with the
+    /// permission, for [`Self::flow_mail`] to compose the flow's mail with.
     pub(super) async fn admission_in(
         &self,
         held: &Held<'_>,
         flow: MailFlow,
-    ) -> Result<Permission, FlowError<H::Error>> {
+    ) -> Result<(Permission, Option<H::Profile>), FlowError<H::Error>> {
         let (txn, account) = (held.auth().transaction(), held.account());
         let Some(profile) = self
             .hooks
@@ -199,18 +200,21 @@ impl<H: AccountHooks> Inner<H> {
             .await
             .map_err(FlowError::Hook)?
         else {
-            return Ok(Permission::Refused);
+            return Ok((Permission::Refused, None));
         };
         let admitted = self
             .hooks
             .admits_in(txn, account, &profile, flow)
             .await
             .map_err(FlowError::Hook)?;
-        Ok(if admitted {
-            Permission::Allowed
-        } else {
-            Permission::Refused
-        })
+        Ok((
+            if admitted {
+                Permission::Allowed
+            } else {
+                Permission::Refused
+            },
+            Some(profile),
+        ))
     }
 
     /// Runs `request` to its end, retrying a transaction a deadlock rolled back up to three times,
@@ -351,10 +355,13 @@ impl<H: AccountHooks> Inner<H> {
             admitted: None,
         };
         progress.reach(Stage::Profile);
+        let mut profile = None;
         let decision = loop {
             match lifecycle::next(state, &mut event) {
                 Decision::Need(Need::Admits(ask)) => {
-                    ask.answer(self.admission_in(&held, flow).await?);
+                    let (admitted, locked) = self.admission_in(&held, flow).await?;
+                    profile = locked;
+                    ask.answer(admitted);
                 }
                 decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
                     break decision;
@@ -377,13 +384,14 @@ impl<H: AccountHooks> Inner<H> {
                     flow,
                     &flow_link,
                     &request.origin,
+                    profile.as_ref(),
                     &request.context,
                     progress,
                 )
                 .await?
             }
             None => {
-                self.notice_in(held, policy, &request.context, progress)
+                self.notice_in(held, policy, profile.as_ref(), &request.context, progress)
                     .await?
             }
         };
@@ -399,6 +407,7 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         held: Held<'_>,
         policy: &FlowPolicy,
+        profile: Option<&H::Profile>,
         context: &H::Context,
         progress: &Progress,
     ) -> Result<Option<Mailing>, FlowError<H::Error>> {
@@ -433,6 +442,7 @@ impl<H: AccountHooks> Inner<H> {
         self.queue_mail_and_audit(
             &token,
             &mail,
+            profile,
             AccountEvent::AddressTakenNoticed,
             context,
             Some(progress),
@@ -446,12 +456,17 @@ impl<H: AccountHooks> Inner<H> {
     /// Plans the link of `flow`, takes its allowance (a repeat's or a new link's) for the held
     /// account, writes the link, and queues its mail and audit. `None` when the allowance is used
     /// up, with nothing written; else whether the live link was mailed again.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one delivery carries the held account, its flow, its link, the origin, the profile it locked, the request's context and the deadline's progress"
+    )]
     async fn mail_link_in(
         &self,
         held: Held<'_>,
         flow: MailFlow,
         flow_link: &FlowLink<'_>,
         origin: &PublicOrigin,
+        profile: Option<&H::Profile>,
         context: &H::Context,
         progress: &Progress,
     ) -> Result<Option<Mailing>, FlowError<H::Error>> {
@@ -495,17 +510,26 @@ impl<H: AccountHooks> Inner<H> {
             mailing,
             key: &key,
         });
-        self.queue_mail_and_audit(&token, &mail, flow.event(), context, Some(progress))
-            .await?;
+        self.queue_mail_and_audit(
+            &token,
+            &mail,
+            profile,
+            flow.event(),
+            context,
+            Some(progress),
+        )
+        .await?;
         Ok(Some(mailing))
     }
 
     /// The mail's outbox row and its audit row (`event`), composed by the product and written by
-    /// Forge in the delivery's transaction, under the delivery's own key.
+    /// Forge in the delivery's transaction, under the delivery's own key. `profile` is the
+    /// product's profile row the delivery locked for its admission, when it did.
     pub(super) async fn queue_mail_and_audit<S>(
         &self,
         held: &Held<'_, S>,
         mail: &FlowMail<'_>,
+        profile: Option<&H::Profile>,
         event: AccountEvent,
         context: &H::Context,
         progress: Option<&Progress>,
@@ -513,7 +537,8 @@ impl<H: AccountHooks> Inner<H> {
         if let Some(progress) = progress {
             progress.reach(Stage::Mail);
         }
-        self.queue_mail_in(held.auth(), mail, context).await?;
+        self.queue_mail_in(held.auth(), mail, profile, context)
+            .await?;
         if let Some(progress) = progress {
             progress.reach(Stage::Audit);
         }
@@ -537,16 +562,19 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// The mail's outbox row, composed by the product and written by Forge in `txn`, under the
-    /// mail's own key and to the account's address as read under its lock.
+    /// mail's own key and to the account's address as read under its lock. `profile` is the
+    /// product's profile row the delivery locked for its admission, when it did; a mail composed
+    /// outside such a delivery gets `None`.
     pub(super) async fn queue_mail_in<S, W: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, S, W>,
         mail: &FlowMail<'_>,
+        profile: Option<&H::Profile>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         let outbox_row = self
             .hooks
-            .flow_mail(mail, context)
+            .flow_mail(mail, profile, context)
             .map_err(FlowError::Hook)?;
         // Forge's, whatever the product composed: the mail's own key, its recipient (the
         // account's address as read under its lock, or the address the mail names), and the

@@ -309,7 +309,9 @@ impl<H: AccountHooks> Inner<H> {
         let decision = loop {
             match lifecycle::next(state, &mut event) {
                 Decision::Need(Need::Admits(ask)) => {
-                    ask.answer(self.admission_in(&held, MailFlow::PasswordReset).await?);
+                    // The reset's own notice is composed by the executor, outside this answer.
+                    let (admitted, _) = self.admission_in(&held, MailFlow::PasswordReset).await?;
+                    ask.answer(admitted);
                 }
                 decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
                     break decision;

@@ -5,6 +5,9 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_auth::flows::PasswordReset;
+
+use super::reset::{confirm_reset, reset_link};
 use super::*;
 
 /// A password reset mails a link to an account awaiting activation, unchecked, assumed or
@@ -179,6 +182,45 @@ pub(super) async fn the_allowance_of_new_links_and_repeats(backend: Backend) {
         world.reset_slots(1).await,
         3,
         "one new-link slot and two repeat slots"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The delivery composes its mail with the profile its admission locked, and a mail composed
+/// outside a delivery — the "password changed" notice of the reset's confirmation — with `None`:
+/// the product greets a delivery's mail by the profile and falls back for the rest.
+pub(super) async fn a_delivery_composes_with_its_profile_and_a_notice_without(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "proven", "active").await;
+    let link = reset_link(&world, "user1@example.com").await;
+    assert_eq!(
+        world
+            .hooks
+            .0
+            .mail_profiles
+            .lock()
+            .expect("profiles")
+            .clone(),
+        [true],
+        "the delivery composed the link with the profile its admission locked"
+    );
+    let (flows, _worker) = world.flows();
+    assert!(matches!(
+        confirm_reset(&flows, &link, "a brand new password").await,
+        PasswordReset::Reset(_)
+    ));
+    assert_eq!(
+        world
+            .hooks
+            .0
+            .mail_profiles
+            .lock()
+            .expect("profiles")
+            .clone(),
+        [true, false],
+        "the reset's own notice is composed with no profile"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;

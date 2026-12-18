@@ -78,7 +78,12 @@ impl AccountHooks for NoEmailCodes {
         std::future::ready(Ok(false))
     }
 
-    fn flow_mail(&self, _mail: &FlowMail<'_>, _context: &()) -> Result<MailOutboxCreate, Never> {
+    fn flow_mail(
+        &self,
+        _mail: &FlowMail<'_>,
+        _profile: Option<&()>,
+        _context: &(),
+    ) -> Result<MailOutboxCreate, Never> {
         unreachable!("{UNREACHABLE}")
     }
 

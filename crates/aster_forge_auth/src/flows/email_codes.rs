@@ -188,7 +188,10 @@ impl<H: AccountHooks> AccountFlows<H> {
             expires_at: issued.expires_at(),
             key: &key,
         });
-        inner.queue_mail_in(token.auth(), &mail, context).await?;
+        // A sign-in's code is composed outside a delivery: no profile.
+        inner
+            .queue_mail_in(token.auth(), &mail, None, context)
+            .await?;
         inner
             .audit_in(
                 token.auth(),

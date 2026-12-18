@@ -583,9 +583,11 @@ pub enum AdminRequest<'a> {
 /// read the product's rows, in the transaction; then, after the allowance
 /// and the link, [`Self::flow_mail`] and [`Self::flow_audit`] compose the outbox row and the
 /// audit row (unless the product's audit scope declines it), which Forge writes in the same
-/// transaction (`aster_forge_mail` and `aster_forge_audit`). The activation writes its events
-/// ([`AccountEvent::Activated`], a refusal, a wrong password) the same way, in its own
-/// transaction. The compose hooks are synchronous and get no transaction: they cannot wait on
+/// transaction (`aster_forge_mail` and `aster_forge_audit`). [`Self::flow_mail`] receives the
+/// profile the delivery locked, so the mail can greet by it and name its envelope recipient;
+/// every mail composed outside a delivery gets [`Self::flow_mail`]'s `None`. The activation
+/// writes its events ([`AccountEvent::Activated`], a refusal, a wrong password) the same way, in
+/// its own transaction. The compose hooks are synchronous and get no transaction: they cannot wait on
 /// anything, so a mail is never sent from inside the delivery. The reading hooks can; keep them to
 /// the product's own rows: the whole delivery must end within the policy's
 /// [`DeliveryDeadline`](super::DeliveryDeadline), or it is rolled back and dropped.
@@ -640,12 +642,21 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// its lock, whatever the product composed, so a mail never goes to another address and a
     /// repeat is never taken for a mail already queued.
     ///
+    /// `profile` is the product's profile row [`Self::lock_profile_in`] locked for the mail's
+    /// delivery, the same row [`Self::admits_in`] judged, when the mail is a deferred delivery's:
+    /// a password reset or activation link mailed again (a registration's activation mail arrives
+    /// the same way), or a taken-address notice. Every other mail is composed outside a delivery
+    /// that locks a profile and gets `None` — an email change's link and notices, the notices of
+    /// changes, a sign-in's email code, the external mail step and its linked notice, an
+    /// invitation — and names its recipient by the account's username, or not at all.
+    ///
     /// # Errors
     ///
     /// The product's error, when it cannot compose the mail; the delivery rolls back.
     fn flow_mail(
         &self,
         mail: &FlowMail<'_>,
+        profile: Option<&Self::Profile>,
         context: &Self::Context,
     ) -> Result<MailOutboxCreate, Self::Error>;
 

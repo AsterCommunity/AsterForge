@@ -290,7 +290,9 @@ impl<H: AccountHooks> Inner<H> {
         let decision = loop {
             match lifecycle::next(state, &mut event) {
                 Decision::Need(Need::Admits(ask)) => {
-                    ask.answer(self.admission_in(&held, MailFlow::Activation).await?);
+                    // The activation composes no mail; its profile has served the admission.
+                    let (admitted, _) = self.admission_in(&held, MailFlow::Activation).await?;
+                    ask.answer(admitted);
                 }
                 decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
                     break decision;

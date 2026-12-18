@@ -498,7 +498,9 @@ impl<H: AccountHooks> Inner<H> {
                 to: address.as_str(),
                 key: &key,
             });
-            self.queue_mail_in(linking.auth(), &notice, context).await?;
+            // The change is composed in its request's transaction, outside a delivery: no profile.
+            self.queue_mail_in(linking.auth(), &notice, None, context)
+                .await?;
         } else if address_open {
             let mail = FlowMail::Link(LinkMail {
                 flow: MailFlow::EmailChange,
@@ -510,7 +512,8 @@ impl<H: AccountHooks> Inner<H> {
                 mailing: link.mailing(),
                 key: &key,
             });
-            self.queue_mail_in(linking.auth(), &mail, context).await?;
+            self.queue_mail_in(linking.auth(), &mail, None, context)
+                .await?;
         }
         self.audit_in(
             linking.auth(),

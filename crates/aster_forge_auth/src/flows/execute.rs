@@ -261,7 +261,9 @@ impl<H: AccountHooks> Inner<H> {
                                 key: &key,
                             }),
                         };
-                        self.queue_mail_in(identity.auth(), &mail, context).await?;
+                        // The notices of changes are composed outside a delivery: no profile.
+                        self.queue_mail_in(identity.auth(), &mail, None, context)
+                            .await?;
                         mailed = true;
                     }
                     let entry = FlowAudit {
