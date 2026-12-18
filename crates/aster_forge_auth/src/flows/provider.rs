@@ -87,6 +87,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let Some(Write::Create {
             standing: Standing::Assumed,
             must_change_password,
+            status,
         }) = transition.effects.writes.first().copied()
         else {
             return Err(FlowError::LifecycleMismatch);
@@ -103,6 +104,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             password: None,
             standing: RowStanding::Assumed,
             must_change_password,
+            status,
         };
         let mut held = match inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => created.into_held(),

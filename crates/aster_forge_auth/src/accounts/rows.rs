@@ -336,7 +336,7 @@ fn new_row(
         email_proven_at: Set(None),
         pending_email: Set(None),
         password_hash: Set(new.password.map(|hash| hash.as_str().to_owned())),
-        status: Set(AccountStatus::Active.as_str().to_owned()),
+        status: Set(new.status.as_str().to_owned()),
         must_change_password: Set(new.must_change_password),
         session_version: Set(1),
         deleted_at: Set(None),
@@ -416,7 +416,7 @@ async fn stamp_new(
         username: new.username.as_str().to_owned(),
         email: new.email.as_str().to_owned(),
         standing: EmailStanding::from(new.standing),
-        status: AccountStatus::Active,
+        status: new.status,
         password: Password::of(new.password).with_change(if new.must_change_password {
             PasswordChangeDue::Required
         } else {

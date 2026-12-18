@@ -22,6 +22,13 @@ enum Made {
     Refused,
 }
 
+/// The creation's password-change due flag and initial status.
+#[derive(Clone, Copy)]
+struct Creation {
+    due: PasswordChangeDue,
+    status: AccountStatus,
+}
+
 /// Creates `username` (`email`, password [`PASSWORD`]) as `actor`, in its own transaction.
 async fn create(
     world: &World,
@@ -31,6 +38,32 @@ async fn create(
     username: &str,
     email: &str,
     due: PasswordChangeDue,
+) -> Result<Made, FlowError<HookFailed>> {
+    create_as(
+        world,
+        flows,
+        actor,
+        recency,
+        username,
+        email,
+        Creation {
+            due,
+            status: AccountStatus::Active,
+        },
+    )
+    .await
+}
+
+/// Creates `username` (`email`, password [`PASSWORD`]) as `actor` with `creation`'s due flag
+/// and initial status, in its own transaction.
+async fn create_as(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    actor: &Actor<'_>,
+    recency: Recency,
+    username: &str,
+    email: &str,
+    creation: Creation,
 ) -> Result<Made, FlowError<HookFailed>> {
     let username = UsernamePolicy::ASCII_4_TO_16
         .parse(username)
@@ -44,7 +77,8 @@ async fn create(
             password: &aster_forge_auth::accounts::test_support::new_password_hash(
                 password.clone(),
             ),
-            must_change_password: due == PasswordChangeDue::Required,
+            must_change_password: creation.due == PasswordChangeDue::Required,
+            status: creation.status,
         };
         Ok::<_, FlowError<HookFailed>>(
             match flows
@@ -169,6 +203,81 @@ pub(super) async fn the_command_line_creates_an_assumed_account(backend: Backend
         panic!("dave is new");
     };
     assert!(!dave.must_change_password(), "no change due");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The command line creates a disabled account in its one creation transaction: it comes back
+/// disabled and cannot sign in. A second creation with its username or address writes nothing.
+pub(super) async fn the_command_line_creates_a_disabled_account(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let Made::New(carol, locked) = create_as(
+        &world,
+        &flows,
+        &Actor::Offline,
+        Recency::Any,
+        "carol",
+        "carol@example.com",
+        Creation {
+            due: PasswordChangeDue::Waived,
+            status: AccountStatus::Disabled,
+        },
+    )
+    .await
+    .expect("created") else {
+        panic!("carol is new");
+    };
+    assert!(locked, "the returned lock names the new account");
+    assert_eq!(carol.status(), AccountStatus::Disabled);
+    assert_eq!(carol.standing(), EmailStanding::Assumed);
+    assert!(carol.has_password());
+    assert!(!carol.may_sign_in(), "a disabled account may not sign in");
+    assert_eq!(
+        find(&world, "carol").await,
+        Some(carol.clone()),
+        "committed as disabled"
+    );
+    assert!(
+        !signs_in(&world, "carol", PASSWORD).await,
+        "password sign-in refuses a disabled account"
+    );
+    let taken_name = create_as(
+        &world,
+        &flows,
+        &Actor::Offline,
+        Recency::Any,
+        "carol",
+        "other@example.com",
+        Creation {
+            due: PasswordChangeDue::Waived,
+            status: AccountStatus::Disabled,
+        },
+    )
+    .await
+    .expect("answered");
+    assert!(matches!(taken_name, Made::UsernameTaken), "{taken_name:?}");
+    let taken_address = create_as(
+        &world,
+        &flows,
+        &Actor::Offline,
+        Recency::Any,
+        "dave",
+        "carol@example.com",
+        Creation {
+            due: PasswordChangeDue::Waived,
+            status: AccountStatus::Disabled,
+        },
+    )
+    .await
+    .expect("answered");
+    assert!(
+        matches!(taken_address, Made::EmailTaken),
+        "{taken_address:?}"
+    );
+    assert_eq!(rows(&world).await.0, 1, "carol only");
+    assert_eq!(find(&world, "dave").await, None);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -755,6 +864,7 @@ async fn create_on(
                 password.clone(),
             ),
             must_change_password: false,
+            status: aster_forge_auth::accounts::AccountStatus::Active,
         };
         Ok::<_, FlowError<HookFailed>>(
             match flows

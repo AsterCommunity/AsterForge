@@ -339,6 +339,7 @@ fn new_account<'a>(
         email,
         password,
         must_change_password: false,
+        status: crate::accounts::AccountStatus::Active,
     }
 }
 

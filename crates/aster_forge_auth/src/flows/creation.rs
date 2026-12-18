@@ -21,9 +21,9 @@ use crate::stage::{NoAccount, Open};
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// Creates the account `new` describes in the product's transaction (`auth`, before any
-    /// other statement but the product's own earlier locks), which the product commits: active,
-    /// its address assumed (an administrator can waive the proof of an address, not supply it),
-    /// with `new.password`, a change of it due when `new.must_change_password`.
+    /// other statement but the product's own earlier locks), which the product commits: with
+    /// `new.status`, its address assumed (an administrator can waive the proof of an address,
+    /// not supply it), with `new.password`, a change of it due when `new.must_change_password`.
     ///
     /// 1. Refused while password sign-in is off, before anything, as
     ///    [`Self::register_in`] is: [`FlowError::Disabled`].
@@ -135,6 +135,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     Write::Create {
                         standing: Standing::Assumed,
                         must_change_password,
+                        status,
                     },
                 ] = transition.effects.writes.as_slice()
                 else {
@@ -143,6 +144,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 transition.effects.writes.clear();
                 let row = NewRow {
                     must_change_password,
+                    status,
                     ..NewRow::from(new)
                 };
                 let created = match inner.accounts.create_row(auth, row).await? {

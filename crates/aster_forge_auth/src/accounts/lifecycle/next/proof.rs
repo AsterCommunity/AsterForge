@@ -81,6 +81,7 @@ fn create_through_provider<'e>(standing: Standing, display_name: Option<&str>) -
     let mut writes = vec![Write::Create {
         standing: Standing::Assumed,
         must_change_password: false,
+        status: AccountStatus::Active,
     }];
     if standing == Standing::Proven {
         writes.push(Write::Prove);

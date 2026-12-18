@@ -139,17 +139,21 @@ async fn inputs() -> Inputs {
     }
 }
 
-/// Every creation: with and without a password change due.
+/// Every creation: each status, with and without a password change due.
 fn creations(inputs: &Inputs) -> Vec<NewAccount<'_>> {
-    [false, true]
-        .into_iter()
-        .map(|must_change_password| NewAccount {
-            username: &inputs.username,
-            email: &inputs.address,
-            password: &inputs.password,
-            must_change_password,
-        })
-        .collect()
+    let mut creations = Vec::new();
+    for status in [AccountStatus::Active, AccountStatus::Disabled] {
+        for must_change_password in [false, true] {
+            creations.push(NewAccount {
+                username: &inputs.username,
+                email: &inputs.address,
+                password: &inputs.password,
+                must_change_password,
+                status,
+            });
+        }
+    }
+    creations
 }
 
 /// Every administrative change.
@@ -689,6 +693,7 @@ async fn stay_at_stage_refuses_every_stage_bound_effect() {
                 Write::Create {
                     standing: Standing::Assumed,
                     must_change_password: false,
+                    status: AccountStatus::Active,
                 },
             );
         }),

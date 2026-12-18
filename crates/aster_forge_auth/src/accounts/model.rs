@@ -111,6 +111,9 @@ pub struct NewAccount<'a> {
     pub password: &'a NewPasswordHash,
     /// Whether the user has to choose a new password first (an administrator set this one).
     pub must_change_password: bool,
+    /// The status the account is created with. A disabled account starts disabled and cannot
+    /// sign in; no second administrative update is needed.
+    pub status: AccountStatus,
 }
 
 /// The row `AccountStore` inserts: an administrator's [`NewAccount`], a registration (the account
@@ -122,6 +125,7 @@ pub(crate) struct NewRow<'a> {
     pub(crate) password: Option<&'a PasswordHash>,
     pub(crate) standing: RowStanding,
     pub(crate) must_change_password: bool,
+    pub(crate) status: AccountStatus,
 }
 
 impl<'a> From<NewAccount<'a>> for NewRow<'a> {
@@ -132,6 +136,7 @@ impl<'a> From<NewAccount<'a>> for NewRow<'a> {
             password: Some(new.password.hash()),
             standing: RowStanding::Assumed,
             must_change_password: new.must_change_password,
+            status: new.status,
         }
     }
 }

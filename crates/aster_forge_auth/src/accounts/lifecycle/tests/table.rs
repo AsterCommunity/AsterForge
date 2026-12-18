@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 
 use super::super::*;
 use super::Inputs;
-use crate::accounts::NewAccount;
+use crate::accounts::{AccountStatus, NewAccount};
 
 const START: &str = "<!-- lifecycle-table:start -->";
 const END: &str = "<!-- lifecycle-table:end -->";
@@ -122,13 +122,15 @@ fn events<'a>(
     let mut events: Vec<Row<'a>> = creations
         .iter()
         .map(|new| {
-            let title = if new.must_change_password {
-                "Create, a password change due"
-            } else {
-                "Create"
-            };
+            let mut title = String::from("Create");
+            if new.status == AccountStatus::Disabled {
+                title.push_str(", disabled");
+            }
+            if new.must_change_password {
+                title.push_str(", a password change due");
+            }
             (
-                title.to_owned(),
+                title,
                 Event::Create { new, allowed: None },
                 Answers::allowed(),
             )
@@ -710,7 +712,10 @@ fn write_name(write: &Write<'_>) -> String {
         Write::Create {
             standing,
             must_change_password,
-        } => format!("Create({standing:?}, must_change_password: {must_change_password})"),
+            status,
+        } => format!(
+            "Create({standing:?}, must_change_password: {must_change_password}, status: {status:?})"
+        ),
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
         Write::Password(_) => "Password".to_owned(),
         Write::Reset(_) => "Reset".to_owned(),

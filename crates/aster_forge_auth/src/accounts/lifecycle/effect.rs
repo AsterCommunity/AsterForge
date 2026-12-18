@@ -171,14 +171,16 @@ pub enum Purpose {
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
-    /// The account's row inserted, active, with the creation's name, address and password: the
-    /// first write of a creation, which gives the lock every later one takes.
+    /// The account's row inserted, with the creation's name, address, password and initial
+    /// status: the first write of a creation, which gives the lock every later one takes.
     Create {
         /// The standing it is inserted with: assumed, or awaiting activation in a window that
         /// runs (a registration that mails its activation).
         standing: Standing,
         /// Whether a change of the password is due (`Temporary`), or not (`Set`).
         must_change_password: bool,
+        /// Whether the account is active or disabled at creation.
+        status: AccountStatus,
     },
     /// A password change made due or waived: the password becomes `to`, which differs from it
     /// only in whether a change is due (`Temporary` or `NoneMustChange` when required, `Set` or

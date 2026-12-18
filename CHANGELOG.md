@@ -2358,6 +2358,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Create a disabled account in one transaction (breaking, `aster_forge_auth`, #883)** —
+  `NewAccount` gains `status: AccountStatus`. `AccountFlows::create_account_in` inserts the
+  account with that status through `lifecycle::next` and `Write::Create`; a disabled account
+  no longer has to be created active and disabled by a second update. Registrations, invitations
+  and provider-created accounts still pass `AccountStatus::Active`. Existing `NewAccount`
+  callers add `status`; no second creation entry point or compatibility shim is added.
+
 - **`TotpImport::check` runs in the upgrade preflight (breaking, `aster_forge_auth`, #880)** —
   - `check(&PreflightConnection, &AccountImport, &[ImportedTotp]) -> Result<TotpImportCheck,
     TotpImportError>` replaces `check(&SchemaManager, &[ImportedTotp]) ->

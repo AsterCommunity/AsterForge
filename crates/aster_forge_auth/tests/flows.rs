@@ -706,6 +706,7 @@ database_support::backend_tests! {
         a_name_is_freed_alike_behind_a_backlog,
         a_hold_taken_while_placeholders_go_survives,
         the_command_line_creates_an_assumed_account,
+        the_command_line_creates_a_disabled_account,
         the_administrator_is_judged_and_audited,
         the_product_chooses_the_recency_of_the_sign_in,
         password_sign_in_off_refuses_a_creation,
@@ -889,8 +890,9 @@ use creation::{
 };
 use creation::{
     a_refused_creation_writes_no_account, password_sign_in_off_refuses_a_creation,
-    the_administrator_is_judged_and_audited, the_command_line_creates_an_assumed_account,
-    the_product_chooses_the_recency_of_the_sign_in, the_product_decides_who_may_create,
+    the_administrator_is_judged_and_audited, the_command_line_creates_a_disabled_account,
+    the_command_line_creates_an_assumed_account, the_product_chooses_the_recency_of_the_sign_in,
+    the_product_decides_who_may_create,
 };
 use deletion::{
     a_deletion_leaves_nothing_that_reaches_the_account, a_kept_name_is_released_on_demand,

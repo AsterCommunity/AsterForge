@@ -366,6 +366,7 @@ pub(super) async fn a_non_ascii_password_upgrades_its_row(backend: Backend) {
                 hash(password).await,
             ),
             must_change_password: false,
+            status: aster_forge_auth::accounts::AccountStatus::Active,
         },
     )
     .await

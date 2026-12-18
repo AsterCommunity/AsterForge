@@ -562,6 +562,7 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
                     password.clone(),
                 ),
                 must_change_password: false,
+                status: aster_forge_auth::accounts::AccountStatus::Active,
             },
         )
         .await?;

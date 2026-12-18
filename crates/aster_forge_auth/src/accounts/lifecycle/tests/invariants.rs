@@ -427,6 +427,7 @@ fn provider_creation_invariants(
     let mut writes = vec![Write::Create {
         standing: Standing::Assumed,
         must_change_password: false,
+        status: AccountStatus::Active,
     }];
     if authoritative {
         writes.push(Write::Prove);
@@ -752,6 +753,7 @@ fn registration_invariants(
             writes: vec![Write::Create {
                 standing: after.standing,
                 must_change_password: false,
+                status: AccountStatus::Active,
             }],
             ..Effects::default()
         },
@@ -760,9 +762,9 @@ fn registration_invariants(
     );
 }
 
-/// A creation: from no account only, to one that may sign in with the password it was given,
-/// whose address nobody proved, with nothing pending; its one write is the insert, its one audit
-/// the creation, and no notice.
+/// A creation: from no account only, to an account with the requested status whose address
+/// nobody proved, with the password it was given and nothing pending; its one write is the
+/// insert with that status, its one audit the creation, and no notice.
 fn creation_invariants(
     state: State,
     new: &NewAccount<'_>,
@@ -773,7 +775,13 @@ fn creation_invariants(
     let State::Live(after) = transition.state else {
         panic!("a creation makes a live account: {}", context());
     };
-    assert!(after.may_sign_in(), "{}", context());
+    assert_eq!(after.status, new.status, "{}", context());
+    assert_eq!(
+        after.may_sign_in(),
+        new.status == AccountStatus::Active,
+        "{}",
+        context()
+    );
     assert_eq!(after.standing, Standing::Assumed, "{}", context());
     assert_eq!(after.email_change, EmailChange::None, "{}", context());
     assert_eq!(after.access_review, AccessReview::Done, "{}", context());
@@ -790,6 +798,7 @@ fn creation_invariants(
             writes: vec![Write::Create {
                 standing: Standing::Assumed,
                 must_change_password: new.must_change_password,
+                status: new.status,
             }],
             audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
             ..Effects::default()
@@ -819,6 +828,7 @@ fn acceptance_invariants(state: State, transition: &Transition<'_>, context: &dy
                 Write::Create {
                     standing: Standing::Assumed,
                     must_change_password: false,
+                    status: AccountStatus::Active,
                 },
                 Write::Prove,
             ],

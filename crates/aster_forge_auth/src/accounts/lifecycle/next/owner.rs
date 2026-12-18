@@ -97,6 +97,7 @@ fn register<'e, 'a>(standing: Standing) -> Decision<'e, 'a> {
             writes: vec![Write::Create {
                 standing,
                 must_change_password: false,
+                status: AccountStatus::Active,
             }],
             ..Effects::default()
         },
