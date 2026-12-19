@@ -95,6 +95,8 @@ Good-faith research that follows this policy helps the project. Activity that ha
 
 Published security advisories are listed at [GitHub Security Advisories](https://github.com/AsterCommunity/AsterForge/security/advisories).
 
+The same advisories are mirrored, with OSV records for tooling, in the central [AsterCommunity security advisories](https://github.com/AsterCommunity/security-advisories) repository.
+
 ## Security Updates
 
 Security fixes land on `master`. Products that consume Forge pick them up by bumping the pinned revision in their workspace `Cargo.toml`; release notes and advisories name the fixed revision. Once crates.io releases begin, updates arrive as normal releases and advisories name the patched crate versions.
