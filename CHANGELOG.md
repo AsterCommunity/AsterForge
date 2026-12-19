@@ -2382,6 +2382,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- Upgrade `fuser` to 0.21.0 and `testcontainers` to 0.29 (with bollard 0.22), plus the
+  compatible-range refresh pulled in alongside (`actix-web` 4.24, `actix-service` 2.1,
+  `chrono` 0.4.46, `cookie` 0.18.4, `lettre` 0.11.26, `process-wrap` 11.1, `rand` 0.10.5,
+  `redis` 1.8.5, `rustls` 0.23.49, `serde` 1.0.230, `tracing` 0.1.45, `roxmltree` 0.21.3,
+  `toml_edit` 0.25.22). No Forge API changes: the one `fuser` break
+  `aster_forge_cloud_files_linux` touches is `Filesystem::destroy()` taking `&self` (fuser
+  0.20), and the `testcontainers` 0.29 breaks (blocking pause, copy sources, network
+  attachments, the bollard 0.22 types and error variants) all fall outside the APIs
+  `aster_forge_test` and the container tests use. rustls 0.23.49 deprecates
+  `ClientConfig::builder()`; the two `aster_forge_tls` tests that pin the process-default
+  provider behavior redis-rs relies on keep calling it under `#[expect(deprecated)]`.
+
 - **`parse_single_string_enum_selection` drops the legacy single-item array form (breaking,
   `aster_forge_config`, #886)** — the helper only parses the plain string form (trimmed); a value
   in any other shape, `["quality"]` included, reaches the product's `parse` as-is and is refused

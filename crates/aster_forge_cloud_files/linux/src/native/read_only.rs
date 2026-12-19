@@ -53,7 +53,7 @@ impl<B> Filesystem for LinuxReadOnlyFilesystem<B>
 where
     B: CloudFilesBackend + 'static,
 {
-    fn destroy(&mut self) {
+    fn destroy(&self) {
         self.dispatcher.close();
     }
 

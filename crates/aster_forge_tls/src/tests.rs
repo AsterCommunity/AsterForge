@@ -21,6 +21,10 @@ fn the_error_names_the_fix() {
 /// client config builds without installing one: what redis-rs relies on.
 #[cfg(feature = "aws-lc-rs")]
 #[test]
+#[expect(
+    deprecated,
+    reason = "rustls deprecated the process-default builder in 0.23.49, but redis-rs still builds its config through it: this test pins the behavior its calls rely on"
+)]
 fn the_provider_is_the_process_default() {
     // `builder()` panics when rustls has no unambiguous process default.
     let _config = rustls::ClientConfig::builder()
@@ -31,6 +35,10 @@ fn the_provider_is_the_process_default() {
 /// Nothing is installed: before rustls derives its default, there is none.
 #[cfg(feature = "aws-lc-rs")]
 #[test]
+#[expect(
+    deprecated,
+    reason = "rustls deprecated the process-default builder in 0.23.49, but redis-rs still builds its config through it: this test pins the install-on-first-build behavior its calls rely on"
+)]
 fn nothing_installs_a_provider() {
     // Its own process: other tests in this binary derive the default.
     if std::env::var_os("ASTER_FORGE_TLS_FRESH_PROCESS").is_none() {
