@@ -221,8 +221,13 @@ pub enum Write<'a> {
     /// The access review is done.
     FinishAccessReview,
     /// The address proven now: its mailbox confirmed it (an activation or invitation link, an
-    /// email code to an assumed address, a provider's verified address).
+    /// email code to an assumed address, a provider's verified address), or an administrator
+    /// asserted it ([`AdminChange::Prove`](super::event::AdminChange::Prove)).
     Prove,
+    /// The address's proof withdrawn by an administrator
+    /// ([`AdminChange::Unprove`](super::event::AdminChange::Unprove)): unchecked, the time of
+    /// the proof cleared, the registration window (gone for a proven account) cleared again.
+    Unprove,
 }
 
 /// The standing a new address gets.

@@ -734,7 +734,7 @@ AsterYggdrasil（`accounts` + `external` + `invitations`，#828）实现 12 个�
 
 ### 管理员操作（`flows`）
 
-- **唯一入口**：`AccountFlows::administer_in(held, &[AdminChange], ctx)`，一批变更全有或全无（47，2026-12-10）：产品原来一次请求改多个字段（Drive 和 Ygg 的管理员 PATCH），现在一次调用。`held` 来自 `AccountStore::lock_for_admin`（操作者和目标按 id 顺序加锁，操作者的会话在锁下判断；产品为这批变更选 recency，比如含临时密码时用 `Recent`），在产品自己的事务里执行，由产品提交。同一种变更出现两次，或停用和临时密码同在一批，在做任何事之前就拒绝（`FlowError::ConflictingChanges`，产品的 bug）。先对每项变更问 `may_administer_in`，有一项被拒就整批拒绝；然后按固定顺序（状态、激活、改名、改邮箱、临时密码、是否要求改密码 `PasswordChange`、第二因子、结束会话）在任何写入之前做完所有检查，每项检查读的是前面变更之后的账号（所以同一批里可以先激活再改名），被拒、名字被占用或待激活时什么都不写；最后按这个顺序写入，会话版本只加一次，每项变更各自写通知和审计。返回 `Administered`：锁推进到锁序的最后一段、整批的结果（`AdminOutcome::{Done, NothingToDo, UsernameTaken, AwaitsActivation, Refused}`）、写入了哪些变更（`done()`）、是否写了通知邮件（`mailed()` 为真时，产品在提交之后唤醒发件箱 consumer）。产品自己的列（角色、配额）在同一把锁下写，只在结果不是拒绝时写；Drive 的"不能把最后一个管理员降级"不是 `AdminChange`，也在这里、同一把锁下判断。没有别的公开写入口。
+- **唯一入口**：`AccountFlows::administer_in(held, &[AdminChange], ctx)`，一批变更全有或全无（47，2026-12-10）：产品原来一次请求改多个字段（Drive 和 Ygg 的管理员 PATCH），现在一次调用。`held` 来自 `AccountStore::lock_for_admin`（操作者和目标按 id 顺序加锁，操作者的会话在锁下判断；产品为这批变更选 recency，比如含临时密码时用 `Recent`），在产品自己的事务里执行，由产品提交。同一种变更出现两次，或停用和临时密码同在一批，或 prove/unprove 与激活、改邮箱同在一批（一次保存里对同一个 standing 的两个决定），在做任何事之前就拒绝（`FlowError::ConflictingChanges`，产品的 bug）。先对每项变更问 `may_administer_in`，有一项被拒就整批拒绝；然后按固定顺序（状态、激活、email standing、改名、改邮箱、临时密码、是否要求改密码 `PasswordChange`、第二因子、结束会话）在任何写入之前做完所有检查，每项检查读的是前面变更之后的账号（所以同一批里可以先激活再改名），被拒、名字被占用或待激活时什么都不写；最后按这个顺序写入，会话版本只加一次，每项变更各自写通知和审计。返回 `Administered`：锁推进到锁序的最后一段、整批的结果（`AdminOutcome::{Done, NothingToDo, UsernameTaken, AwaitsActivation, Refused}`）、写入了哪些变更（`done()`）、是否写了通知邮件（`mailed()` 为真时，产品在提交之后唤醒发件箱 consumer）。产品自己的列（角色、配额）在同一把锁下写，只在结果不是拒绝时写；Drive 的"不能把最后一个管理员降级"不是 `AdminChange`，也在这里、同一把锁下判断。没有别的公开写入口。
 - **产品的决定**：`may_administer_in(txn, actor, request)`（异步，没有默认实现，#721：一个 hook 代替原来的三个）对管理员的每一种请求问一次：`AdminRequest::{Create { new }, Change { target, change }, Delete { target }, ReleaseName { target }, Invite { email }}`，产品用一个 `match` 写一次自己的规则（撤销邀请不问：它只收回访问）。它在操作者的锁下运行（会话已在锁下判断过；命令行没有锁），变更、删除和释放名字时也在目标的锁下（两者按 id 升序）。`txn` 是 `TransactionRef`，只给产品自己的 SQL：按 id 读操作者和目标的 profile 行（角色），按 id 升序加锁，做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额；账号行只经 `AccountStore` 的普通读（`find_many_in`）读，不加锁。`actor` 是 `AdminActor::{Account(id), Offline}`（服务器命令行是 `Offline`）。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `Permission::Refused`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
 - **各项变更**：
   - `PasswordChange(PasswordChangeDue::Required)`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。已经要求改密码时照样写一次、照样结束会话。
@@ -743,6 +743,8 @@ AsterYggdrasil（`accounts` + `external` + `invitations`，#828）实现 12 个�
   - `Status(Active | Disabled)`：会话版本加一；停用时结束重置链接，重新启用后之前的链接也不会复活。状态不变时什么都不做。
   - `EndSessions`：会话版本加一（"登出所有设备"）。
   - `Activate`：待激活的账号变成已假定（`Assumed`：管理员可以免掉地址证明，但不能代为证明，设计 §1.3），并离开注册窗口，清理不再删除它。其他账号什么都不做。
+  - `Prove`（#891）：管理员断言地址已证明，任何 standing 都可以（待激活的离开等待和窗口，清理也不再删它；未核实、已假定的照常登录），`email_proven_at` 盖章为现在。已证明时什么都不做。不结束会话，不结束链接，不寄信；证明的后果从写入起生效：此后重置保留免登录的凭据（`reset_credentials`）。断言是产品的判断（`may_administer_in`），Forge 照写。
+  - `Unprove`（#891）：撤回地址的证明，只对已证明的账号（其他什么都不做），落回显式目标 `Unchecked`——绝不是 `AwaitingActivation`（那会把真实账号放进注册窗口清理的删除之下），`email_proven_at` 清掉。建立在被撤回证明上的访问随它停止：会话版本加一、所有会话结束，未用的重置链接和改邮箱链接也结束（还活着的链接会重新证明刚被撤回的地址）。撤回后登录和重置的后果由 standing 的既有单一规则决定（`Unchecked` 可以登录，要停用就在同一批里加 `Status(Disabled)`——但注意 prove/unprove 和激活、改邮箱不能同批，和 `Status` 可以；重置仍可走，会清掉免登录的凭据、再由邮寄的链接重新证明地址）。不寄信。
   - `RemoveSecondFactor`：经 `SecondFactors` 删除 TOTP 和恢复码，会话版本加一，并寄通知。没有第二因子时什么都不做。
   - `Rename(&Username)`：和注册一样先认领新名字（保留也算），再用加锁的读确认别的账号（包括已删除的）没在用；占用时回答 `UsernameTaken`。旧名字从提交起空出，但窗口内激活的账号的保留还在，要到窗口结束才空出。窗口内的待激活账号不改名（它的名字被保留到窗口结束），回答 `AwaitsActivation`，同一批里先 `Activate` 就可以改。
   - `Email(&NormalizedEmail)`（K6）：先用加锁的读确认别的存活账号没在用这个地址，在用时回答 `AdminOutcome::EmailTaken`，什么都不写；否则写新地址，状态变成已假定（`Assumed`：管理员可以免掉证明，不能代为证明；待激活的保持原状），清掉待确认的改邮箱，会话版本加一，结束重置链接和改邮箱链接，给旧地址寄 `FlowMail::EmailChanged` 通知。检查和写入之间被别人抢先写进这个地址（唯一索引拒绝）时整批回滚，回答 `FlowError::AddressTakenMeanwhile`。
@@ -864,9 +866,11 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 账号生命周期（`accounts::lifecycle`，#676）
 
-账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。所有账号流程都走 `next`（#676）：管理员建号（`create_account_in`）、注册（`register_in`）、邀请的接受和外部 provider 建号（从 `Absent` 出发，第一个写入 `Write::Create` 是插入，由流程交给 store 的建号写入，它给出后面写入要的锁）、管理员变更（`administer_in`）、删除账号、释放已删除账号的名字、清理未激活账号、完成访问复核（#689）、自己改密码、重置、激活（包括激活时输错密码的审计 `Event::FailActivation`，和确认激活是同一条规则）、投递排队的邮件、自己改邮箱（请求、取消、确认），以及地址的两种证明：provider 的声明（`Event::ProveThroughProvider`，只证明未核实或已假定的地址，不证明待激活的：结束等待只能靠激活链接、重置或管理员激活）和邮件验证码（`Event::ProveByEmailCode`，写 `ProvenByEmailCode` 审计）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。流程的锁序和执行器的完整执行对不上时（改邮箱请求先占额度、再写待确认地址；静默证明时账号已经在 identity 阶段；provider 建号在插入之后、还要再拿 provider 的锁和流程，完整执行会越过它们），用执行器的 `execute_at` 在流程当前持有的阶段执行：只允许账号行的写入、产品的 hook 和不带通知的审计，任何属于别的阶段的效果（会话、二次因子、额度、链接、清理任务、结束行、`Hook::RemoveCredentials`）在写任何东西之前就是 `LifecycleMismatch`（`Effects::stay_at_stage`）。邮件验证码的第二因子步骤没有执行器（产品直接调用 `MfaStore::second_factor_in`），它先做同一个检查，再按 `next` 写 `Write::Prove`，审计行由 `email_codes_in(&pending, &context)` 在提供验证码时预先让产品组好，只有验证码真的证明了地址才写，时间是写入时审计库的时钟。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
+账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。所有账号流程都走 `next`（#676）：管理员建号（`create_account_in`）、注册（`register_in`）、邀请的接受和外部 provider 建号（从 `Absent` 出发，第一个写入 `Write::Create` 是插入，由流程交给 store 的建号写入，它给出后面写入要的锁）、管理员变更（`administer_in`）、删除账号、释放已删除账号的名字、清理未激活账号、完成访问复核（#689）、自己改密码、重置、激活（包括激活时输错密码的审计 `Event::FailActivation`，和确认激活是同一条规则）、投递排队的邮件、自己改邮箱（请求、取消、确认），以及地址的两种证明：provider 的声明（`Event::ProveThroughProvider`，只证明未核实或已假定的地址，不证明待激活的：结束等待只能靠激活链接、重置、管理员激活或管理员证明）和邮件验证码（`Event::ProveByEmailCode`，写 `ProvenByEmailCode` 审计）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。流程的锁序和执行器的完整执行对不上时（改邮箱请求先占额度、再写待确认地址；静默证明时账号已经在 identity 阶段；provider 建号在插入之后、还要再拿 provider 的锁和流程，完整执行会越过它们），用执行器的 `execute_at` 在流程当前持有的阶段执行：只允许账号行的写入、产品的 hook 和不带通知的审计，任何属于别的阶段的效果（会话、二次因子、额度、链接、清理任务、结束行、`Hook::RemoveCredentials`）在写任何东西之前就是 `LifecycleMismatch`（`Effects::stay_at_stage`）。邮件验证码的第二因子步骤没有执行器（产品直接调用 `MfaStore::second_factor_in`），它先做同一个检查，再按 `next` 写 `Write::Prove`，审计行由 `email_codes_in(&pending, &context)` 在提供验证码时预先让产品组好，只有验证码真的证明了地址才写，时间是写入时审计库的时钟。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
 
-测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；只有建号让账号从不存在变成存活，建出的账号可以登录、地址已假定、没有待办，唯一的写入是插入、唯一的审计是 `Administered(Create)`，产品拒绝时只审计 `AdministrationRefused(Create)`；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话；写入和新状态一致；没有事件证明地址），不证明没接入 `next` 的流程。
+测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；只有建号让账号从不存在变成存活，建出的账号可以登录、地址已假定、没有待办，唯一的写入是插入、唯一的审计是 `Administered(Create)`，产品拒绝时只审计 `AdministrationRefused(Create)`；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话，撤回证明（批里有 `Unprove` 的写入）同样结束所有会话并结束重置链接；写入和新状态一致；除批里管理员证明的写入外，没有事件证明地址），不证明没接入 `next` 的流程。
+
+管理员对 email standing 的两个变更（#891，照其它 `AdminChange` 的通道，产品的 `may_administer_in` 在 `AdminRequest::Change` 里逐个决定）：`Prove` 断言地址已证明——任何 standing（待激活的离开等待和窗口），`email_proven_at` 盖章，已证明的没有可做；它不结束会话，也不结束任何链接，只让证明的后果跟着生效（此后重置保留免登录的凭据）。`Unprove` 撤回证明——只对已证明的账号，落回 `Unchecked`（显式目标，绝不是 `AwaitingActivation`：那会把真实账号放进注册窗口清理的删除之下），清掉 `email_proven_at`，结束所有会话（建立在被撤回证明上的访问在下一次登录前停止，会话版本移动）并结束未完成的重置链接和改邮箱链接（还活着的链接会重新证明刚被撤回的地址：重置靠邮寄、确认靠自己的确认动作；待确认的改邮箱本身留着，主人可以取消，或寄一条新链接、由现在的 standing 重新判定）；`Unchecked` 的登录和重置后果由 `Standing`/`may_sign_in`/`reset_credentials` 的既有单一规则决定：账号可以再登录（要在同一批里停用就再加 `Status(Disabled)`），密码重置仍然可走但会清掉免登录的凭据、然后由邮寄链接重新证明地址。一批里同时给出 prove/unprove 与激活或改地址，在问产品之前就以 `ConflictingChanges` 拒绝（一次保存里对同一个 standing 的两个决定；prove 和 unprove 也同一 rank 互斥）。谁是第一个管理员、哪些管理员可以改 standing，由产品在 `may_administer_in` 里按 `AdminRequest::Change` 的 `target` 自己拒绝（Drive 的 initial-admin guard 先例），Forge 不写死"第一个账号"规则。
 
 下表由 `next` 生成（`ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1` 重新生成；测试 `the_table_in_the_docs_is_the_code_s` 比对），不手写。表里的状态、事件和效果都是代码里的标识符，所以保留英文：每节是一个事件（事实已回答），每行是代码不区分的一组状态和它们得到的结果。
 
@@ -1381,6 +1385,26 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: NoAccount |
 | live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | → Assumed; write Activate; audit admin_activated |
 | live: Unchecked / Assumed / Proven | refused: NothingToDo |
+
+#### Administer: Prove
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed | → Proven; write Prove; audit admin_email_proven |
+| live: Proven | refused: NothingToDo |
+
+#### Administer: Unprove
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed | refused: NothingToDo |
+| live: Proven | → Unchecked; write Unprove; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_unproven |
 
 #### Administer: RemoveSecondFactor (some removed)
 

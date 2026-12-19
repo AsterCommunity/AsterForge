@@ -10,24 +10,28 @@ use super::super::state::{AccessReview, EmailChange, Live, Password, Standing, S
 use super::refused;
 use crate::accounts::AccountStatus;
 
-/// The order a batch is applied in, whatever order the product gave: the status and the
-/// activation first (the checks of the later changes read the account as they leave it), then
-/// the name, the address, the password, the second factors and the sessions.
+/// The order a batch is applied in, whatever order the product gave: the status, the activation
+/// and the standing first (the checks of the later changes read the account as they leave it),
+/// then the name, the address, the password, the second factors and the sessions. A prove and an
+/// unprove share one rank: two of them in a batch conflict, as two statuses do.
 pub(super) const fn rank(change: &AdminChange<'_>) -> u8 {
     match change {
         AdminChange::Status(_) => 0,
         AdminChange::Activate => 1,
-        AdminChange::Rename(_) => 2,
-        AdminChange::Email(_) => 3,
-        AdminChange::TemporaryPassword(..) => 4,
-        AdminChange::PasswordChange(_) => 5,
-        AdminChange::RemoveSecondFactor => 6,
-        AdminChange::EndSessions => 7,
+        AdminChange::Prove | AdminChange::Unprove => 2,
+        AdminChange::Rename(_) => 3,
+        AdminChange::Email(_) => 4,
+        AdminChange::TemporaryPassword(..) => 5,
+        AdminChange::PasswordChange(_) => 6,
+        AdminChange::RemoveSecondFactor => 7,
+        AdminChange::EndSessions => 8,
     }
 }
 
 /// A batch that names one kind of change twice, or a temporary password together with
-/// disabling (it is refused for a disabled account).
+/// disabling (it is refused for a disabled account), or a prove or an unprove beside a change
+/// that decides the standing another way (an activation, an address move): two answers to what
+/// the account's standing is, in one batch. Run them one call apart.
 fn conflicting(changes: &[AdminChange<'_>]) -> bool {
     let twice = changes.iter().enumerate().any(|(index, change)| {
         changes
@@ -41,7 +45,13 @@ fn conflicting(changes: &[AdminChange<'_>]) -> bool {
     let temporary = changes
         .iter()
         .any(|change| matches!(change, AdminChange::TemporaryPassword(..)));
-    twice || (disables && temporary)
+    let standing = changes
+        .iter()
+        .any(|change| matches!(change, AdminChange::Prove | AdminChange::Unprove));
+    let decided_elsewhere = changes
+        .iter()
+        .any(|change| matches!(change, AdminChange::Activate | AdminChange::Email(_)));
+    twice || (disables && temporary) || (standing && decided_elsewhere)
 }
 
 /// The notice a change mails with its audit.
@@ -54,6 +64,8 @@ const fn notice(change: &AdminChange<'_>) -> Option<Notice> {
         | AdminChange::Status(_)
         | AdminChange::EndSessions
         | AdminChange::Activate
+        | AdminChange::Prove
+        | AdminChange::Unprove
         | AdminChange::Rename(_) => None,
     }
 }
@@ -77,23 +89,26 @@ pub(super) fn administer<'e, 'a>(live: Live, batch: &'e mut AdminBatch<'a>) -> D
     let mut status = live.status;
     let mut pending = live.registration_pending();
     let mut awaiting = matches!(live.standing, Standing::AwaitingActivation(_));
+    let mut proven = live.standing == Standing::Proven;
     let mut change_due = live.password.must_change();
     let mut written = Vec::with_capacity(allowed.len());
     for (change, facts) in allowed {
         match change {
-            AdminChange::Status(to) => {
-                if status == *to {
-                    continue;
-                }
-                status = *to;
-            }
+            AdminChange::Status(to) if status == *to => continue,
+            AdminChange::Status(to) => status = *to,
+            AdminChange::Activate if !awaiting => continue,
             AdminChange::Activate => {
-                if !awaiting {
-                    continue;
-                }
                 awaiting = false;
                 pending = false;
             }
+            AdminChange::Prove if proven => continue,
+            AdminChange::Prove => {
+                proven = true;
+                awaiting = false;
+                pending = false;
+            }
+            AdminChange::Unprove if !proven => continue,
+            AdminChange::Unprove => proven = false,
             AdminChange::Rename(username) => {
                 // A registration's name is held until its window ends; moving the hold would wait
                 // on the removal's hold lock while holding the account (the removal locks them
@@ -147,22 +162,36 @@ pub(super) fn administer<'e, 'a>(live: Live, batch: &'e mut AdminBatch<'a>) -> D
         }
         written.push(change);
     }
-    if written
-        .iter()
-        .any(|change| matches!(change, AdminChange::RemoveSecondFactor))
-    {
-        match *second_factors {
-            None => return Decision::Need(Need::RemoveSecondFactors(Ask::new(second_factors))),
-            Some(SecondFactorsRemoval::NoneFound) => {
-                written.retain(|change| !matches!(change, AdminChange::RemoveSecondFactor));
-            }
-            Some(SecondFactorsRemoval::Removed) => {}
-        }
+    if asked_second_factors(&mut written, second_factors) {
+        return Decision::Need(Need::RemoveSecondFactors(Ask::new(second_factors)));
     }
     if written.is_empty() {
         return refused(Reason::NothingToDo);
     }
     Decision::Next(transition(live, &written))
+}
+
+/// Whether the batch's second-factor removal is asked now (the row is written, the factors
+/// gone): it is, when the batch asks for a removal; then the answer decides the rest. A removal
+/// that found nothing is dropped from `written`.
+fn asked_second_factors(
+    written: &mut Vec<&AdminChange<'_>>,
+    second_factors: &mut Option<SecondFactorsRemoval>,
+) -> bool {
+    if !written
+        .iter()
+        .any(|change| matches!(change, AdminChange::RemoveSecondFactor))
+    {
+        return false;
+    }
+    match *second_factors {
+        None => true,
+        Some(SecondFactorsRemoval::NoneFound) => {
+            written.retain(|change| !matches!(change, AdminChange::RemoveSecondFactor));
+            false
+        }
+        Some(SecondFactorsRemoval::Removed) => false,
+    }
 }
 
 /// The product decides each change first; one refusal refuses the batch, each refused change
@@ -222,6 +251,14 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
                 state.standing = Standing::Assumed;
                 Write::Activate
             }
+            AdminChange::Prove => {
+                state.standing = Standing::Proven;
+                Write::Prove
+            }
+            AdminChange::Unprove => {
+                state.standing = Standing::Unchecked;
+                Write::Unprove
+            }
             AdminChange::Rename(username) => Write::Rename(username),
             AdminChange::Email(address) => {
                 // An administrator can waive the proof, not supply it; an account awaiting
@@ -244,52 +281,15 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
     // the change (47, #720: intended), when it signs in unrestricted. Any other change that ends
     // the sessions leaves the review due, and the reset's session ends with the rest: the owner
     // resets again.
-    let temporary = written
+    let review_ends = written
         .iter()
-        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)));
-    let review_ends = temporary && state.access_review == AccessReview::Due;
+        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)))
+        && state.access_review == AccessReview::Due;
     if review_ends {
         state.access_review = AccessReview::Done;
         effects.writes.push(Write::FinishAccessReview);
     }
-    // Kept only when the flow removed some: it did, before asking again.
-    if written
-        .iter()
-        .any(|change| matches!(change, AdminChange::RemoveSecondFactor))
-    {
-        effects.second_factors = FactorRemoval::Removed;
-    }
-    if written
-        .iter()
-        .any(|change| !matches!(change, AdminChange::Activate | AdminChange::Rename(_)))
-    {
-        effects.sessions = Some(Sessions::Every);
-    }
-    if written.iter().any(|change| {
-        matches!(
-            change,
-            AdminChange::TemporaryPassword(..)
-                | AdminChange::Status(AccountStatus::Disabled)
-                | AdminChange::Email(_)
-        )
-    }) {
-        effects.links.push(Links::Of(Purpose::PasswordReset));
-    }
-    // A new address: the pending change was cleared with it, its link goes too.
-    if written
-        .iter()
-        .any(|change| matches!(change, AdminChange::Email(_)))
-    {
-        effects.links.push(Links::Of(Purpose::EmailChange));
-    }
-    if written.iter().any(|change| {
-        matches!(
-            change,
-            AdminChange::TemporaryPassword(_, OtherWaysIn::Remove)
-        )
-    }) {
-        effects.hooks.push(Hook::RemoveCredentials);
-    }
+    ends(&mut effects, written);
     effects.audits = written
         .iter()
         .map(|change| Audit {
@@ -306,5 +306,58 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
     Transition {
         state: State::Live(state),
         effects,
+    }
+}
+
+/// What the written changes end together, after each one's own write: the second factors the
+/// flow removed, every session but a proof's and an activation's, the reset links a withdrawal,
+/// a disabling, a new address or a new password ends, the email-change link a new address or a
+/// withdrawal ends, and the product's credentials a temporary password with
+/// [`OtherWaysIn::Remove`] ends.
+fn ends<'a>(effects: &mut Effects<'a>, written: &[&AdminChange<'a>]) {
+    // Kept only when the flow removed some: it did, before asking again.
+    if written
+        .iter()
+        .any(|change| matches!(change, AdminChange::RemoveSecondFactor))
+    {
+        effects.second_factors = FactorRemoval::Removed;
+    }
+    if written.iter().any(|change| {
+        !matches!(
+            change,
+            AdminChange::Activate | AdminChange::Rename(_) | AdminChange::Prove
+        )
+    }) {
+        effects.sessions = Some(Sessions::Every);
+    }
+    if written.iter().any(|change| {
+        matches!(
+            change,
+            AdminChange::TemporaryPassword(..)
+                | AdminChange::Status(AccountStatus::Disabled)
+                | AdminChange::Email(_)
+                | AdminChange::Unprove
+        )
+    }) {
+        effects.links.push(Links::Of(Purpose::PasswordReset));
+    }
+    // A new address: the pending change was cleared with it, its link goes too. A withdrawal
+    // ends the email-change link as well: its confirmation proves the address, so a link mailed
+    // before the withdrawal would prove it again at a confirmation made after it. The pending
+    // change itself stays: the owner can cancel it, or mail a fresh link and have it judged
+    // under the standing the account has now.
+    if written
+        .iter()
+        .any(|change| matches!(change, AdminChange::Email(_) | AdminChange::Unprove))
+    {
+        effects.links.push(Links::Of(Purpose::EmailChange));
+    }
+    if written.iter().any(|change| {
+        matches!(
+            change,
+            AdminChange::TemporaryPassword(_, OtherWaysIn::Remove)
+        )
+    }) {
+        effects.hooks.push(Hook::RemoveCredentials);
     }
 }

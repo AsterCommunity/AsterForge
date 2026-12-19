@@ -30,6 +30,9 @@ pub(in crate::accounts) enum RowWrite<'a> {
     Rename(&'a str),
     /// The address is proven now (the row write's `now`), and the registration window ends.
     Prove,
+    /// The address's proof is withdrawn (an administrator's): unchecked, the time of the proof
+    /// cleared, and the registration window (gone for a proven account) cleared again.
+    Unprove,
     /// The access review after a password reset is finished.
     FinishAccessReview,
     /// The account changed its own password: its hash, no change due.
@@ -87,6 +90,19 @@ pub(in crate::accounts) async fn write(
                         Expr::value(StandingKind::Proven.as_str()),
                     )
                     .col_expr(Column::EmailProvenAt, Expr::value(now))
+                    .col_expr(
+                        Column::RegistrationExpiresAt,
+                        Expr::value(Option::<DateTime<Utc>>::None),
+                    ),
+                RowWrite::Unprove => update
+                    .col_expr(
+                        Column::EmailStanding,
+                        Expr::value(StandingKind::Unchecked.as_str()),
+                    )
+                    .col_expr(
+                        Column::EmailProvenAt,
+                        Expr::value(Option::<DateTime<Utc>>::None),
+                    )
                     .col_expr(
                         Column::RegistrationExpiresAt,
                         Expr::value(Option::<DateTime<Utc>>::None),
@@ -157,6 +173,10 @@ impl RowWrite<'_> {
             Self::Rename(username) => (*username).clone_into(&mut account.username),
             Self::Prove => {
                 account.standing = EmailStanding::Proven { at: now };
+                account.registration_expires_at = None;
+            }
+            Self::Unprove => {
+                account.standing = EmailStanding::Unchecked;
                 account.registration_expires_at = None;
             }
             Self::FinishAccessReview => account.access_review_due = false,

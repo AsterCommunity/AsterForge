@@ -97,17 +97,24 @@ pub(super) fn transition_invariants(
     if stricter || disabled || wrote(|write| matches!(write, Write::TemporaryPassword(_))) {
         assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
     }
-    // Nothing here proves an address.
-    if after.standing == Standing::Proven {
+    // A proof withdrawal ends every session: access built on the withdrawn proof stops, and the
+    // outstanding reset and email-change links end with it (a live one would prove the address
+    // again at a confirmation made after the withdrawal).
+    unprove_invariants(effects, context);
+    // Nothing here proves an address, unless the batch's administrator proved it.
+    let proved = wrote(|write| matches!(write, Write::Prove));
+    if after.standing == Standing::Proven && !proved {
         assert_eq!(before.standing, Standing::Proven, "{}", context());
     }
     // An account that may not sign in becomes one that may only through an administrator's
-    // change of its status or activation.
+    // change of its status, activation or proof.
     if !before.may_sign_in() && after.may_sign_in() {
         assert!(
             changes.iter().any(|change| matches!(
                 change,
-                AdminChange::Activate | AdminChange::Status(AccountStatus::Active)
+                AdminChange::Activate
+                    | AdminChange::Prove
+                    | AdminChange::Status(AccountStatus::Active)
             )),
             "{}",
             context()
@@ -116,6 +123,29 @@ pub(super) fn transition_invariants(
     batch_invariants(event, effects, context);
     review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// A proof withdrawal ends every session: access built on the withdrawn proof stops, and the
+/// outstanding reset and email-change links end with it (a live one would prove the address
+/// again at a confirmation made after the withdrawal).
+fn unprove_invariants(effects: &Effects<'_>, context: &dyn Fn() -> String) {
+    if effects
+        .writes
+        .iter()
+        .any(|write| matches!(write, Write::Unprove))
+    {
+        assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
+        assert!(
+            effects.links.contains(&Links::Of(Purpose::PasswordReset)),
+            "{}",
+            context()
+        );
+        assert!(
+            effects.links.contains(&Links::Of(Purpose::EmailChange)),
+            "{}",
+            context()
+        );
+    }
 }
 
 /// An account leaves the wait for its activation only by its activation link, a reset, or an
@@ -135,7 +165,7 @@ fn activation_end_invariants(
                 Event::ConfirmActivation { .. } | Event::ConfirmReset { .. }
             ) || batch_of(event)
                 .iter()
-                .any(|change| matches!(change, AdminChange::Activate)),
+                .any(|change| matches!(change, AdminChange::Activate | AdminChange::Prove)),
             "{}",
             context()
         );
@@ -941,6 +971,7 @@ fn writes_invariants(
             Write::Reset(_) => panic!("only a reset resets: {}", context()),
             Write::Status(status) => assert_eq!(after.status, status, "{}", context()),
             Write::Activate => assert_eq!(after.standing, Standing::Assumed, "{}", context()),
+            Write::Unprove => assert_eq!(after.standing, Standing::Unchecked, "{}", context()),
             Write::Email { standing, .. } => {
                 assert_eq!(after.email_change, EmailChange::None, "{}", context());
                 match standing {

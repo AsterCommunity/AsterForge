@@ -438,6 +438,25 @@ pub enum AdminChange<'a> {
     /// An account awaiting activation becomes assumed (an administrator waives the proof of the
     /// address) and leaves its registration window. Any other: nothing to do.
     Activate,
+    /// The address is proven, as the administrator asserts: from any standing (an account
+    /// awaiting activation leaves its wait and window, and an unchecked or assumed one keeps its
+    /// access), `email_proven_at` stamped now. What a proof grants follows it: a password reset
+    /// of the account then keeps what gives access without a sign-in. Already proven: nothing to
+    /// do. The administrator's assertion is the product's to allow or refuse
+    /// (`may_administer_in`); Forge writes what it says.
+    Prove,
+    /// The address's proof is withdrawn: the one proven standing becomes unchecked, the time of
+    /// the proof cleared, every session ended and every outstanding reset and email-change link
+    /// ended (a live link would prove the address again — a reset by its mail, a confirmation by
+    /// its own —, and access built on the withdrawn proof stops at the next sign-in). Not
+    /// proven: nothing to do. Never to an account awaiting activation: that
+    /// standing would put a real account under the registration window upkeep's removal. What
+    /// the unchecked standing answers is decided once, in
+    /// [`Standing`](super::state::Standing): the account may sign in
+    /// again (its product can disable it in the same batch), and a password reset removes what
+    /// gives access without a sign-in, then proves the address again by the mail that carried
+    /// the link.
+    Unprove,
     /// The account's second factors are removed (its TOTP secret, an enrolment, its recovery
     /// codes), the session version moves and a notice is mailed. None: nothing to do.
     RemoveSecondFactor,
@@ -492,6 +511,8 @@ impl AdminChange<'_> {
             Self::Status(AccountStatus::Disabled) => AdminAction::Disable,
             Self::EndSessions => AdminAction::EndSessions,
             Self::Activate => AdminAction::Activate,
+            Self::Prove => AdminAction::Prove,
+            Self::Unprove => AdminAction::Unprove,
             Self::RemoveSecondFactor => AdminAction::RemoveSecondFactor,
             Self::Rename(_) => AdminAction::Rename,
             Self::Email(_) => AdminAction::Email,

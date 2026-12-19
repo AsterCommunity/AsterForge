@@ -44,6 +44,7 @@ impl AccountStore {
             Write::Rename(to) => RowWrite::Rename(to.as_str()),
             Write::Email { address, standing } => email_row(address, *standing, at),
             Write::Prove => RowWrite::Prove,
+            Write::Unprove => RowWrite::Unprove,
             Write::PendingEmail(address) => {
                 RowWrite::PendingEmail(address.map(NormalizedEmail::as_str))
             }

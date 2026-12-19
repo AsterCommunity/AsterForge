@@ -626,6 +626,8 @@ fn describe(change: &AdminChange<'_>) -> String {
         AdminChange::Status(status) => format!("Status({status:?})"),
         AdminChange::EndSessions => "EndSessions".to_owned(),
         AdminChange::Activate => "Activate".to_owned(),
+        AdminChange::Prove => "Prove".to_owned(),
+        AdminChange::Unprove => "Unprove".to_owned(),
         AdminChange::RemoveSecondFactor => "RemoveSecondFactor".to_owned(),
         AdminChange::Rename(_) => "Rename".to_owned(),
         AdminChange::Email(_) => "Email".to_owned(),
