@@ -34,8 +34,7 @@ pub use cursor::{
 };
 pub use error::{ApiError, CursorProblem, Result};
 pub use pagination::{
-    DEFAULT_FILE_LIMIT, DEFAULT_FOLDER_LIMIT, DEFAULT_PAGE_LIMIT, LimitOffsetQuery, LimitQuery,
-    MAX_PAGE_SIZE, OffsetPage, PageLimit, load_offset_page,
+    DEFAULT_FILE_LIMIT, DEFAULT_PAGE_LIMIT, LimitQuery, MAX_PAGE_SIZE, PageLimit,
 };
 pub use patch::NullablePatch;
 #[doc(hidden)]
