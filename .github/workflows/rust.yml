@@ -155,6 +155,8 @@ jobs:
         run: uv run --locked scripts/ci/check-lock-wait-views.py
       - name: Error type conventions (#307)
         run: uv run --locked scripts/ci/check-error-types.py
+      - name: Bind limit policy (#902)
+        run: uv run --locked scripts/ci/check-bind-limits.py
       - name: File length policy (#303)
         run: uv run --locked scripts/ci/check-file-length.py
       - name: Public path policy (RFC 0004)

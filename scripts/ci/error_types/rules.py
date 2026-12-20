@@ -31,6 +31,7 @@ from error_types.model import (
     MESSAGE_FIELDS,
     NOT_SECRET_SUFFIX,
     OPERATOR_DETAIL_CALLERS,
+    R7_NON_EXHAUSTIVE_ALLOWED,
     RAW_DRIVER_TYPES,
     SECRET_NAME,
     SECRET_TYPES,
@@ -84,6 +85,21 @@ def item_findings(path: str, item: Item) -> Iterator[Finding]:
     error_type = item.name.endswith(ERROR_SUFFIXES) or "Error" in item.derives
     if item.kind == "enum" and item.name.endswith(ERROR_SUFFIXES) and item.non_exhaustive:
         yield Finding(path, item.line, "R7", item.name, f"enum {item.name} is #[non_exhaustive]")
+    if (
+        item.kind == "enum"
+        and item.public
+        and item.non_exhaustive
+        and not item.name.endswith(ERROR_SUFFIXES)
+        and (path, item.name) not in R7_NON_EXHAUSTIVE_ALLOWED
+    ):
+        yield Finding(
+            path,
+            item.line,
+            "R7",
+            item.name,
+            "enum "
+            f"{item.name} is #[non_exhaustive]; sign it in R7_NON_EXHAUSTIVE_ALLOWED (with its reason) or drop the attribute",
+        )
     # Without a thiserror attribute, `Display` is hand-written and unseen: an unnamed String is
     # then assumed to be printed.
     hand_written = "Error" not in item.derives
@@ -185,8 +201,29 @@ def operator_detail_sites(nodes: list[Node]) -> Iterator[Node]:
             yield dot
 
 
-def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list[Finding], list[str]]:
-    """The violations in one file and its test-only `mod x;` declarations. A file under
+def r7_non_exhaustive_key(path: str, item: Item) -> tuple[str, str] | None:
+    """The `R7_NON_EXHAUSTIVE_ALLOWED` key of a public `#[non_exhaustive]` enum whose name
+    carries no error suffix, for the stale-entry check; None for any other item."""
+    if item.kind == "enum" and item.public and item.non_exhaustive and not item.name.endswith(ERROR_SUFFIXES):
+        return (path, item.name)
+    return None
+
+
+def r7_stale_entries(seen: set[tuple[str, str]]) -> list[Finding]:
+    """A finding per `R7_NON_EXHAUSTIVE_ALLOWED` entry no scanned enum matches any more (the
+    enum was removed, renamed, made private, or the attribute dropped): the table only shrinks."""
+    return [
+        Finding(path, 0, "R7", name, "stale R7_NON_EXHAUSTIVE_ALLOWED entry; remove it (the table only shrinks)")
+        for path, name in sorted(R7_NON_EXHAUSTIVE_ALLOWED)
+        if (path, name) not in seen
+    ]
+
+
+def file_findings(
+    path: str, source: str, test_file: bool = False
+) -> tuple[list[Finding], list[str], set[tuple[str, str]]]:
+    """The violations in one file, its test-only `mod x;` declarations, and the
+    `R7_NON_EXHAUSTIVE_ALLOWED` keys its public `#[non_exhaustive]` enums hold. A file under
     `templates/` is product code (rendered as cargo-generate would first): only R4's
     `operator_detail` reads apply to it. Raises `rust_syntax.UnparsableSource` when the grammar
     does not parse the file."""
@@ -196,8 +233,9 @@ def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list
     if test_file or is_test_file(tree):
         # Every module such a file declares is test-only too.
         test_modules(tree.root_node, modules)
-        return [], modules
+        return [], modules, set()
     findings: list[Finding] = []
+    r7_keys: set[tuple[str, str]] = set()
     if path not in OPERATOR_DETAIL_CALLERS:
         findings += [
             Finding(
@@ -210,14 +248,18 @@ def file_findings(path: str, source: str, test_file: bool = False) -> tuple[list
             for site in operator_detail_sites(nodes)
         ]
     if path.startswith("templates/"):
-        return findings, modules
+        return findings, modules, set()
     for node in nodes:
         if node.type in ("struct_item", "enum_item"):
-            findings += item_findings(path, read_item(node))
+            item = read_item(node)
+            findings += item_findings(path, item)
+            key = r7_non_exhaustive_key(path, item)
+            if key is not None:
+                r7_keys.add(key)
         arguments = log_arguments(node)
         if arguments is None:
             continue
         for site, shown in logged_displays(arguments):
             scope = "::".join(enclosing_scopes(site)) or "-"
             findings.append(Finding(path, line(site), "R6", scope, f"`{shown}` in a log macro"))
-    return findings, modules
+    return findings, modules, r7_keys

@@ -4,7 +4,15 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from error_types.model import ERROR_SUFFIXES, MESSAGE_FIELDS, OPERATOR_DETAIL_CALLERS, TYPE_IDENTIFIER_FIELDS, Finding
+from error_types import rules
+from error_types.model import (
+    ERROR_SUFFIXES,
+    MESSAGE_FIELDS,
+    OPERATOR_DETAIL_CALLERS,
+    R7_NON_EXHAUSTIVE_ALLOWED,
+    TYPE_IDENTIFIER_FIELDS,
+    Finding,
+)
 from error_types.repository import check, repository_findings
 from error_types.rules import file_findings
 from rust_syntax import UnparsableSource
@@ -19,6 +27,13 @@ spec.loader.exec_module(guard)
 
 def findings(source, path="crates/x/src/lib.rs"):
     return file_findings(path, textwrap.dedent(source))[0]
+
+
+@pytest.fixture(autouse=True)
+def no_signed_r7_entries(monkeypatch):
+    """The repository-level tests scan synthetic repositories the real signature table cannot
+    match; a test that needs signed entries sets its own."""
+    monkeypatch.setattr(rules, "R7_NON_EXHAUSTIVE_ALLOWED", {})
 
 
 def summary(source, path="crates/x/src/lib.rs"):
@@ -587,7 +602,54 @@ def test_r7_non_exhaustive_error_enums_fail():
         #[non_exhaustive]
         pub struct LimitError { pub max: u32 }
     """
-    assert summary(source) == [("R7", "StoreError"), ("R7", "FieldProblem")]
+    assert summary(source) == [("R7", "StoreError"), ("R7", "FieldProblem"), ("R7", "Phase")]
+
+
+def test_r7_unsuffixed_public_enum_needs_a_signed_entry():
+    source = """
+        #[derive(Debug, Clone, Copy)]
+        #[non_exhaustive]
+        pub enum Refusal { Capacity }
+        #[non_exhaustive]
+        enum Private { A }
+        #[non_exhaustive]
+        pub struct Settings { a: u8 }
+    """
+    assert summary(source) == [("R7", "Refusal")]
+
+
+def test_r7_a_signed_enum_passes(monkeypatch):
+    source = """
+        #[derive(Debug, Clone, Copy)]
+        #[non_exhaustive]
+        pub enum Refusal { Capacity }
+    """
+    monkeypatch.setattr(rules, "R7_NON_EXHAUSTIVE_ALLOWED", {("crates/x/src/lib.rs", "Refusal"): "a reason"})
+    assert summary(source) == []
+
+
+def test_r7_a_stale_entry_fails(monkeypatch):
+    monkeypatch.setattr(rules, "R7_NON_EXHAUSTIVE_ALLOWED", {("crates/x/src/lib.rs", "Gone"): "a reason"})
+    assert [(f.rule, f.item, f.detail) for f in rules.r7_stale_entries(set())] == [
+        ("R7", "Gone", "stale R7_NON_EXHAUSTIVE_ALLOWED entry; remove it (the table only shrinks)")
+    ]
+    # An entry the scan still matches is not stale.
+    assert rules.r7_stale_entries({("crates/x/src/lib.rs", "Gone")}) == []
+
+
+def test_r7_file_findings_report_the_public_unsuffixed_enum_keys():
+    source = """
+        #[derive(Debug, Clone, Copy)]
+        #[non_exhaustive]
+        pub enum Refusal { Capacity }
+        #[non_exhaustive]
+        enum Private { A }
+        #[non_exhaustive]
+        pub struct Settings { a: u8 }
+    """
+    found, _modules, keys = file_findings("crates/x/src/lib.rs", textwrap.dedent(source))
+    assert [(f.rule, f.item) for f in found] == [("R7", "Refusal")]
+    assert keys == {("crates/x/src/lib.rs", "Refusal")}
 
 
 # ---------------------------------------------------------------------------
@@ -800,7 +862,10 @@ def test_every_operator_detail_caller_is_a_tracked_file(path):
     assert (ROOT / path).is_file(), path
 
 
-def test_real_repository_passes():
+def test_real_repository_passes(monkeypatch):
+    # The real signature table must match the real repository: every entry matches a scanned
+    # enum (a stale one fails), and no unsigned enum hides there.
+    monkeypatch.setattr(rules, "R7_NON_EXHAUSTIVE_ALLOWED", R7_NON_EXHAUSTIVE_ALLOWED)
     found, scanned = repository_findings(ROOT)
     assert scanned > 100
     assert check(found) == []

@@ -4,7 +4,9 @@
 //! A statement that binds more values than its backend accepts fails as a whole, before it does
 //! anything: a multi-row `INSERT` or an `IN (..)` list built from an unbounded batch must be split
 //! into statements of at most [`items_per_statement`] items. Forge's batching stores use this one
-//! helper; don't hard-code a limit elsewhere.
+//! helper; don't hard-code a limit elsewhere — a backend-limit literal outside this file fails
+//! `scripts/ci/check-bind-limits.py` (#902), whose `EXEMPT` table signs the value-size caps and
+//! port ranges that legitimately use the same numbers.
 
 use std::num::NonZeroUsize;
 
