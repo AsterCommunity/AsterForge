@@ -301,14 +301,18 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
     }
 
     /// The retry arm: reconcile again, then keep or clear the pending work.
-    async fn reload_retry_step(
+    async fn reload_retry_step<RFut>(
         &mut self,
         shutdown: &CancellationToken,
         retry: &mut ConfigReloadRetry,
         reload_edge: &FailureEdge,
-    ) -> LoopSignal {
+    ) -> LoopSignal
+    where
+        R: FnMut() -> RFut,
+        RFut: Future<Output = Result<()>>,
+    {
         retry.deadline = None;
-        match await_config_callback(shutdown, (self.reconcile)()).await {
+        match await_config_callback(shutdown, (&mut self.reconcile)()).await {
             CallbackOutcome::Shutdown => LoopSignal::Shutdown,
             CallbackOutcome::Panicked => {
                 report_callback_panic(reload_edge, "reload_retry");
@@ -323,13 +327,17 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
     }
 
     /// The periodic-check arm: compare the live store against the snapshot and reload.
-    async fn periodic_check_step(
+    async fn periodic_check_step<Fut>(
         &mut self,
         shutdown: &CancellationToken,
         check: &mut PeriodicCheck<'_>,
         retry: &mut ConfigReloadRetry,
         reload_edge: &FailureEdge,
-    ) -> LoopSignal {
+    ) -> LoopSignal
+    where
+        F: FnMut(ConfigReloadMessage) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
         let checked = check.run(
             &self.config,
             &mut self.reload,
@@ -355,13 +363,17 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
     }
 
     /// The connection arm: observe the transition, and reconcile once the subscription is up.
-    async fn connection_step(
+    async fn connection_step<RFut>(
         &mut self,
         observation: aster_forge_events::EventConnectionObservation,
         shutdown: &CancellationToken,
         retry: &mut ConfigReloadRetry,
         reload_edge: &FailureEdge,
-    ) -> LoopSignal {
+    ) -> LoopSignal
+    where
+        R: FnMut() -> RFut,
+        RFut: Future<Output = Result<()>>,
+    {
         observe_config_sync_connection(self.connection_observer, observation, reload_edge);
         if !matches!(
             observation.state,
@@ -369,7 +381,7 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
         ) {
             return LoopSignal::Continue;
         }
-        match await_config_callback(shutdown, (self.reconcile)()).await {
+        match await_config_callback(shutdown, (&mut self.reconcile)()).await {
             CallbackOutcome::Shutdown => LoopSignal::Shutdown,
             CallbackOutcome::Panicked => {
                 report_callback_panic(reload_edge, "reconcile");
@@ -389,13 +401,17 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
     }
 
     /// The reload arm: one remote notification, applied through the product callback.
-    async fn reload_step(
+    async fn reload_step<Fut>(
         &mut self,
         message: ConfigReloadMessage,
         shutdown: &CancellationToken,
         retry: &mut ConfigReloadRetry,
         reload_edge: &FailureEdge,
-    ) -> LoopSignal {
+    ) -> LoopSignal
+    where
+        F: FnMut(ConfigReloadMessage) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
         let operation = process_config_reload_message(
             &self.config,
             message,
