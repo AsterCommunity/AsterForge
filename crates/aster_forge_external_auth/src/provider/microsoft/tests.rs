@@ -495,7 +495,7 @@ mod verified_payload_regression {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
+    use actix_web::{App, HttpResponse, HttpServer, web};
     use aster_forge_db::clock::{Clock, WaitBound};
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -547,11 +547,14 @@ mod verified_payload_regression {
             "exp": now + 300,
             "nonce": "nonce",
         });
+        let object = claims
+            .as_object_mut()
+            .expect("the claims literal above is an object");
         if let Some(tid) = fixture.tid {
-            claims["tid"] = json!(tid);
+            object.insert("tid".to_owned(), json!(tid));
         }
         if fixture.domain_verified {
-            claims["xms_edov"] = json!(true);
+            object.insert("xms_edov".to_owned(), json!(true));
         }
         let header = json!({ "alg": "EdDSA", "kid": "key" });
         let message = format!(
@@ -565,13 +568,12 @@ mod verified_payload_regression {
         format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
     }
 
-    fn issuer_of(request: &HttpRequest, tenant: &str) -> String {
-        let host = request.connection_info().host().to_string();
-        format!("http://{host}/{tenant}/v2.0")
+    fn issuer_of(origin: &str, tenant: &str) -> String {
+        format!("{origin}/{tenant}/v2.0")
     }
 
-    async fn discovery(request: HttpRequest, path: web::Path<String>) -> HttpResponse {
-        let issuer = issuer_of(&request, &path.into_inner());
+    fn discovery(origin: web::Data<String>, path: web::Path<String>) -> HttpResponse {
+        let issuer = issuer_of(origin.get_ref(), &path.into_inner());
         HttpResponse::Ok().json(json!({
             "issuer": issuer,
             "authorization_endpoint": format!("{issuer}/authorize"),
@@ -583,13 +585,13 @@ mod verified_payload_regression {
         }))
     }
 
-    async fn jwks() -> HttpResponse {
+    fn jwks() -> HttpResponse {
         HttpResponse::Ok().json(json!({ "keys": [signing_key().as_verification_key()] }))
     }
 
-    async fn token(
+    fn token(
         fixture: web::Data<Fixture>,
-        request: HttpRequest,
+        origin: web::Data<String>,
         path: web::Path<String>,
         form: web::Form<HashMap<String, String>>,
     ) -> HttpResponse {
@@ -598,7 +600,7 @@ mod verified_payload_regression {
         assert_eq!(field("code"), Some("canary-code"));
         assert_eq!(field("code_verifier"), Some("canary-verifier"));
         assert_eq!(field("redirect_uri"), Some(REDIRECT_URI));
-        let issuer = issuer_of(&request, &path.into_inner());
+        let issuer = issuer_of(origin.get_ref(), &path.into_inner());
         HttpResponse::Ok().json(json!({
             "access_token": "canary-token",
             "token_type": "Bearer",
@@ -613,15 +615,18 @@ mod verified_payload_regression {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = HttpServer::new(move || {
-            App::new().app_data(web::Data::new(fixture)).service(
-                web::scope("/{tenant}/v2.0")
-                    .route(
-                        "/.well-known/openid-configuration",
-                        web::get().to(discovery),
-                    )
-                    .route("/jwks", web::get().to(jwks))
-                    .route("/token", web::post().to(token)),
-            )
+            App::new()
+                .app_data(web::Data::new(fixture))
+                .app_data(web::Data::new(origin.clone()))
+                .service(
+                    web::scope("/{tenant}/v2.0")
+                        .route(
+                            "/.well-known/openid-configuration",
+                            web::get().to(discovery),
+                        )
+                        .route("/jwks", web::get().to(jwks))
+                        .route("/token", web::post().to(token)),
+                )
         })
         .workers(1)
         .listen(listener)
