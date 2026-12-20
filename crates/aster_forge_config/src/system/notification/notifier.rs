@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-use crate::{ConfigNotificationError, Result};
+use crate::{ConfigCoreError, ConfigNotificationError, Result};
 
 use super::message::ConfigReloadMessage;
 
@@ -42,16 +42,18 @@ impl ConfigNotification {
     /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the notifier subscription cannot receive the next event.
     pub(crate) async fn recv(&mut self) -> Result<ConfigReloadMessage> {
         match &mut self.receiver {
-            ConfigNotificationReceiver::InMemory(receiver) => receiver
-                .recv()
-                .await
-                .map_err(|error| match error {
-                    broadcast::error::RecvError::Closed => ConfigNotificationError::ChannelClosed,
-                    broadcast::error::RecvError::Lagged(skipped) => {
-                        ConfigNotificationError::ChannelLagged { skipped }
-                    }
+            ConfigNotificationReceiver::InMemory(receiver) => {
+                receiver.recv().await.map_err(|error| {
+                    ConfigCoreError::from(match error {
+                        broadcast::error::RecvError::Closed => {
+                            ConfigNotificationError::ChannelClosed
+                        }
+                        broadcast::error::RecvError::Lagged(skipped) => {
+                            ConfigNotificationError::ChannelLagged { skipped }
+                        }
+                    })
                 })
-                .into(),
+            }
             #[cfg(feature = "redis-pubsub")]
             ConfigNotificationReceiver::Redis(subscription) => loop {
                 let payload = subscription
