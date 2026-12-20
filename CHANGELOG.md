@@ -88,6 +88,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A public `ConfigReadError::refused(key, source)` for a `DerivedConfig` build function's
+  cross-key refusals (`aster_forge_config`, #933)** — a combination of stored settings that is
+  valid key by key but not together (a runtime policy's own `validate`, such as the CORS
+  wildcard-with-credentials check products retire onto #911) had no way to return a keyed
+  refusal: the constructor was `pub(crate)` and `ConfigKey::read` wraps only a single stored
+  value's own parse error. Products now refuse the configuration change with the same error the
+  read path uses. `Display` and `Debug` follow the type's contract: the key, never the stored
+  text.
+
 - **A product upgrade preflight under the migration lock, before any Forge entry
   (`aster_forge_db_migration`, #874)** — `MigrationLockOptions::with_preflight(ProductPreflight)`
   declares the one place a product refuses an upgrade its data cannot take.

@@ -28,9 +28,16 @@ impl std::fmt::Debug for ConfigReadError {
 }
 
 impl ConfigReadError {
-    /// A refusal of the value stored under `key`, with the type's parse error.
-    pub(crate) fn new(key: &'static str, source: Box<dyn Error + Send + Sync>) -> Self {
-        Self { key, source }
+    /// A refusal a [`DerivedConfig`](crate::system::DerivedConfig) build function raises for a
+    /// combination of stored settings that is valid key by key but not together (a cross-key
+    /// validation, such as a runtime policy's own `validate`). `key` names the setting an
+    /// operator changes to resolve the refusal; the `source` carries the actionable rule, as a
+    /// plain error whose `Display` names no stored value.
+    pub fn refused(key: &'static str, source: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self {
+            key,
+            source: source.into(),
+        }
     }
 
     /// The refused key.

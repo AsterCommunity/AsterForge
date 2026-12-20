@@ -375,7 +375,7 @@ impl<T: SettingValue, R> ConfigKey<T, R> {
             None => Ok(self.default_value()),
             Some(stored) => stored
                 .parse()
-                .map_err(|source| ConfigReadError::new(self.key, Box::new(source))),
+                .map_err(|source| ConfigReadError::refused(self.key, source)),
         }
     }
 
