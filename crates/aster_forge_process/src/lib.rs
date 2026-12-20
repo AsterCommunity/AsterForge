@@ -20,6 +20,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
+    future::Future,
     io,
     path::PathBuf,
     process::ExitStatus,
@@ -123,7 +124,8 @@ pub enum ProcessFailure {
     Wait(#[source] io::Error),
 }
 
-/// Result after the immediate child exits and owned process-tree cleanup completes.
+/// Result after the immediate child exits and owned process-tree cleanup completes or its budget
+/// runs out.
 #[derive(Debug)]
 pub struct ProcessOutcome {
     /// Observed process exit status, or the reason no status was observed.
@@ -136,9 +138,15 @@ pub struct ProcessOutcome {
     pub stderr: CapturedOutput,
     /// Failure to write/close the input pipe; input bytes are never included.
     pub stdin_error: Option<io::ErrorKind>,
-    /// Error while waiting for the owned process group/job to finish cleanup.
+    /// Error while waiting for the immediate child and the owned process group/job to finish
+    /// cleanup, including when the shared cleanup budget runs out (`TimedOut`).
     pub cleanup_error: Option<io::Error>,
 }
+
+/// Upper bound for the whole post-wait cleanup. Reaping the immediate child and waiting for the
+/// owned tree share this budget, so a child that cannot be reaped after SIGKILL (for example one
+/// stuck in uninterruptible IO) still lets `run` return after the caller already cancelled.
+const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
 
 /// Run a child with owned process-tree cleanup, bounded output and cancellation.
 ///
@@ -229,16 +237,13 @@ pub async fn run(
         },
     };
 
-    let direct_exited = matches!(observed, Ok(_) | Err(ProcessFailure::Wait(_)));
-    let kill_error = child.start_kill().err();
-    let cleanup = async {
-        // A cancelled or timed-out wait left the immediate child unreaped: reap it first.
-        if !direct_exited {
-            child.wait_direct().await?;
-        }
-        child.wait_tree().await
+    let direct_child = if matches!(observed, Ok(_) | Err(ProcessFailure::Wait(_))) {
+        DirectChild::Reaped
+    } else {
+        DirectChild::Unreaped
     };
-    let cleanup_error = cleanup.await.err().or(kill_error);
+    let kill_error = child.start_kill().err();
+    let cleanup_error = cleanup(&mut child, direct_child).await.err().or(kill_error);
     ProcessOutcome {
         status: observed,
         started: true,
@@ -246,6 +251,42 @@ pub async fn run(
         stderr: err,
         stdin_error,
         cleanup_error,
+    }
+}
+
+/// Whether the wait phase already reaped the immediate child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectChild {
+    /// The wait phase observed the immediate child's exit status (or its wait failed).
+    Reaped,
+    /// Cancellation or a deadline won the wait race; the immediate child is still unreaped.
+    Unreaped,
+}
+
+/// Reap the immediate child when the cancel or deadline won the wait race, then wait for the
+/// owned tree, all within one shared [`CLEANUP_BUDGET`].
+async fn cleanup(child: &mut ProcessTree, direct_child: DirectChild) -> io::Result<()> {
+    let steps = async {
+        // A cancelled or timed-out wait left the immediate child unreaped: reap it first.
+        if direct_child == DirectChild::Unreaped {
+            child.wait_direct().await?;
+        }
+        child.wait_tree().await
+    };
+    bounded_cleanup(steps).await
+}
+
+/// Run the cleanup steps under the shared budget. A wait still pending at the budget's end is
+/// abandoned with `TimedOut` instead of blocking `run`.
+async fn bounded_cleanup(steps: impl Future<Output = io::Result<()>>) -> io::Result<()> {
+    // `Elapsed` carries no information: the error kind below already says the budget was
+    // exceeded.
+    match tokio::time::timeout(CLEANUP_BUDGET, steps).await {
+        Ok(result) => result,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "process cleanup did not complete within its budget",
+        )),
     }
 }
 

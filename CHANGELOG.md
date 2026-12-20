@@ -8659,6 +8659,26 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **Overflowing `u64` data points no longer stop the whole OTLP export (`aster_forge_metrics`,
+  #905)** — one `u64` sum data point above `i64::MAX` made the exporter fail the entire
+  snapshot with `MetricError::InvalidValue`; a cumulative counter never drops back below that
+  bound, so push stayed dead until restart (one edge `WARN`, repeats at `DEBUG`) while the
+  Prometheus pull stayed healthy. Only the overflowing data points are now skipped from the
+  request (a metric left with none is omitted) and the rest of the snapshot exports;
+  `OtlpExportSnapshot` gains `dropped_data_points`, also published as
+  `aster.telemetry.export.dropped_data_points`
+  (`aster_telemetry_export_dropped_data_points_total`, label `exporter="otlp"`), with its own
+  edge-triggered `WARN`/`DEBUG`/recovery `INFO` logs. `MetricError::InvalidValue` remains for
+  observation validation.
+- **Process cleanup shares one deadline with the direct-child re-wait (`aster_forge_process`,
+  #906)** — after cancellation or a timeout, `run` re-waits the direct child and then waits
+  for the owned tree; only the tree barrier was bounded (2s on Unix), so a child stuck in
+  uninterruptible sleep (for example IO on a hung NFS/FUSE mount, where SIGKILL cannot
+  complete) left `run` blocked forever after the caller already cancelled. Both steps now
+  share one 2s budget on Unix and Windows: when it expires, `cleanup_error` reports `TimedOut`
+  and `run` returns; the direct child may still be unreaped when `run` returns (init or the
+  nearest subreaper reaps it after the parent exits). The Windows Job Object barrier gains the
+  same bound.
 - **An email change is bound to the confirmed address it was asked from (`aster_forge_auth`,
   #885)** — the change's link carried only its target address, so once the account's confirmed
   address moved by another path, confirming the link still moved the address to the link's

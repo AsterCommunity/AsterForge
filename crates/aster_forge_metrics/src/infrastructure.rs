@@ -45,6 +45,8 @@ crate::product_metrics! {
         #[cfg(feature = "otlp")]
         exporter_failures: observable_counter("", "aster.telemetry.export.failures", "aster.telemetry.export.failures under astercosm-metrics/v1.", &["exporter"]).with_unit("{failure}"),
         #[cfg(feature = "otlp")]
+        exporter_dropped_data_points: observable_counter("", "aster.telemetry.export.dropped_data_points", "aster.telemetry.export.dropped_data_points under astercosm-metrics/v1.", &["exporter"]).with_unit("{data_point}"),
+        #[cfg(feature = "otlp")]
         exporter_last_success: gauge("", "aster.telemetry.export.last_success", "aster.telemetry.export.last_success under astercosm-metrics/v1.", &["exporter"]).with_unit("s"),
     }
 }
@@ -589,6 +591,10 @@ fn sample_system_metrics(
             .set(&["otlp"], metric_u64(snapshot.failures));
         recorder
             .metrics
+            .exporter_dropped_data_points
+            .set(&["otlp"], metric_u64(snapshot.dropped_data_points));
+        recorder
+            .metrics
             .exporter_last_success
             .set(&["otlp"], metric_u64(snapshot.last_success_unix_seconds));
     }
@@ -679,6 +685,11 @@ mod tests {
             assert!(output.contains("aster_telemetry_exports_total{exporter=\"otlp\"} 0"));
             assert!(output.contains("aster_telemetry_export_failures_total{exporter=\"otlp\"} 1"));
             assert!(
+                output.contains(
+                    "aster_telemetry_export_dropped_data_points_total{exporter=\"otlp\"} 0"
+                )
+            );
+            assert!(
                 output.contains("aster_telemetry_export_last_success_seconds{exporter=\"otlp\"} 0")
             );
             assert!(output.contains(
@@ -687,6 +698,64 @@ mod tests {
             assert!(output.contains(&format!("aster_observability_failures_total{{component=\"metrics\",operation=\"collect\"}} {count}")));
             assert!(!output.contains("127.0.0.1"));
         }
+        assert!(matches!(
+            provider.shutdown(Duration::from_secs(1)).await,
+            Err(crate::MetricError::Shutdown)
+        ));
+    }
+
+    #[cfg(feature = "otlp")]
+    #[tokio::test]
+    async fn sampler_exports_dropped_data_point_snapshots() {
+        let (endpoint, received) = crate::otlp::tests::receiver("200 OK", Vec::new());
+        let (builder, diagnostics) = MetricsProvider::builder()
+            .with_prometheus()
+            .unwrap()
+            .with_otlp(crate::OtlpMetricsConfig {
+                endpoint,
+                headers: std::collections::BTreeMap::from([(
+                    "authorization".to_owned(),
+                    "static-secret".to_owned(),
+                )]),
+                timeout: Duration::from_millis(250),
+                interval: Duration::from_mins(1),
+                max_request_bytes: 1024 * 1024,
+                max_response_bytes: 1024,
+                outbound_http: crate::otlp::tests::outbound_http(),
+            })
+            .unwrap();
+        let provider = builder.build().unwrap();
+        let recorder = InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
+        let handle = provider
+            .register_batch(&[crate::MetricDescriptor::counter(
+                "test",
+                "overflow",
+                "Overflow.",
+                &[],
+            )])
+            .unwrap()
+            .remove(0);
+        crate::ProductCounter::from_handle(handle)
+            .unwrap()
+            .inc(&[], u64::MAX);
+        provider
+            .force_flush(Duration::from_secs(2))
+            .await
+            .expect("the snapshot exports the remaining data points");
+        received.join().unwrap();
+        assert_eq!(diagnostics.snapshot().dropped_data_points, 1);
+        sample_system_metrics(&recorder, &mut SystemSampler::default(), || {
+            Err(sysinfo::Error::Unsupported)
+        });
+        let output = provider
+            .export_prometheus(Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(
+            output
+                .contains("aster_telemetry_export_dropped_data_points_total{exporter=\"otlp\"} 1")
+        );
+        assert!(output.contains("aster_telemetry_exports_total{exporter=\"otlp\"} 1"));
         assert!(matches!(
             provider.shutdown(Duration::from_secs(1)).await,
             Err(crate::MetricError::Shutdown)

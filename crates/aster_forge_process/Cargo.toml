@@ -50,7 +50,8 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 libc.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+# `test-util`: the cleanup budget tests run on a paused clock (#906).
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

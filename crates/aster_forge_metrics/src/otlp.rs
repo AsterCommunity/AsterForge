@@ -178,6 +178,7 @@ struct Diagnostics {
     successes: AtomicU64,
     failures: AtomicU64,
     last_success_unix_seconds: AtomicU64,
+    dropped_data_points: AtomicU64,
 }
 
 /// Point-in-time copy of the OTLP push counters.
@@ -189,6 +190,9 @@ pub struct OtlpExportSnapshot {
     pub failures: u64,
     /// Unix timestamp (seconds) of the last successful export; zero before the first success.
     pub last_success_unix_seconds: u64,
+    /// `u64` sum data points skipped from completed exports because their value exceeds the
+    /// OTLP signed `int64` range, since provider startup.
+    pub dropped_data_points: u64,
 }
 impl OtlpExportDiagnostics {
     /// Loads the current export counters without blocking the push loop.
@@ -198,6 +202,7 @@ impl OtlpExportDiagnostics {
             successes: self.inner.successes.load(Ordering::Relaxed),
             failures: self.inner.failures.load(Ordering::Relaxed),
             last_success_unix_seconds: self.inner.last_success_unix_seconds.load(Ordering::Relaxed),
+            dropped_data_points: self.inner.dropped_data_points.load(Ordering::Relaxed),
         }
     }
 }
@@ -232,12 +237,21 @@ impl MetricsProviderBuilder {
     }
 }
 
+/// What one export attempt sent besides its result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ExportReport {
+    /// `u64` sum data points skipped because their value exceeds OTLP's signed `int64` range.
+    dropped_data_points: u64,
+}
+
 struct HttpExporter {
     config: OtlpMetricsConfig,
     client: reqwest::blocking::Client,
     diagnostics: OtlpExportDiagnostics,
     /// Every interval exports again, so a collector outage warns once (#294).
     export_failing: aster_forge_logging::FailureEdge,
+    /// Out-of-range data points stay in the cumulative snapshot, so a drop run warns once (#905).
+    drop_failing: aster_forge_logging::FailureEdge,
 }
 
 impl HttpExporter {
@@ -269,23 +283,12 @@ impl HttpExporter {
             client,
             diagnostics,
             export_failing: aster_forge_logging::FailureEdge::default(),
+            drop_failing: aster_forge_logging::FailureEdge::default(),
         })
     }
 
-    fn send(&self, metrics: &ResourceMetrics) -> MetricResult<()> {
-        use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
-        for scope in metrics.scope_metrics() {
-            for metric in scope.metrics() {
-                if let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data()
-                    && sum
-                        .data_points()
-                        .any(|point| i64::try_from(point.value()).is_err())
-                {
-                    return Err(MetricError::InvalidValue);
-                }
-            }
-        }
-        let request: ExportMetricsServiceRequest = metrics.into();
+    fn send(&self, metrics: &ResourceMetrics) -> MetricResult<ExportReport> {
+        let (request, report) = build_request(metrics);
         if request.encoded_len() > self.config.max_request_bytes {
             return Err(MetricError::Export);
         }
@@ -333,20 +336,78 @@ impl HttpExporter {
         }) {
             return Err(MetricError::Export);
         }
-        Ok(())
+        Ok(report)
     }
+}
+
+/// Build the wire request, skipping `u64` sum data points that OTLP's signed `int64` value cannot
+/// represent (the SDK conversion silently writes zero for them) and counting them instead of
+/// failing the whole snapshot. A metric left with no data points is omitted.
+fn build_request(metrics: &ResourceMetrics) -> (ExportMetricsServiceRequest, ExportReport) {
+    use opentelemetry_proto::tonic::metrics::v1::metric::Data as ProtoMetricData;
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+
+    // The pinned opentelemetry-proto conversion maps scopes, metrics, and sum data points
+    // one-to-one in order, so zipping the SDK data with the wire request pairs each value with
+    // its own data point.
+    let mut request: ExportMetricsServiceRequest = metrics.into();
+    let mut report = ExportReport::default();
+    let mut source_scopes = metrics.scope_metrics();
+    for resource in &mut request.resource_metrics {
+        for wire_scope in &mut resource.scope_metrics {
+            let Some(scope) = source_scopes.next() else {
+                break;
+            };
+            let mut kept_metrics = Vec::with_capacity(wire_scope.metrics.len());
+            for (metric, mut wire_metric) in
+                scope.metrics().zip(std::mem::take(&mut wire_scope.metrics))
+            {
+                if let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data()
+                    && let Some(ProtoMetricData::Sum(wire_sum)) = wire_metric.data.as_mut()
+                {
+                    let points = std::mem::take(&mut wire_sum.data_points);
+                    wire_sum.data_points = points
+                        .into_iter()
+                        .zip(sum.data_points())
+                        .filter_map(|(wire_point, source_point)| {
+                            if i64::try_from(source_point.value()).is_err() {
+                                report.dropped_data_points =
+                                    report.dropped_data_points.saturating_add(1);
+                                None
+                            } else {
+                                Some(wire_point)
+                            }
+                        })
+                        .collect();
+                    if wire_sum.data_points.is_empty() {
+                        continue;
+                    }
+                }
+                kept_metrics.push(wire_metric);
+            }
+            wire_scope.metrics = kept_metrics;
+        }
+    }
+    (request, report)
 }
 
 impl HttpExporter {
     /// Counts an export result and logs it, edge-triggered: the first failure of an outage at
-    /// WARN, repeats at DEBUG, the first success after it at INFO.
-    fn record(&self, result: Result<&(), &MetricError>) {
+    /// WARN, repeats at DEBUG, the first success after it at INFO. Skipped out-of-range data
+    /// points follow the same edge on their own run.
+    fn record(&self, result: Result<&ExportReport, &MetricError>) {
         match result {
-            Ok(()) => {
+            Ok(report) => {
                 self.diagnostics
                     .inner
                     .successes
                     .fetch_add(1, Ordering::Relaxed);
+                if report.dropped_data_points > 0 {
+                    self.diagnostics
+                        .inner
+                        .dropped_data_points
+                        .fetch_add(report.dropped_data_points, Ordering::Relaxed);
+                }
                 // A diagnostics timestamp for operators, never stored or compared by Forge; a
                 // clock before the Unix epoch reads as zero, like "no success yet".
                 #[expect(
@@ -361,6 +422,23 @@ impl HttpExporter {
                 );
                 if self.export_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
                     aster_forge_logging::info!("OTLP metrics export recovered");
+                }
+                if report.dropped_data_points == 0 {
+                    if self.drop_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
+                        aster_forge_logging::info!(
+                            "OTLP metrics export no longer skips out-of-range data points"
+                        );
+                    }
+                } else if self.drop_failing.failed() == aster_forge_logging::FailureRun::Started {
+                    aster_forge_logging::warn!(
+                        dropped_data_points = report.dropped_data_points,
+                        "OTLP metrics export skipped out-of-range u64 data points"
+                    );
+                } else {
+                    aster_forge_logging::debug!(
+                        dropped_data_points = report.dropped_data_points,
+                        "OTLP metrics export skipped out-of-range u64 data points"
+                    );
                 }
             }
             Err(error) => {
@@ -400,8 +478,9 @@ impl PushMetricExporter for HttpExporter {
             reason = "the SDK's error takes only a message; `record` has already recorded the \
                       failure"
         )]
-        let result =
-            result.map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into()));
+        let result = result
+            .map(|_report| ())
+            .map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into()));
         std::future::ready(result)
     }
     fn force_flush(&self) -> OTelSdkResult {

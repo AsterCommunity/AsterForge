@@ -40,6 +40,7 @@ impl ProcessTree {
     }
 
     /// Confirm containment is empty, once the immediate child is reaped ([`Self::wait_direct`]).
+    /// The wait is bounded by the shared cleanup budget owned by `run`.
     pub(crate) async fn wait_tree(&mut self) -> io::Result<()> {
         backend::wait_tree(&mut *self.child, self.identity).await
     }
