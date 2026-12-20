@@ -431,7 +431,7 @@ where
             .await
         {
             Ok(Some(value)) => {
-                trace_lookup(RedisOperation::Take, Lookup::of(Some(value.as_ref())));
+                trace_lookup(RedisOperation::Take, Lookup::of(Some(value.as_slice())));
                 self.delete_local(key).await;
                 Some(value)
             }
