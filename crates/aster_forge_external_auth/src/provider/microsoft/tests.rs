@@ -572,7 +572,11 @@ mod verified_payload_regression {
         format!("{origin}/{tenant}/v2.0")
     }
 
-    fn discovery(origin: web::Data<String>, path: web::Path<String>) -> HttpResponse {
+    #[expect(
+        clippy::unused_async,
+        reason = "actix-web 4 routes async handlers; this mock has nothing to await"
+    )]
+    async fn discovery(origin: web::Data<String>, path: web::Path<String>) -> HttpResponse {
         let issuer = issuer_of(origin.get_ref(), &path.into_inner());
         HttpResponse::Ok().json(json!({
             "issuer": issuer,
@@ -585,11 +589,19 @@ mod verified_payload_regression {
         }))
     }
 
-    fn jwks() -> HttpResponse {
+    #[expect(
+        clippy::unused_async,
+        reason = "actix-web 4 routes async handlers; this mock has nothing to await"
+    )]
+    async fn jwks() -> HttpResponse {
         HttpResponse::Ok().json(json!({ "keys": [signing_key().as_verification_key()] }))
     }
 
-    fn token(
+    #[expect(
+        clippy::unused_async,
+        reason = "actix-web 4 routes async handlers; this mock has nothing to await"
+    )]
+    async fn token(
         fixture: web::Data<Fixture>,
         origin: web::Data<String>,
         path: web::Path<String>,
