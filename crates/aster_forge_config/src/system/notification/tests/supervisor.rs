@@ -869,7 +869,7 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
                 rid("node-b"),
                 ["feature"],
             ))
-            .unwrap_or_else(|error| {
+            .unwrap_or_else(|_error| {
                 panic!(
                     "reload {delivered} should reach the live subscription; reloads={:?}, \
                      logs={}",
@@ -894,7 +894,8 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
     shutdown.cancel();
     timeout(Duration::from_secs(1), worker)
         .await
-        .expect("worker should finish after shutdown");
+        .expect("worker should finish after shutdown")
+        .expect("worker should succeed");
 
     let events = logs.events();
     let panics = events
