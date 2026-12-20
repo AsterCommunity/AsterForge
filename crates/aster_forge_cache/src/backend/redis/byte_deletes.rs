@@ -33,11 +33,11 @@ where
     /// Keeps `keys` as deletes Redis did not confirm, and makes an eviction past the bound
     /// visible: the evicted key's staleness window falls back to its Redis TTL, counted instead
     /// of silent. The WARN is edge-triggered, once per failure run.
-    pub(super) fn record_byte_deletes(&self, keys: &[String]) {
+    pub(super) fn record_byte_deletes(&self, keys: &[&[u8]]) {
         if keys.is_empty() {
             return;
         }
-        let owned: Vec<Vec<u8>> = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+        let owned: Vec<Vec<u8>> = keys.iter().map(|key| (*key).to_vec()).collect();
         if self.byte_pending.record(&owned) == Recorded::EvictedOldest {
             self.metrics.record(crate::CacheEvent::ByteDeletesEvicted);
             if self.byte_pending_evicted.failed() == aster_forge_logging::FailureRun::Started {

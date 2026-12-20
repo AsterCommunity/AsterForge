@@ -723,7 +723,7 @@ where
             .await
             .is_err()
         {
-            self.record_byte_deletes(&[key.to_owned()]);
+            self.record_byte_deletes(&[key.as_bytes()]);
         }
     }
 

@@ -97,7 +97,7 @@ impl BytePendingDeletes {
             if state
                 .keys
                 .get(key)
-                .is_some_and(|pending| pending.sequence == *sequence)
+                .is_some_and(|stored| *stored == *sequence)
             {
                 state.keys.remove(key);
             }
