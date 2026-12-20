@@ -740,6 +740,13 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
         }
     });
 
+    timeout(Duration::from_secs(1), async {
+        while notifier.subscribe_attempts() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the worker should subscribe before the first reload");
     sender
         .send(ConfigReloadMessage::new(
             TEST_NAMESPACE,
@@ -904,6 +911,13 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     .expect("the connection observation should reach the observer");
 
     // ...and the reload delivered afterwards must still reach the callback.
+    timeout(Duration::from_secs(1), async {
+        while notifier.subscribe_attempts() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the worker should subscribe before the first reload");
     sender
         .send(ConfigReloadMessage::new(
             TEST_NAMESPACE,
