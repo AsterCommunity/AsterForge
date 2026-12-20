@@ -5,12 +5,17 @@
 
 use crate::errors::Result;
 
-const MAIL_OUTBOX_DISPATCH_CONFIG: aster_forge_mail::MailOutboxDispatchConfig =
-    aster_forge_mail::MailOutboxDispatchConfig::new(
-        20,
-        32,
-        aster_forge_mail::MailOutboxRetryPolicy::new(6, aster_forge_mail::DEFAULT_ERROR_MAX_LEN),
-    );
+/// The dispatcher's budget, built once on the startup path: `MailOutboxRetryPolicy::new`
+/// validates the attempt budget, and a refused value stops the startup instead of silently
+/// ending every delivery on its first transient error.
+pub fn dispatch_config(
+) -> Result<aster_forge_mail::MailOutboxDispatchConfig> {
+    let retry_policy = aster_forge_mail::MailOutboxRetryPolicy::new(
+        6,
+        aster_forge_mail::DEFAULT_ERROR_MAX_LEN,
+    )?;
+    Ok(aster_forge_mail::MailOutboxDispatchConfig::new(20, 32, retry_policy))
+}
 
 /// The product side of the mail outbox dispatcher (#605): the sender, the delivery of one claimed
 /// row, and the sent and failed audits. Forge runs the consumer, its claims and its shutdown.
@@ -69,12 +74,12 @@ impl aster_forge_mail::MailOutboxHandler for ProductMail {
 pub fn consumer(
     store: aster_forge_mail::MailOutboxStore,
     mail_sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
-) -> aster_forge_mail::MailOutboxConsumer<ProductMail> {
-    aster_forge_mail::MailOutboxConsumer::new(
+) -> Result<aster_forge_mail::MailOutboxConsumer<ProductMail>> {
+    Ok(aster_forge_mail::MailOutboxConsumer::new(
         store,
-        MAIL_OUTBOX_DISPATCH_CONFIG,
+        dispatch_config()?,
         ProductMail { mail_sender },
-    )
+    ))
 }
 
 /// The runtime mail settings. Replace this placeholder with the product's runtime configuration:
