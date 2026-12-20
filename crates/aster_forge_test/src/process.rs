@@ -110,21 +110,19 @@ impl TestProcess {
     ///
     /// # Panics
     ///
-    /// Panics when the signal command fails, SIGTERM is rejected, or child status cannot be read.
+    /// Panics when SIGTERM cannot be sent or child status cannot be read.
     #[cfg(unix)]
     pub fn terminate_gracefully(&mut self, timeout: Duration) -> bool {
         let Some(child) = self.child.as_mut() else {
             return true;
         };
-        let status = Command::new("/bin/kill")
-            .args(["-TERM", &child.id().to_string()])
-            .status()
-            .unwrap_or_else(|error| panic!("failed to send SIGTERM to {}: {error}", self.name));
-        assert!(
-            status.success(),
-            "failed to send SIGTERM to {}: {status}",
-            self.name
-        );
+        // The syscall instead of /bin/kill: distroless images carry no kill binary, and a
+        // missing tool must not read as "SIGTERM was rejected". A direct child that has not
+        // been reaped still accepts the signal, like the binary's kill(1) did.
+        let pid = rustix::process::Pid::from_child(child);
+        if let Err(error) = rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+            panic!("failed to send SIGTERM to {}: {error}", self.name);
+        }
 
         let started = Instant::now();
         loop {
