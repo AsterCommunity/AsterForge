@@ -750,7 +750,7 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
     sender
         .send(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            rid("node-a"),
+            rid("node-b"),
             ["feature"],
         ))
         .expect("the subscription should still exist for the first reload");
@@ -933,7 +933,7 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     sender
         .send(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            rid("node-a"),
+            rid("node-b"),
             ["feature"],
         ))
         .expect("the subscription should still exist after the observer panicked");
