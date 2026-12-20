@@ -696,7 +696,7 @@ async fn repeated_reconcile_failures_warn_once_and_recover_at_info() {
 
 #[tokio::test]
 async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
-    let _logs = CapturedLogs::capture();
+    let _logs = aster_forge_logging::test_support::CapturedLogs::capture();
     let (sender, _) = broadcast::channel(8);
     let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
         sender.clone(),
