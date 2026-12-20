@@ -174,7 +174,13 @@ fn normalize_optional_url(
     // Keeping provider endpoints out of internal networks is a deployment and product
     // responsibility; a product that needs to pin addresses injects a trusted transport
     // (`provider::ExternalAuthProviderConfig::outbound_http_client`, built with
-    // `aster_forge_http`'s `resolve_to_addrs` and `no_proxy`).
+    // `aster_forge_http`'s `resolve_to_addrs` and `no_proxy`). Those tools have narrow reach:
+    // `resolve_to_addrs` pins only the hostnames it lists, and `no_proxy` only disables
+    // proxies. The authorization, token, userinfo and JWKS endpoints the discovery document
+    // returns are hosts of their own, and the driver does not check them against the issuer.
+    // Isolating internal networks therefore needs the product's egress policy or target
+    // allowlist to cover every host discovery may return; pinning the issuer host alone is
+    // necessary but not sufficient.
     if !aster_forge_utils::url::has_http_scheme(&parsed) {
         return Err(ExternalAuthError::invalid(field, Problem::NotHttpScheme));
     }
