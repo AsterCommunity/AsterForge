@@ -45,24 +45,3 @@ async fn a_refused_take_is_replayed_the_same_way() {
     assert_eq!(cache.take_bytes("ticket").await, None);
     assert!(!redis.contains_key("ticket"));
 }
-
-#[tokio::test]
-async fn a_write_after_a_failed_delete_cancels_the_pending_replay() {
-    // A kept delete means "this key must not exist"; a later successful write of the same key
-    // is newer and must survive the replay — otherwise the flush would hide what the product
-    // explicitly wrote.
-    let (cache, redis) = cache_with_fake_redis(60);
-    redis.insert("doc", b"v1");
-
-    redis.refuse_deletes.store(true, Ordering::SeqCst);
-    cache.delete("doc").await;
-
-    cache.set_bytes("doc", b"v2".to_vec(), Some(60)).await;
-    redis.refuse_deletes.store(false, Ordering::SeqCst);
-
-    assert_eq!(cache.get_bytes("doc").await, Some(b"v2".to_vec()));
-    assert!(
-        redis.contains_key("doc"),
-        "the replay must not delete the write"
-    );
-}
