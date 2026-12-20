@@ -42,7 +42,9 @@ pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
     assert_eq!((stats.claimed, stats.retried), (1, 1), "exactly due");
     let retry_due = failed_at
         + Duration::seconds(
-            MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).retry_delay_secs(1),
+            MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN)
+                .expect("valid retry policy")
+                .retry_delay_secs(1),
         );
     assert_eq!(
         claimed_at(&store, &clock, retry_due - TICK).await,

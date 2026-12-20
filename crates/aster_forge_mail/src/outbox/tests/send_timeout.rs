@@ -406,7 +406,7 @@ async fn a_claim_whose_window_cannot_cover_a_send_and_its_marks_is_released_unse
 #[tokio::test]
 async fn a_released_claims_error_respects_the_error_cap() {
     let mut capped = config();
-    capped.retry_policy = crate::MailOutboxRetryPolicy::new(3, 16);
+    capped.retry_policy = crate::MailOutboxRetryPolicy::new(3, 16).expect("valid retry policy");
     let (_, delivered, retried) = claim_with_window_left(&capped, Duration::ZERO).await;
     assert!(!delivered);
     assert_eq!(
@@ -415,6 +415,7 @@ async fn a_released_claims_error_respects_the_error_cap() {
             2,
             0,
             crate::MailOutboxRetryPolicy::new(3, 16)
+                .expect("valid retry policy")
                 .truncate_error("mail outbox claim released unsent")
         )]
     );

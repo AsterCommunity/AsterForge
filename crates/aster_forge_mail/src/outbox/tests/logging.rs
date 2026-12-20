@@ -69,7 +69,11 @@ fn row(attempt_count: i32) -> StoredRow {
 }
 
 fn config() -> MailOutboxDispatchConfig {
-    MailOutboxDispatchConfig::new(20, 1, MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN))
+    MailOutboxDispatchConfig::new(
+        20,
+        1,
+        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
+    )
 }
 
 fn settings() -> MailRuntimeSettings {
@@ -342,6 +346,7 @@ async fn the_retry_events_carry_the_fields() {
         assert_eq!(decided.field("error_kind"), Some("not_sent"));
         assert_eq!(decided.field("permanent"), Some("false"));
         let delay_secs = MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN)
+            .expect("valid retry policy")
             .retry_delay_secs(attempt_count + 1);
         assert_eq!(
             decided.field("retry_delay_ms"),
