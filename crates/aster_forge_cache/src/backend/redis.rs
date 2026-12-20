@@ -739,7 +739,7 @@ where
                 .await
                 .is_err()
             {
-                self.record_byte_deletes(keys);
+                self.record_byte_deletes(&keys);
             }
         }
     }
