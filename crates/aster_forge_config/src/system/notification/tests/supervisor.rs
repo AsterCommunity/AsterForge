@@ -693,3 +693,65 @@ async fn repeated_reconcile_failures_warn_once_and_recover_at_info() {
     assert_eq!(text.lines().count(), events.len(), "{text}");
     drop(sender);
 }
+
+#[tokio::test]
+async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
+    let _logs = CapturedLogs::capture();
+    let (sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
+        sender.clone(),
+    )]));
+    let shutdown = CancellationToken::new();
+    let reloads = Arc::new(AtomicUsize::new(0));
+    let worker_reloads = reloads.clone();
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+
+    let worker = tokio::spawn(async move {
+        let mut reload = move |message| {
+            let worker_reloads = worker_reloads.clone();
+            let _ = message;
+            async move {
+                if worker_reloads.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("the first reload callback panics on its input");
+                }
+                Ok(())
+            }
+        };
+        let mut reconcile = || async { Ok(()) };
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .run(worker_shutdown)
+        .await
+    });
+
+    sender
+        .send(ConfigReloadMessage::new(
+            TEST_NAMESPACE,
+            rid("node-a"),
+            ["feature"],
+        ))
+        .expect("the subscription should still exist for the first reload");
+    // The first reload panics; the subscription survives, so the second reload still reaches
+    // the same callback.
+    timeout(Duration::from_secs(1), async {
+        while reloads.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second reload must still reach the callback after the first panicked");
+    shutdown.cancel();
+    let _ = timeout(Duration::from_secs(1), worker).await;
+
+    let text = _logs.text();
+    assert!(
+        text.contains("callback_panicked"),
+        "the panic is reported through its classified reason: {text}"
+    );
+}

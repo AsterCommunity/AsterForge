@@ -5,7 +5,9 @@ use aster_forge_logging::{EscapedChain, FailureEdge};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use async_trait::async_trait;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::time::Instant as RetryInstant;
@@ -261,9 +263,21 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
                 () = shutdown.cancelled() => return Ok(()),
                 () = retry.wait() => {
                     retry.deadline = None;
-                    let Some(result) = await_config_callback(&shutdown, (self.reconcile)()).await
-                    else { return Ok(()); };
-                    retry.finish(&result, &reload_edge, "reload_retry", self.reconnect_policy);
+                    match await_config_callback(&shutdown, (self.reconcile)()).await {
+                        CallbackOutcome::Shutdown => return Ok(()),
+                        CallbackOutcome::Panicked => {
+                            report_callback_panic(&reload_edge, "reload_retry");
+                            retry.schedule(self.reconnect_policy);
+                        }
+                        CallbackOutcome::Value(result) => {
+                            retry.finish(
+                                &result,
+                                &reload_edge,
+                                "reload_retry",
+                                self.reconnect_policy,
+                            );
+                        }
+                    }
                     continue;
                 }
                 () = check.due(), if retry.deadline.is_none() => {
@@ -274,11 +288,18 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
                         &reload_edge,
                         self.reconnect_policy,
                     );
-                    let Some(result) = await_config_callback(&shutdown, checked).await
-                    else { return Ok(()); };
-                    if let Err(error) = result {
-                        report_reload_failure(&reload_edge, &error, PERIODIC_CHECK);
-                        retry.schedule(self.reconnect_policy);
+                    match await_config_callback(&shutdown, checked).await {
+                        CallbackOutcome::Shutdown => return Ok(()),
+                        CallbackOutcome::Panicked => {
+                            report_callback_panic(&reload_edge, PERIODIC_CHECK);
+                            retry.schedule(self.reconnect_policy);
+                        }
+                        CallbackOutcome::Value(result) => {
+                            if let Err(error) = result {
+                                report_reload_failure(&reload_edge, &error, PERIODIC_CHECK);
+                                retry.schedule(self.reconnect_policy);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -287,14 +308,27 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
             };
             let operation = match update {
                 Some(aster_forge_events::EventSubscriptionUpdate::Connection(observation)) => {
-                    observe_config_sync_connection(self.connection_observer, observation);
+                    observe_config_sync_connection(
+                        self.connection_observer,
+                        observation,
+                        &reload_edge,
+                    );
                     if !matches!(
                         observation.state,
                         EventConnectionState::Connected | EventConnectionState::Recovered
                     ) {
                         continue;
                     }
-                    let Some(result) = await_config_callback(&shutdown, (self.reconcile)()).await
+                    let Some(result) =
+                        (match await_config_callback(&shutdown, (self.reconcile)()).await {
+                            CallbackOutcome::Shutdown => None,
+                            CallbackOutcome::Panicked => {
+                                report_callback_panic(&reload_edge, "reconcile");
+                                retry.schedule(self.reconnect_policy);
+                                continue;
+                            }
+                            CallbackOutcome::Value(result) => Some(result),
+                        })
                     else {
                         return Ok(());
                     };
@@ -316,7 +350,15 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
                 }
                 None => return Ok(()),
             };
-            let Some(result) = await_config_callback(&shutdown, operation).await else {
+            let Some(result) = (match await_config_callback(&shutdown, operation).await {
+                CallbackOutcome::Shutdown => None,
+                CallbackOutcome::Panicked => {
+                    report_callback_panic(&reload_edge, "reload");
+                    retry.schedule(self.reconnect_policy);
+                    continue;
+                }
+                CallbackOutcome::Value(result) => Some(result),
+            }) else {
                 return Ok(());
             };
             // A reload's success ends no failure run: only the reconcile or retry that clears the
@@ -329,14 +371,50 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
     }
 }
 
+/// What one product callback invocation ended with.
+///
+/// `Shutdown` still exits the task. `Panicked` is isolated here and retried through the same
+/// paths as a failed callback: the periodic check and the reconnect reconcile rerun the whole
+/// callback, so a panicking callback heals instead of taking the subscription down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallbackOutcome<T> {
+    Shutdown,
+    Panicked,
+    Value(T),
+}
+
+/// Runs `callback` with its panics isolated: a panic during any poll becomes
+/// [`CallbackOutcome::Panicked`], and the dropped future is simply gone — the callback reruns
+/// from scratch on the next retry or periodic check.
+struct IsolatedCallback<F> {
+    inner: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for IsolatedCallback<F> {
+    type Output = CallbackOutcome<F::Output>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            this.inner.as_mut().poll(cx)
+        })) {
+            Ok(poll) => poll.map(CallbackOutcome::Value),
+            Err(_) => Poll::Ready(CallbackOutcome::Panicked),
+        }
+    }
+}
+
 async fn await_config_callback<T>(
     shutdown: &CancellationToken,
     callback: impl Future<Output = T>,
-) -> Option<T> {
+) -> CallbackOutcome<T> {
+    let isolated = IsolatedCallback {
+        inner: Box::pin(callback),
+    };
     tokio::select! {
         biased;
-        () = shutdown.cancelled() => None,
-        result = callback => Some(result),
+        () = shutdown.cancelled() => CallbackOutcome::Shutdown,
+        result = isolated => result,
     }
 }
 
@@ -445,9 +523,29 @@ where
     result
 }
 
+/// Reports one isolated observer/callback panic: WARN when the failure run starts, DEBUG on
+/// repeats. The payload never enters the log; the field is the classified reason.
+fn report_callback_panic(edge: &FailureEdge, stage: &'static str) {
+    if edge.failed() == aster_forge_logging::FailureRun::Started {
+        aster_forge_logging::warn!(
+            stage,
+            reason = "callback_panicked",
+            "config sync callback panicked; the subscription continues and the callback reruns \
+             on the next retry or periodic check"
+        );
+    } else {
+        aster_forge_logging::debug!(
+            stage,
+            reason = "callback_panicked",
+            "config sync callback panicked again"
+        );
+    }
+}
+
 fn observe_config_sync_connection(
     observer: Option<&dyn EventConnectionObserver>,
     observation: EventConnectionObservation,
+    edge: &FailureEdge,
 ) {
     let EventConnectionObservation {
         state,
@@ -455,7 +553,13 @@ fn observe_config_sync_connection(
         backoff,
     } = observation;
     if let Some(observer) = observer {
-        observer.observe_event_connection(observation);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            observer.observe_event_connection(observation);
+        }))
+        .is_err()
+        {
+            report_callback_panic(edge, "connection_observer");
+        }
     }
     // The event supervisor reports the outage once, in its `event_subscription` span (WARN at the
     // first failure, INFO at recovery): these transitions are DEBUG only.

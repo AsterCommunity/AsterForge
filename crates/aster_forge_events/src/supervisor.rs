@@ -55,7 +55,15 @@ where
     F: Fn(EventConnectionObservation) + Send + Sync,
 {
     fn observe_event_connection(&self, observation: EventConnectionObservation) {
-        self(observation);
+        // A panicking observer takes this task down with it; the subscription itself is
+        // healthy, so one observer's bug must not end the event bus (#903).
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self(observation))).is_err() {
+            aster_forge_logging::warn!(
+                stage = "event_bus",
+                reason = "observer_panicked",
+                "event connection observer panicked; the subscription continues"
+            );
+        }
     }
 }
 

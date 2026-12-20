@@ -193,3 +193,17 @@ async fn a_failing_first_subscribe_warns_once() {
         logs.text()
     );
 }
+
+#[test]
+fn a_panicking_connection_observer_does_not_propagate() {
+    // The observer runs inside the subscription task: its panic must stay isolated (#903).
+    fn observation() -> EventConnectionObservation {
+        EventConnectionObservation {
+            state: EventConnectionState::Connected,
+            reconnect_attempt: 1,
+            backoff: Duration::ZERO,
+        }
+    }
+    let observer = |_: EventConnectionObservation| panic!("the observer's own bug");
+    observer.observe_event_connection(observation());
+}
