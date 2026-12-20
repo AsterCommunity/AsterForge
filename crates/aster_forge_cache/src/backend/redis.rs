@@ -464,6 +464,9 @@ where
             .ok()
             .is_some()
         {
+            // The write is newer than any delete of this key still kept: it must not land
+            // after the write and hide it.
+            self.byte_pending.remove(key.as_bytes());
             self.delete_local(key).await;
         } else {
             self.set_local_bytes(key, value, ttl_secs).await;
@@ -505,6 +508,9 @@ where
             .ok()
         {
             Some(Some(_)) => {
+                // The claim is a newer write than any kept delete: cancel the replay, or it
+                // would land after the write and hide it.
+                self.byte_pending.remove(key.as_bytes());
                 self.delete_local(key).await;
                 SetIfAbsent::Claimed
             }
