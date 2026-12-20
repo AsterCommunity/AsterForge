@@ -4,6 +4,7 @@
     reason = "test code: a panic fails the test"
 )]
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
@@ -207,7 +208,9 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
 async fn cancellation_isolates_a_phase_destructor_panic() {
     // The phase future owns a guard that panics when dropped: when the cancellation
     // drops the hung future, the destructor panic must stay isolated in the phase task
-    // instead of unwinding through the coordinator and skipping component cleanup.
+    // instead of unwinding through the coordinator and skipping component cleanup. The
+    // trigger cancels only after the phase signalled that it is hung inside the
+    // coordinator's select, so the drop path is deterministic.
     struct PanicOnDrop;
     impl Drop for PanicOnDrop {
         fn drop(&mut self) {
@@ -215,24 +218,45 @@ async fn cancellation_isolates_a_phase_destructor_panic() {
         }
     }
 
+    let hang_opened = Arc::new(tokio::sync::Notify::new());
+    let cancel_now = Arc::new(tokio::sync::Notify::new());
     let mut coordinator = StartupCoordinator::default();
-    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, || {
-        let guard = PanicOnDrop;
-        async move {
-            let _alive = guard;
-            std::future::pending::<Result<(), crate::PhaseError>>().await
+    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, {
+        let hang_opened = Arc::clone(&hang_opened);
+        let cancel_now = Arc::clone(&cancel_now);
+        move || {
+            let guard = PanicOnDrop;
+            let hang_opened = Arc::clone(&hang_opened);
+            let cancel_now = Arc::clone(&cancel_now);
+            async move {
+                // Owned by the future: the guard only panics when the cancellation
+                // drops the hung future inside the phase task.
+                let _alive = guard;
+                hang_opened.notify_one();
+                cancel_now.notified().await;
+                std::future::pending::<Result<(), crate::PhaseError>>().await
+            }
         }
     });
 
     let shutdown = tokio_util::sync::CancellationToken::new();
-    let runner = tokio::spawn(coordinator.run(&shutdown));
-    tokio::task::yield_now().await;
-    shutdown.cancel();
+    tokio::spawn({
+        let hang_opened = Arc::clone(&hang_opened);
+        let cancel_now = Arc::clone(&cancel_now);
+        let shutdown = shutdown.clone();
+        async move {
+            hang_opened.notified().await;
+            shutdown.cancel();
+            cancel_now.notify_waiters();
+        }
+    });
 
-    let report = tokio::time::timeout(std::time::Duration::from_secs(1), runner)
-        .await
-        .expect("the coordinator should survive the destructor panic and finish")
-        .expect("the coordinator task should not panic");
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        coordinator.run(&shutdown),
+    )
+    .await
+    .expect("the coordinator should survive the destructor panic and finish");
     assert!(report.was_cancelled());
     assert!(
         !report.phases.iter().any(|phase| phase.name == "hangs"),
