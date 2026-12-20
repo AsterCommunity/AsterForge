@@ -35,15 +35,15 @@ pub(super) async fn bounded<T>(
     budget: Duration,
     future: impl Future<Output = redis::RedisResult<T>>,
 ) -> redis::RedisResult<T> {
-    tokio::time::timeout(budget, future)
-        .await
-        .map_err(|_| {
-            redis::RedisError::from(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("redis did not answer within {}ms", budget.as_millis()),
-            ))
-        })
-        .and_then(|result| result)
+    // The only error `timeout` produces is `Elapsed`, which carries no information: the
+    // error kind below already says the budget was exceeded.
+    match tokio::time::timeout(budget, future).await {
+        Ok(result) => result,
+        Err(_) => Err(redis::RedisError::from(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("redis did not answer within {}ms", budget.as_millis()),
+        ))),
+    }
 }
 
 /// Publishes on one kept connection, shared by every clone.

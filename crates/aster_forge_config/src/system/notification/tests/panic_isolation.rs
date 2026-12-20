@@ -2,10 +2,7 @@
 //! never take the subscription task down, and the classified WARN must be
 //! edge-triggered (first failure WARN, repeats DEBUG).
 
-use aster_forge_events::{
-    EventConnectionObservation, EventConnectionObserver, EventConnectionState,
-};
-use aster_forge_logging::{Level, test_support::CapturedLogs};
+use aster_forge_events::EventConnectionObservation;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

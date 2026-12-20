@@ -72,7 +72,6 @@ impl MailOutboxRetryPolicy {
     /// # Errors
     ///
     /// [`MailOutboxRetryPolicyError::NoAttempts`] when `max_attempts` is zero or negative.
-    #[must_use]
     pub const fn new(
         max_attempts: i32,
         max_error_len: usize,
