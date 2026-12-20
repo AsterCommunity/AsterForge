@@ -2395,6 +2395,51 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- `aster_forge_middleware`: the CORS combination `CorsAllowedOrigins::Any` +
+  `allow_credentials = true` is now an invalid runtime policy (previously the middleware
+  reflected every request origin with `Access-Control-Allow-Credentials: true`). Reject it
+  where the policy is parsed with the new `RuntimeCorsPolicy::validate` (`InvalidPolicy`
+  error), and the shared engine now refuses to grant CORS headers for it on every request
+  path: the response carries no CORS grant and the error goes to the product's `map_error`
+  as the new `CorsMiddlewareErrorKind::InvalidPolicy` (map it like `InvalidResponse`, a 5xx
+  configuration problem). List the origins explicitly instead, or serve the wildcard without
+  credentials. This is a breaking change: exhaustive `CorsMiddlewareErrorKind` matches gain
+  the `InvalidPolicy` arm.
+- `aster_forge_runtime`: `AsterRuntime::run()` now installs the termination signal
+  listeners before startup (Unix) and returns the new `AsterRuntimeError::SignalInstall`
+  when the platform refuses them (a seccomp profile, a hardened container). Previously the
+  failure was logged, the runtime shut down immediately, and `run()` returned `Ok`, so an
+  orchestrator saw a graceful exit with status 0 and restarted in a loop. Windows has no
+  synchronous install point: registration happens in the background wait task there, and a
+  registration failure is logged and triggers the stop flow, so `SignalInstall` is not a
+  full startup check on Windows. Exhaustive
+  `AsterRuntimeError` matches gain the `SignalInstall` arm.
+- `aster_forge_mail`: `MailOutboxRetryPolicy::new(max_attempts, max_error_len)` now
+  validates its attempt budget and returns `Result<Self, MailOutboxRetryPolicyError>`
+  (previously a plain value): `max_attempts` below one is refused with
+  `MailOutboxRetryPolicyError::NoAttempts` instead of silently turning every delivery's
+  first transient failure into a terminal one.
+- `aster_forge_cache`: `CacheConfig` deserialization now rejects unknown fields (the same
+  strictness as the logging configuration). A misspelled `[cache]` key fails the startup and
+  names the refused key instead of silently falling back to the field's default; the legacy
+  `redis_url` alias is still accepted.
+- `aster_forge_config`: `ConfigNotificationError::Channel(tokio::sync::broadcast::error::RecvError)`
+  is replaced by the typed variants `ChannelClosed` and `ChannelLagged { skipped }` (the
+  transparent passthrough wrapped a driver type that is not a Forge redacting type). The
+  `Display` texts are fixed; the lagged variant reports the number of dropped notifications.
+  Exhaustive `ConfigNotificationError` matches gain the two arms.
+- `aster_forge_middleware`: the Actix `ClientAddressKeyExtractor` no longer falls back to a
+  hardcoded English 429 body ("Too many requests, retry in Ns"). Its rejection response is
+  now required at construction: `ClientAddressKeyExtractor::new(rejection_response)` replaces
+  `Default` + `with_rejection_response`, with the same contract the Axum limiter already
+  enforces — the builder arrives preset with `429 Too Many Requests` and `Retry-After`, the
+  implementation writes the body. The `RateLimitKeyExtractor` trait documents the contract;
+  implementors that relied on the default body must supply their own envelope.
+- `aster_forge_metrics`: `MetricError::InvalidValue`'s `Display` no longer says "or counter
+  overflow", and a product counter addition past `u64::MAX` is no longer rejected by a
+  write-only per-series mirror (no snapshot ever read it). The addition goes to the
+  OpenTelemetry SDK like every other one; `try_inc` still rejects closed providers, invalid
+  labels and exhausted series limits.
 - Upgrade `fuser` to 0.21.0 and `testcontainers` to 0.29 (with bollard 0.22), plus the
   compatible-range refresh pulled in alongside (`actix-web` 4.24, `actix-service` 2.1,
   `chrono` 0.4.46, `cookie` 0.18.4, `lettre` 0.11.26, `process-wrap` 11.1, `rand` 0.10.5,

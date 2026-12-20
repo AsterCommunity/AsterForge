@@ -68,6 +68,12 @@ impl From<aster_forge_db::DbOpenError> for AppError {
     }
 }
 
+impl From<aster_forge_mail::MailOutboxRetryPolicyError> for AppError {
+    fn from(error: aster_forge_mail::MailOutboxRetryPolicyError) -> Self {
+        Self::Config(error.to_string())
+    }
+}
+
 impl From<aster_forge_mail::MailOutboxStoreError> for AppError {
     fn from(error: aster_forge_mail::MailOutboxStoreError) -> Self {
         // The display text names the operation; the classification is in the source chain.

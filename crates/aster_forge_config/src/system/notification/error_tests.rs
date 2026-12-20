@@ -1,8 +1,6 @@
 //! The notification error chain: typed sources, nothing secret in any link.
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
-use tokio::sync::broadcast;
-
 use super::{ConfigChangeNotifier, InMemoryConfigNotifier};
 #[cfg(feature = "redis-pubsub")]
 use aster_forge_utils::url::CredentialedUrl;
@@ -124,7 +122,7 @@ async fn an_unreachable_redis_keeps_typed_sources_without_the_password() {
     assert!(chain.contains("redis driver error (kind Io)"), "{chain}");
 }
 
-/// The in-memory channel's own error is the source, passed through unchanged.
+/// The closed in-memory channel is the typed `ChannelClosed` source, not a driver error.
 #[tokio::test]
 async fn a_closed_in_memory_channel_is_the_typed_source() {
     let notifier = InMemoryConfigNotifier::new(1);
@@ -137,7 +135,7 @@ async fn a_closed_in_memory_channel_is_the_typed_source() {
         .expect("the notification error is the source");
     assert!(matches!(
         source,
-        crate::ConfigNotificationError::Channel(broadcast::error::RecvError::Closed)
+        crate::ConfigNotificationError::ChannelClosed
     ));
 }
 

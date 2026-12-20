@@ -476,3 +476,234 @@ async fn discovery_classifies_the_body_like_oidc() {
         assert_eq!(discovery_problem(&error), expected, "{error:?}");
     }
 }
+
+// --- The verified token's tenant and domain-owner proof (evidence 06 minor-3) ---------------
+//
+// Both come from the *verified* token's payload, read through openidconnect's `Display`
+// (`{signing_input}.{signature}`, the compact form verified over) into `verified_payload`. If
+// an openidconnect upgrade changes that serialization, the payload read finds nothing and the
+// authority silently degrades (every sign-in loses its tenant and domain proof, fail-closed,
+// with no log line). The tests below walk the real exchange against a loopback mock, so that
+// change fails here instead of in production.
+
+mod verified_payload_regression {
+    #![expect(
+        clippy::arithmetic_side_effects,
+        reason = "test code: a panic fails the test"
+    )]
+
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use actix_web::{App, HttpResponse, HttpServer, web};
+    use aster_forge_db::clock::{Clock, WaitBound};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use openidconnect::PrivateSigningKey as _;
+    use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm};
+    use serde_json::json;
+
+    use super::*;
+    use crate::flow::ExternalAuthCallback;
+
+    const REDIRECT_URI: &str = "http://127.0.0.1/callback";
+
+    /// The mock's ID token fixture: the tenant ID it names and whether the domain-owner
+    /// claim rides along.
+    #[derive(Clone, Copy)]
+    struct Fixture {
+        tid: Option<&'static str>,
+        domain_verified: bool,
+    }
+
+    /// The mock provider's Ed25519 signing key, whose public half is served as the JWKS.
+    fn signing_key() -> CoreEdDsaPrivateSigningKey {
+        // An Ed25519 PKCS #8 document is this prefix and the 32-byte seed.
+        let mut der = vec![
+            0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
+        ];
+        der.extend([1; 32]);
+        let label = "PRIVATE KEY";
+        let pem = format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            STANDARD.encode(der)
+        );
+        let kid = openidconnect::JsonWebKeyId::new("key".to_string());
+        CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(kid)).unwrap()
+    }
+
+    /// A Microsoft-shaped ID token for the mock issuer, signed by the mock's key. The verifier
+    /// reads the system clock, so the timestamps move with it.
+    fn id_token(issuer: &str, fixture: Fixture) -> String {
+        let now = Clock::new(Arc::new(aster_forge_utils::time::SystemClock))
+            .now_unlocked(WaitBound::NoLock)
+            .unwrap()
+            .timestamp();
+        let mut claims = json!({
+            "iss": issuer,
+            "sub": "subject",
+            "aud": "client-id",
+            "iat": now,
+            "exp": now + 300,
+            "nonce": "nonce",
+        });
+        let object = claims
+            .as_object_mut()
+            .expect("the claims literal above is an object");
+        if let Some(tid) = fixture.tid {
+            object.insert("tid".to_owned(), json!(tid));
+        }
+        if fixture.domain_verified {
+            object.insert("xms_edov".to_owned(), json!(true));
+        }
+        let header = json!({ "alg": "EdDSA", "kid": "key" });
+        let message = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let signature = signing_key()
+            .sign(&CoreJwsSigningAlgorithm::EdDsa, message.as_bytes())
+            .unwrap();
+        format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+
+    fn issuer_of(origin: &str, tenant: &str) -> String {
+        format!("{origin}/{tenant}/v2.0")
+    }
+
+    async fn discovery(origin: web::Data<String>, path: web::Path<String>) -> HttpResponse {
+        let issuer = issuer_of(origin.get_ref(), &path.into_inner());
+        HttpResponse::Ok().json(json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": format!("{issuer}/token"),
+            "jwks_uri": format!("{issuer}/jwks"),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["EdDSA"],
+        }))
+    }
+
+    async fn jwks() -> HttpResponse {
+        HttpResponse::Ok().json(json!({ "keys": [signing_key().as_verification_key()] }))
+    }
+
+    async fn token(
+        fixture: web::Data<Fixture>,
+        origin: web::Data<String>,
+        path: web::Path<String>,
+        form: web::Form<HashMap<String, String>>,
+    ) -> HttpResponse {
+        let field = |name: &str| form.get(name).map(String::as_str);
+        assert_eq!(field("grant_type"), Some("authorization_code"));
+        assert_eq!(field("code"), Some("canary-code"));
+        assert_eq!(field("code_verifier"), Some("canary-verifier"));
+        assert_eq!(field("redirect_uri"), Some(REDIRECT_URI));
+        let issuer = issuer_of(origin.get_ref(), &path.into_inner());
+        HttpResponse::Ok().json(json!({
+            "access_token": "canary-token",
+            "token_type": "Bearer",
+            "id_token": id_token(&issuer, *fixture.into_inner()),
+        }))
+    }
+
+    /// Serves discovery, JWKS and the token endpoint under a loopback issuer shaped like a
+    /// Microsoft tenant URL; the Microsoft driver accepts loopback issuers exactly as
+    /// configured.
+    fn serve_mock(fixture: Fixture) -> (String, actix_web::dev::ServerHandle) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server_origin = origin.clone();
+        let server = HttpServer::new(move || {
+            App::new()
+                .app_data(web::Data::new(fixture))
+                .app_data(web::Data::new(server_origin.clone()))
+                .service(
+                    web::scope("/{tenant}/v2.0")
+                        .route(
+                            "/.well-known/openid-configuration",
+                            web::get().to(discovery),
+                        )
+                        .route("/jwks", web::get().to(jwks))
+                        .route("/token", web::post().to(token)),
+                )
+        })
+        .workers(1)
+        .listen(listener)
+        .unwrap()
+        .run();
+        let handle = server.handle();
+        tokio::spawn(server);
+        (origin, handle)
+    }
+
+    /// The real exchange path, discovery through verified payload, against the mock. Returns
+    /// the profile and the issuer the mock served, for the namespace comparison.
+    async fn exchange_with_mock(fixture: Fixture) -> (crate::flow::ExternalAuthProfile, String) {
+        let (origin, handle) = serve_mock(fixture);
+        let issuer = format!("{origin}/{TENANT_ID}/v2.0");
+        let mut provider = provider();
+        provider.issuer_url = Some(issuer.clone());
+        let callback = ExternalAuthCallback {
+            code: "canary-code".to_string(),
+            nonce: Some("nonce".to_string()),
+            pkce_verifier: Some("canary-verifier".to_string()),
+            redirect_uri: REDIRECT_URI.to_string(),
+        };
+        let result =
+            exchange_microsoft_callback(&microsoft_oidc_config(&provider).unwrap(), callback).await;
+        handle.stop(true).await;
+        (result.expect("the mock exchange should succeed"), issuer)
+    }
+
+    #[tokio::test]
+    async fn the_verified_token_yields_its_tenant_and_domain_owner_proof() {
+        let (profile, issuer) = exchange_with_mock(Fixture {
+            tid: Some(TENANT_ID),
+            domain_verified: true,
+        })
+        .await;
+        assert_eq!(profile.subject, "subject");
+        assert_eq!(
+            profile.identity_namespace, issuer,
+            "the namespace is the issuer the mock served"
+        );
+        assert_eq!(
+            profile.tenant.as_ref().map(MicrosoftTenantId::as_str),
+            Some(TENANT_ID),
+            "the tenant comes from the payload's tid through openidconnect's Display"
+        );
+        assert!(profile.domain_owner_verified);
+    }
+
+    #[tokio::test]
+    async fn without_xms_edov_the_domain_stays_unverified() {
+        let (profile, _issuer) = exchange_with_mock(Fixture {
+            tid: Some(TENANT_ID),
+            domain_verified: false,
+        })
+        .await;
+        assert_eq!(
+            profile.tenant.as_ref().map(MicrosoftTenantId::as_str),
+            Some(TENANT_ID)
+        );
+        assert!(!profile.domain_owner_verified, "absent fails closed");
+    }
+
+    #[tokio::test]
+    async fn a_foreign_tenant_reports_no_tenant() {
+        let (profile, _issuer) = exchange_with_mock(Fixture {
+            tid: Some(OTHER_TENANT_ID),
+            domain_verified: true,
+        })
+        .await;
+        assert_eq!(
+            profile.tenant, None,
+            "a tid that is not the issuer's tenant is refused"
+        );
+        // The domain proof reads the payload without the tenant check; authority needs both
+        // (the products' trusted-tenant policy), so it stays closed.
+        assert!(profile.domain_owner_verified);
+    }
+}

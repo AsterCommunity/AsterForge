@@ -18,7 +18,7 @@ fn rounds(drain_max_rounds: usize) -> MailOutboxDispatchConfig {
     MailOutboxDispatchConfig::new(
         20,
         drain_max_rounds,
-        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN),
+        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
     )
 }
 

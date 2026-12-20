@@ -80,6 +80,14 @@ pub(crate) fn evaluate(
         apply_preflight_headers(&mut response, policy, config)?;
         return Ok(CorsDecision::Preflight(response));
     }
+    // `Actual` is the only decision that runs the handler and grants CORS headers, so an
+    // invalid policy is refused here, before the handler runs: a policy that would reflect
+    // any origin with credentials must not let the endpoint's side effects happen while the
+    // grant is withheld on the response path. Decisions that never grant keep their current
+    // behavior (Pass and Reject answer without a grant, preflight is answered here without a
+    // handler), and the response-path check in `apply_origin_headers` stays as the second
+    // gate.
+    policy.validate()?;
     Ok(CorsDecision::Actual(origin))
 }
 
@@ -144,6 +152,10 @@ pub(crate) fn apply_origin_headers(
     policy: &RuntimeCorsPolicy,
     origin: &str,
 ) -> Result<(), CorsMiddlewareError> {
+    // Every CORS grant, preflight and actual, flows through here: an invalid policy fails
+    // closed (no grant headers, the error to the product's mapper), whatever its resolver
+    // handed out. `validate` is also the product's fail-fast check at configuration parse.
+    policy.validate()?;
     if !headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN) {
         let value = if policy.sends_wildcard_origin() {
             HeaderValue::from_static("*")

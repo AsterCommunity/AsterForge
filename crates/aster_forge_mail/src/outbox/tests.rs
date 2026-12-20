@@ -4,6 +4,7 @@ mod drain;
 mod failures;
 mod logging;
 mod ports;
+mod retry_policy;
 mod send_timeout;
 mod unsent_delivery;
 
@@ -55,7 +56,11 @@ async fn send<R>(delivery: MailOutboxDelivery<R>) -> Result<(), ProductError> {
 }
 
 fn config() -> MailOutboxDispatchConfig {
-    MailOutboxDispatchConfig::new(20, 1, MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN))
+    MailOutboxDispatchConfig::new(
+        20,
+        1,
+        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
+    )
 }
 
 #[test]
@@ -99,7 +104,7 @@ fn dispatch_stats_merge_adds_all_counters() {
 
 #[test]
 fn retry_policy_matches_default_mail_backoff() {
-    let policy = MailOutboxRetryPolicy::new(6, DEFAULT_ERROR_MAX_LEN);
+    let policy = MailOutboxRetryPolicy::new(6, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy");
 
     assert!(!policy.should_permanently_fail(5));
     assert!(policy.should_permanently_fail(6));
@@ -114,7 +119,7 @@ fn retry_policy_matches_default_mail_backoff() {
 #[test]
 fn retry_policy_classifies_delivery_failures() {
     use crate::{MailAddressRole, MailDeliveryError};
-    let policy = MailOutboxRetryPolicy::new(2, 3);
+    let policy = MailOutboxRetryPolicy::new(2, 3).expect("valid retry policy");
     let transient = MailDeliveryError::NotSent;
 
     assert_eq!(
@@ -143,6 +148,7 @@ fn retry_policy_classifies_delivery_failures() {
     };
     assert_eq!(
         MailOutboxRetryPolicy::new(6, DEFAULT_ERROR_MAX_LEN)
+            .expect("valid retry policy")
             .delivery_failure_decision(1, &permanent),
         super::MailOutboxDeliveryFailureDecision::PermanentFailure {
             attempt_count: 1,
@@ -162,7 +168,7 @@ fn a_stored_payload_debug_shows_only_its_length() {
 
 #[test]
 fn truncate_error_preserves_utf8_boundaries_and_replaces_nul() {
-    let policy = MailOutboxRetryPolicy::new(3, 3);
+    let policy = MailOutboxRetryPolicy::new(3, 3).expect("valid retry policy");
     assert_eq!(policy.truncate_error(&"界".repeat(4)), "界界界");
     assert_eq!(policy.truncate_error("a\0b"), "a\u{FFFD}b");
 }

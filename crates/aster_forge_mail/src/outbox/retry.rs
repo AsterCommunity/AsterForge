@@ -12,11 +12,21 @@ pub const DEFAULT_ERROR_MAX_LEN: usize = 1024;
 /// Retry and truncation policy for an outbox dispatcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxRetryPolicy {
-    /// Maximum number of delivery attempts before permanent failure.
-    pub max_attempts: i32,
+    /// Maximum number of delivery attempts before permanent failure. Private so the only
+    /// constructor is [`Self::new`], which validates the budget.
+    max_attempts: i32,
     /// Maximum stored error string length, counted in Unicode scalar values. The stored error
     /// is the failure's fixed `Display` ([`MailDeliveryError`](crate::MailDeliveryError)), which is already short.
-    pub max_error_len: usize,
+    max_error_len: usize,
+}
+
+/// Why [`MailOutboxRetryPolicy::new`] refused a retry policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MailOutboxRetryPolicyError {
+    /// The attempt budget is zero or negative: every delivery would land in a terminal
+    /// failure on its first transient error, with no retry at all.
+    #[error("the mail outbox retry policy must allow at least one delivery attempt")]
+    NoAttempts,
 }
 
 /// Decision returned after a mail delivery attempt fails.
@@ -56,13 +66,36 @@ impl MailOutboxDeliveryFailureDecision {
 }
 
 impl MailOutboxRetryPolicy {
-    /// Creates a retry policy.
+    /// Validates a retry policy. Build it once at startup, so a refused value stops the
+    /// startup instead of silently ending every delivery on its first transient failure.
+    ///
+    /// # Errors
+    ///
+    /// [`MailOutboxRetryPolicyError::NoAttempts`] when `max_attempts` is zero or negative.
     #[must_use]
-    pub const fn new(max_attempts: i32, max_error_len: usize) -> Self {
-        Self {
+    pub const fn new(
+        max_attempts: i32,
+        max_error_len: usize,
+    ) -> Result<Self, MailOutboxRetryPolicyError> {
+        if max_attempts < 1 {
+            return Err(MailOutboxRetryPolicyError::NoAttempts);
+        }
+        Ok(Self {
             max_attempts,
             max_error_len,
-        }
+        })
+    }
+
+    /// The attempt budget `new` validated.
+    #[must_use]
+    pub const fn max_attempts(&self) -> i32 {
+        self.max_attempts
+    }
+
+    /// The stored-error cap `new` accepted.
+    #[must_use]
+    pub const fn max_error_len(&self) -> usize {
+        self.max_error_len
     }
 
     /// Returns whether `attempt_count` should permanently fail.

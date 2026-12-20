@@ -82,6 +82,27 @@ impl RuntimeCorsPolicy {
     pub fn sends_wildcard_origin(&self) -> bool {
         matches!(self.allowed_origins, CorsAllowedOrigins::Any) && !self.allow_credentials
     }
+
+    /// Validates the policy. Call it where the product parses its runtime configuration (a
+    /// `DerivedConfig` build function), so an invalid one fails the configuration change
+    /// instead of waiting for the first request.
+    ///
+    /// # Errors
+    ///
+    /// [`CorsMiddlewareError`] with [`CorsMiddlewareErrorKind::InvalidPolicy`] when credentials
+    /// are allowed together with [`CorsAllowedOrigins::Any`]: the middleware would reflect every
+    /// request origin with `Access-Control-Allow-Credentials: true`, which hands any page the
+    /// victim's credentialed response. Serve such an origin list without credentials, or list
+    /// the origins explicitly.
+    pub fn validate(&self) -> Result<(), CorsMiddlewareError> {
+        if matches!(self.allowed_origins, CorsAllowedOrigins::Any) && self.allow_credentials {
+            return Err(CorsMiddlewareError::new(
+                CorsMiddlewareErrorKind::InvalidPolicy,
+                "the runtime CORS policy allows any origin with credentials",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// CORS middleware failure category for product error mapping.
@@ -91,6 +112,10 @@ pub enum CorsMiddlewareErrorKind {
     InvalidRequest,
     /// A response header produced or inherited by the middleware is invalid.
     InvalidResponse,
+    /// The runtime CORS policy itself is invalid: requests are served with no CORS grant, and
+    /// the error goes to the product's mapper like [`Self::InvalidResponse`] (a configuration
+    /// problem, so a 5xx).
+    InvalidPolicy,
 }
 
 /// Product-neutral CORS middleware error. `Display` is the fixed [`Self::message`], never a
@@ -103,7 +128,6 @@ pub struct CorsMiddlewareError {
 }
 
 impl CorsMiddlewareError {
-    #[cfg(any(feature = "actix", feature = "axum"))]
     pub(crate) const fn new(kind: CorsMiddlewareErrorKind, message: &'static str) -> Self {
         Self { kind, message }
     }
@@ -153,5 +177,56 @@ mod inherited_credentials_regression {
         );
         engine::apply_origin_headers(&mut headers, &policy, "https://allowed.test").unwrap();
         assert!(!headers.contains_key(http::header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    }
+}
+
+#[cfg(test)]
+mod policy_validation {
+    use super::*;
+
+    /// Whether the policy allows credentials. A two-variant enum instead of a bool, so the
+    /// call sites read as the answer instead of an unnamed flag.
+    #[derive(Clone, Copy)]
+    enum Credentials {
+        Allowed,
+        Refused,
+    }
+
+    fn policy(origins: CorsAllowedOrigins, credentials: Credentials) -> RuntimeCorsPolicy {
+        RuntimeCorsPolicy {
+            enabled: true,
+            allowed_origins: origins,
+            allow_credentials: matches!(credentials, Credentials::Allowed),
+            max_age_secs: 600,
+            public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
+        }
+    }
+
+    #[test]
+    fn any_origin_with_credentials_is_refused() {
+        let error = policy(CorsAllowedOrigins::Any, Credentials::Allowed)
+            .validate()
+            .expect_err("the wildcard-with-credentials policy is refused");
+        assert_eq!(error.kind(), CorsMiddlewareErrorKind::InvalidPolicy);
+        assert_eq!(
+            error.to_string(),
+            "the runtime CORS policy allows any origin with credentials"
+        );
+    }
+
+    #[test]
+    fn the_legal_combinations_validate() {
+        policy(CorsAllowedOrigins::Any, Credentials::Refused)
+            .validate()
+            .expect("the wildcard without credentials is legal");
+        policy(
+            CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
+            Credentials::Allowed,
+        )
+        .validate()
+        .expect("a listed origin with credentials is legal");
+        policy(CorsAllowedOrigins::None, Credentials::Allowed)
+            .validate()
+            .expect("an inactive policy is legal");
     }
 }

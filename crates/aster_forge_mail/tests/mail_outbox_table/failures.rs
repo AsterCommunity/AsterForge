@@ -41,7 +41,8 @@ async fn pass_through(
             &MailOutboxDispatchConfig::new(
                 20,
                 1,
-                MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN),
+                MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN)
+                    .expect("valid retry policy"),
             ),
             sender,
             product_deliver,

@@ -296,7 +296,11 @@ enum DispatchError {
 }
 
 fn dispatch_config() -> MailOutboxDispatchConfig {
-    MailOutboxDispatchConfig::new(20, 1, MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN))
+    MailOutboxDispatchConfig::new(
+        20,
+        1,
+        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
+    )
 }
 
 /// Sends `delivery` with a fixed rendering (subject `Sent subject`) through the pass's sender.

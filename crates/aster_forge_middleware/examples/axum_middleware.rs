@@ -43,7 +43,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         |error| {
             let status = match error.kind() {
                 CorsMiddlewareErrorKind::InvalidRequest => StatusCode::BAD_REQUEST,
-                CorsMiddlewareErrorKind::InvalidResponse => StatusCode::INTERNAL_SERVER_ERROR,
+                CorsMiddlewareErrorKind::InvalidResponse
+                | CorsMiddlewareErrorKind::InvalidPolicy => StatusCode::INTERNAL_SERVER_ERROR,
             };
             (status, format!("CORS: {:?}", error.kind())).into_response()
         },

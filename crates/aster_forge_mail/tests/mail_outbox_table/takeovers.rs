@@ -25,7 +25,8 @@ impl FirstOutcome {
         MailOutboxDispatchConfig::new(
             20,
             1,
-            MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN),
+            MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN)
+                .expect("valid retry policy"),
         )
     }
 
@@ -270,7 +271,7 @@ pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: 
         .expect("row")
         .created();
     clock.set(first_at);
-    let policy = MailOutboxRetryPolicy::new(2, DEFAULT_ERROR_MAX_LEN);
+    let policy = MailOutboxRetryPolicy::new(2, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy");
     let config = MailOutboxDispatchConfig::new(20, 1, policy.clone());
     // The second dispatcher's retry is due exactly at the first one's clock.
     let second_at = first_at - Duration::seconds(policy.retry_delay_secs(1));

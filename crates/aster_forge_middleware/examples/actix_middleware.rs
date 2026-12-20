@@ -34,7 +34,7 @@ fn cors_error(error: &CorsMiddlewareError) -> Error {
         CorsMiddlewareErrorKind::InvalidRequest => {
             actix_web::error::ErrorBadRequest(error.to_string())
         }
-        CorsMiddlewareErrorKind::InvalidResponse => {
+        CorsMiddlewareErrorKind::InvalidResponse | CorsMiddlewareErrorKind::InvalidPolicy => {
             actix_web::error::ErrorInternalServerError(error.to_string())
         }
     }

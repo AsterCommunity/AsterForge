@@ -410,6 +410,13 @@ aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge" }
 - dependency-aware component shutdown；
 - shutdown report logging。
 
+`run()` 在 startup 之前先安装 termination signal listener（Unix）。平台拒绝安装（例如 seccomp
+挡掉 signalfd）时，`run()` 直接返回 `AsterRuntimeError::SignalInstall { source }`，不再
+折算成"收到信号后优雅退出、退出码 0"：编排层能从返回值看出启动失败。安装成功后 listener
+交给后台任务等待信号。这条保证只覆盖 Unix：Windows 没有同步安装点，`SignalInstall` 的
+安装函数在 Windows 上直接成功，真正的注册发生在后台等待任务里，注册失败只记录错误并
+触发停止流程，不能当作完整的启动检查。
+
 required startup phase 失败导致 startup abort 时，`run()` 不会直接返回：它会先
 best-effort 执行一遍 `RuntimeComponentRegistry::shutdown()`（并记录 shutdown report），
 让已经完成 startup 的组件（连接池、已 spawn 的 worker、缓冲写入器）走完自己的

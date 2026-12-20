@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::config::AppConfig;
+use crate::errors::Result;
 
 /// Shared runtime state passed to HTTP handlers and component factories.
 #[derive(Clone)]
@@ -45,21 +46,21 @@ impl AppState {
         metrics_auth: actix_web::web::Data<
             aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth,
         >,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
             config: Arc::new(config),
             audit_writer: Arc::new(aster_forge_audit::AuditWriter::new(database.audit)),
             db_handles: database.handles,
             mail_outbox: crate::services::mail_outbox_service::consumer(
                 database.mail_outbox,
                 mail_sender.clone(),
-            ),
+            )?,
             cache,
             config_sync,
             metrics,
             mail_sender,
             metrics_auth,
-        }
+        })
     }
 
     /// Returns the configured cache backend name.

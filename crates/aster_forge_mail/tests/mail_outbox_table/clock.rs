@@ -312,7 +312,9 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
     assert_eq!((stats.claimed, stats.retried), (1, 1));
     let retry_due = start
         + Duration::seconds(
-            MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).retry_delay_secs(1),
+            MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN)
+                .expect("valid retry policy")
+                .retry_delay_secs(1),
         );
 
     // A row claimed at `start` whose delivery is still running while the clock steps back.

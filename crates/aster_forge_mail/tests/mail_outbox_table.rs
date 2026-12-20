@@ -255,7 +255,11 @@ fn instant() -> DateTime<Utc> {
 }
 
 fn threshold_config() -> MailOutboxDispatchConfig {
-    MailOutboxDispatchConfig::new(20, 1, MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN))
+    MailOutboxDispatchConfig::new(
+        20,
+        1,
+        MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
+    )
 }
 
 /// The takeover window of a pass through the tests' sender ([`memory_sender`]).

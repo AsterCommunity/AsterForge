@@ -81,7 +81,7 @@ fn create() -> MetricResult<(MetricsProvider, InfrastructureMetricsRecorder, Pro
 
 `inc`、`set`、`add`、`observe` 在观测失败时跳过该次记录；需要断言错误的边界使用 `try_*`。未知、高基数 label 不自动合并进一个误导性的正常系列。`MetricsLimits` 默认限制 512 instruments、每 instrument 4096 系列、全实例 16384 系列、单 label 256 bytes、exposition 16 MiB。
 
-计数器在内核中用 `u64` 并检查溢出；gauge 使用有限 `f64`，支持有序 add/set；histogram 接受有限非负值。Prometheus 的数值格式存在 IEEE-754 精度边界，超过 2^53 的整数可能近似表示。OTLP 整数样本是 i64，超界 `u64` 在转换前拒绝该批导出，不能被转换成 0 或负数。没有承诺无限精度。
+计数器在内核中用 `u64`（不承诺累计溢出时的拒绝行为）；gauge 使用有限 `f64`，支持有序 add/set；histogram 接受有限非负值。Prometheus 的数值格式存在 IEEE-754 精度边界，超过 2^53 的整数可能近似表示。OTLP 整数样本是 i64，超界 `u64` 在转换前拒绝该批导出，不能被转换成 0 或负数。没有承诺无限精度。
 
 系列首次出现时分配 label 和绑定状态；预热后的记录复用借用查询和 OTel bound instruments。typed handle 记录路径不执行 exporter 网络调用，也不为预热系列复制标签字符串；上层 adapter 自身构造标签的成本仍需单独评估。系列在 provider 生命周期内保留，SDK 不提供 unregister；不能靠删除产品侧 handle 来回收 SDK 的系列预算。
 
@@ -128,7 +128,7 @@ provider 的 clone 共享实例，创建第二个 provider 才有独立系列和
 
 | 类型 | 记录 API | 值的边界与含义 |
 | --- | --- | --- |
-| Counter | `inc` / `try_inc` | `u64` 非负增量，累计溢出时拒绝 |
+| Counter | `inc` / `try_inc` | `u64` 非负增量（累计溢出时行为未定义，不承诺拒绝） |
 | Gauge | `set`、`add` / `try_set`、`try_add` | 有限 `f64`；可升可降，set/add 按系列同步 |
 | Histogram | `observe` / `try_observe` | 有限非负 `f64`；显式递增桶边界 |
 
@@ -277,7 +277,7 @@ async fn run_sampler(recorder: InfrastructureMetricsRecorder) {
 | `InvalidConfiguration { field, problem }` / `Config` / `Initialization` | 启动配置或 exporter 初始化失败。`InvalidConfiguration` 给出字段路径和 `MetricConfigProblem`（不含值）；`Config` 是配置自身校验（`ValidatableConfig`）失败，`ConfigCoreError` 在 `source()` 里。产品映射为启动错误。`MetricError` 不再实现 `PartialEq`，按变体 match（#307） |
 | `InvalidDescriptor` / `DuplicateRegistration` / `WrongKind` | schema 或 typed handle 使用错误；启动/测试时修正 |
 | `InstrumentLimit` / `SeriesLimit` / `InvalidLabels` | 预算或标签设计错误；检查有限分类及系列组合 |
-| `InvalidValue` | 非有限/负 histogram、无效 gauge、counter 累计溢出 |
+| `InvalidValue` | 非有限/负 histogram、无效 gauge |
 | `Unavailable` | 当前实例没有所需 exporter，例如 OTLP-only 被用于 pull |
 | `Busy` / `Timeout` | gather 或生命周期额度占满、等待超时；避免无限重试 |
 | `Export` | 编码、大小或 reader 导出失败；检查预算及本地诊断 |

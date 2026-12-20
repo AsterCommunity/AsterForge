@@ -502,11 +502,11 @@ struct FailingNotifier;
 #[async_trait::async_trait]
 impl ConfigChangeNotifier for FailingNotifier {
     async fn publish_reload(&self, _: ConfigReloadMessage) -> aster_forge_config::Result<()> {
-        Err(ConfigNotificationError::Channel(RecvError::Closed).into())
+        Err(ConfigNotificationError::ChannelClosed.into())
     }
 
     async fn subscribe(&self) -> aster_forge_config::Result<ConfigNotification> {
-        Err(ConfigNotificationError::Channel(RecvError::Closed).into())
+        Err(ConfigNotificationError::ChannelClosed.into())
     }
 }
 

@@ -90,8 +90,11 @@ pub use lifecycle::{
     try_runtime_component_with_shutdown,
 };
 pub use phase::{PhaseError, PhasePanicked};
+pub(crate) use shutdown::{
+    InstallTerminationSignals, install_termination_signal_listeners, log_shutdown_report,
+    spawn_termination_signal_handler,
+};
 pub use shutdown::{ShutdownPhaseReport, ShutdownPhaseStatus, ShutdownReport};
-pub(crate) use shutdown::{log_shutdown_report, spawn_termination_signal_handler};
 pub(crate) use startup::StartupCoordinator;
 pub use startup::{
     RuntimeTempDirError, RuntimeTempScopeProblem, StartupPhaseFailurePolicy, StartupPhaseReport,

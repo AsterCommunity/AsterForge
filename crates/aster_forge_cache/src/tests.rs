@@ -81,6 +81,21 @@ fn cache_config_accepts_legacy_redis_url_alias() {
     assert_eq!(config.default_ttl, 30);
 }
 
+/// A misspelled key is refused instead of silently ignored (the same strictness as the
+/// logging configuration), and the error names the key it refused.
+#[test]
+fn cache_config_rejects_unknown_fields() {
+    let error = serde_json::from_str::<CacheConfig>(
+        r#"{"backend":"redis","endpoint":"redis://127.0.0.1/","default_tll":60}"#,
+    )
+    .expect_err("a misspelled key should be refused");
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("default_tll"),
+        "the error should name the refused key: {rendered}"
+    );
+}
+
 #[test]
 fn cache_backend_normalization_trims_and_folds_ascii_case() {
     for (backend, expected) in [

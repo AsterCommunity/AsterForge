@@ -1,5 +1,6 @@
 //! The connection a bus publishes on, kept between publishes.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -14,6 +15,36 @@ use tokio::time::Instant;
 /// see the event and no error says so. A new connection resolves the endpoint again, so events are
 /// lost that way for at most this long.
 const MAX_AGE: Duration = Duration::from_secs(30);
+
+/// Bound on one `PUBLISH` command's answer.
+///
+/// The values follow the Redis cache's limits (`aster_forge_cache`'s Redis connection policy:
+/// 250 ms per command, 500 ms per connection): an event is a hint, so a publish that hangs on
+/// a black-holed peer (a load balancer holding the TCP connection alive) must fail into the
+/// existing forget-and-republish path instead of holding the caller forever. redis-rs's own
+/// response timeout stays off, so a peer that goes silent still needs this bound.
+pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Bound on opening a new connection.
+pub(super) const CONNECTION_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Runs `future` under `budget`, turning an exceeded budget into a Redis I/O error, which the
+/// driver error's classification reports as an unavailable backend (R4: only the kind and the
+/// bounded budget reach logs, never a peer's reply).
+pub(super) async fn bounded<T>(
+    budget: Duration,
+    future: impl Future<Output = redis::RedisResult<T>>,
+) -> redis::RedisResult<T> {
+    tokio::time::timeout(budget, future)
+        .await
+        .map_err(|_| {
+            redis::RedisError::from(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("redis did not answer within {}ms", budget.as_millis()),
+            ))
+        })
+        .and_then(|result| result)
+}
 
 /// Publishes on one kept connection, shared by every clone.
 ///
@@ -67,8 +98,9 @@ impl Publisher {
     }
 
     /// Publishes on the kept connection, if it is younger than [`MAX_AGE`]. When that fails, for
-    /// whatever reason, the connection is dropped and the payload is published once more on a new
-    /// one, whose result is final. A connection is kept only after a publish on it succeeded.
+    /// whatever reason — including the operation timeout — the connection is dropped and the
+    /// payload is published once more on a new one, whose result is final. A connection is kept
+    /// only after a publish on it succeeded.
     pub(super) async fn publish(&self, channel: &str, payload: &str) -> redis::RedisResult<()> {
         if let Some((connection, attempt)) = self.kept_connection() {
             if publish_on(connection, channel, payload).await.is_ok() {
@@ -78,7 +110,11 @@ impl Publisher {
             drop(attempt);
         }
         let opened_at = Instant::now();
-        let connection = self.client.get_multiplexed_async_connection().await?;
+        let connection = bounded(
+            CONNECTION_TIMEOUT,
+            self.client.get_multiplexed_async_connection(),
+        )
+        .await?;
         publish_on(connection.clone(), channel, payload).await?;
         self.keep(connection, opened_at);
         Ok(())
@@ -118,7 +154,7 @@ async fn publish_on(
     channel: &str,
     payload: &str,
 ) -> redis::RedisResult<()> {
-    let _: usize = connection.publish(channel, payload).await?;
+    let _: usize = bounded(OPERATION_TIMEOUT, connection.publish(channel, payload)).await?;
     Ok(())
 }
 

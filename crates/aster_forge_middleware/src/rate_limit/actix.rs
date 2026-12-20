@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 use actix_web::body::EitherBody;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
-use actix_web::http::header::ContentType;
 use actix_web::{Error, HttpMessage, HttpResponse, HttpResponseBuilder};
 use aster_forge_cache::GcraLimiter;
 use aster_forge_utils::net::ClientAddress;
@@ -57,7 +56,9 @@ pub trait RateLimitKeyExtractor: Send + Sync + 'static {
     /// ([`RateLimitRejection::retry_after_seconds`], at least 1) and its reason (the quota is
     /// spent, or there was no decision: [`RateLimitRejection::reason`]).
     /// The provided builder is already initialized with `429 Too Many Requests` and
-    /// `Retry-After`; implementations may override the status.
+    /// `Retry-After`; implementations may override the status. Forge fills no body: the
+    /// implementation writes it, so the product's language and error envelope decide the text
+    /// (the same contract as the Axum rejection closure).
     fn exceed_rate_limit_response(
         &self,
         rejection: RateLimitRejection,
@@ -219,37 +220,39 @@ type RejectionResponseFactory =
 /// ([`crate::client_ip::actix::ClientAddressMiddleware`]) resolved from the trusted proxies.
 /// Install that middleware outside the limiter; without it every request is refused with a 500
 /// (an Actix error), never keyed by an unresolved address.
-#[derive(Clone, Default)]
+///
+/// The rejection response is the product's, required at construction
+/// ([`ClientAddressKeyExtractor::new`]), the same contract as the Axum
+/// `IpRateLimitConfig` rejection closure: Forge presets the status and `Retry-After`, the
+/// product writes the body.
+#[derive(Clone)]
 pub struct ClientAddressKeyExtractor {
-    rejection_response: Option<Arc<RejectionResponseFactory>>,
+    rejection_response: Arc<RejectionResponseFactory>,
 }
 
 impl fmt::Debug for ClientAddressKeyExtractor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ClientAddressKeyExtractor")
-            .field(
-                "has_custom_rejection_response",
-                &self.rejection_response.is_some(),
-            )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl ClientAddressKeyExtractor {
-    /// Uses a product-provided response factory when the request exceeds its quota.
+    /// Builds the extractor with the product's response factory for exhausted quotas.
     ///
     /// The factory receives the [`RateLimitRejection`] (wait and reason, as the Axum mapper does)
-    /// and the response builder initialized with `429 Too Many Requests` and `Retry-After`. Products can use this to preserve
-    /// their response envelope and error code without reimplementing trusted-proxy
-    /// extraction.
+    /// and the response builder initialized with `429 Too Many Requests` and `Retry-After`.
+    /// Forge fills no body: the product owns the status, body, content type and error envelope
+    /// without reimplementing trusted-proxy extraction.
     #[must_use]
-    pub fn with_rejection_response<F>(mut self, factory: F) -> Self
+    pub fn new<F>(rejection_response: F) -> Self
     where
         F: Fn(RateLimitRejection, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
     {
-        self.rejection_response = Some(Arc::new(factory));
-        self
+        Self {
+            rejection_response: Arc::new(rejection_response),
+        }
     }
 }
 
@@ -272,15 +275,9 @@ impl RateLimitKeyExtractor for ClientAddressKeyExtractor {
     fn exceed_rate_limit_response(
         &self,
         rejection: RateLimitRejection,
-        mut response: HttpResponseBuilder,
+        response: HttpResponseBuilder,
     ) -> HttpResponse {
-        if let Some(factory) = &self.rejection_response {
-            return factory(rejection, response);
-        }
-        let retry_after = rejection.retry_after_seconds();
-        response
-            .content_type(ContentType::plaintext())
-            .body(format!("Too many requests, retry in {retry_after}s"))
+        (self.rejection_response)(rejection, response)
     }
 }
 
@@ -302,7 +299,7 @@ where
     RateLimiterConfig::new(
         limiter,
         tier,
-        ClientAddressKeyExtractor::default().with_rejection_response(rejection_response),
+        ClientAddressKeyExtractor::new(rejection_response),
     )
 }
 

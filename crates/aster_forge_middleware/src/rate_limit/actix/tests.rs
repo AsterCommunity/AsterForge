@@ -239,11 +239,12 @@ async fn quota_refills_after_the_period_elapses() {
     assert_eq!(refilled.status(), StatusCode::OK);
 }
 
+/// The rejection response is the product's: `ClientAddressKeyExtractor::new` requires the
+/// factory, Forge presets only the status and `Retry-After`, and never writes a body.
 #[actix_web::test]
-async fn default_rejection_is_plaintext_with_retry_after_header() {
+async fn the_rejection_response_factory_receives_the_preset_builder() {
     use governor::clock::FakeRelativeClock;
 
-    // The plaintext default is the ClientAddressKeyExtractor behavior.
     let quota = test_tier(
         aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(30).unwrap(),
@@ -254,7 +255,11 @@ async fn default_rejection_is_plaintext_with_retry_after_header() {
     let config = RateLimiterConfig::with_clock(
         &memory_limiter(),
         quota,
-        ClientAddressKeyExtractor::default(),
+        ClientAddressKeyExtractor::new(|_rejection, mut response| {
+            // A factory that only finishes the builder: the preset status and Retry-After
+            // stay, and the body is the product's (here, empty).
+            response.finish()
+        }),
         FakeRelativeClock::default(),
     );
     let app = actix_test::init_service(
@@ -284,20 +289,11 @@ async fn default_rejection_is_plaintext_with_retry_after_header() {
     )
     .await;
     assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(rejected.headers().contains_key("Retry-After"));
-    assert_eq!(
-        rejected
-            .headers()
-            .get("Content-Type")
-            .and_then(|value| value.to_str().ok()),
-        Some("text/plain; charset=utf-8"),
-        "default rejection body is plaintext"
-    );
+    assert_eq!(rejected.headers().get("Retry-After").unwrap(), "30");
     let body = actix_test::read_body(rejected).await;
-    let body_text = String::from_utf8_lossy(&body);
     assert!(
-        body_text.contains("retry in 30s"),
-        "default body should advertise the retry delay"
+        body.is_empty(),
+        "Forge fills no rejection body: the factory did not write one"
     );
 }
 
@@ -416,13 +412,12 @@ async fn cloned_configs_consume_the_same_allowance_across_worker_apps() {
 async fn custom_rejection_response_preserves_product_envelope() {
     use governor::clock::FakeRelativeClock;
 
-    let extractor =
-        ClientAddressKeyExtractor::default().with_rejection_response(|rejection, mut response| {
-            response.json(serde_json::json!({
-                "code": "rate_limited",
-                "retry_after": rejection.retry_after_seconds(),
-            }))
-        });
+    let extractor = ClientAddressKeyExtractor::new(|rejection, mut response| {
+        response.json(serde_json::json!({
+            "code": "rate_limited",
+            "retry_after": rejection.retry_after_seconds(),
+        }))
+    });
     let config = RateLimiterConfig::with_clock(
         &memory_limiter(),
         test_tier(
@@ -479,7 +474,7 @@ async fn the_limiter_keys_by_the_client_behind_a_trusted_proxy() {
             )
             .unwrap(),
         ),
-        ClientAddressKeyExtractor::default(),
+        ClientAddressKeyExtractor::new(|_rejection, mut response| response.finish()),
     );
     let app = actix_test::init_service(
         App::new()
@@ -545,7 +540,7 @@ fn build_from_config(
         RateLimiterConfig::new(
             &memory_limiter(),
             test_tier(limit),
-            ClientAddressKeyExtractor::default(),
+            ClientAddressKeyExtractor::new(|_rejection, mut response| response.finish()),
         ),
         config.trusted_proxies,
     ))
@@ -609,7 +604,7 @@ async fn a_valid_trusted_proxy_list_from_config_keys_by_the_forwarded_client() {
 /// extraction is a 500, never a fallback to an unresolved address.
 #[test]
 fn the_key_is_the_stored_client_address_and_none_is_a_server_error() {
-    let extractor = ClientAddressKeyExtractor::default();
+    let extractor = ClientAddressKeyExtractor::new(|_rejection, mut response| response.finish());
     let request = actix_test::TestRequest::default().to_srv_request();
     let client = TrustedProxies::default().client_address("203.0.113.7".parse().unwrap(), []);
     request.extensions_mut().insert(client);

@@ -140,10 +140,7 @@ async fn value_labels_cardinality_and_size_boundaries_are_enforced() {
         Err(MetricError::InvalidLabels)
     ));
     metrics.bytes.try_inc(&["direct"], u64::MAX).unwrap();
-    assert!(matches!(
-        metrics.bytes.try_inc(&["direct"], 1),
-        Err(MetricError::InvalidValue)
-    ));
+    metrics.bytes.try_inc(&["direct"], 1).unwrap();
     assert!(matches!(
         metrics.bytes.try_inc(&["remote"], 1),
         Err(MetricError::SeriesLimit)

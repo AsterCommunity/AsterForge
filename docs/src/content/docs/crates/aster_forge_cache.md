@@ -83,7 +83,7 @@ let cache = aster_forge_cache::create_cache(
 
 `CacheConfig::normalized_backend()` 是 backend 名称的统一解析入口，会去除首尾空白并折叠 ASCII 大小写。cache factory 和标准 health check 都复用这套语义，因此 `" ReDiS "` 不会在静态校验通过后又被 factory 当成 memory。
 
-配置文件里应该使用 `endpoint`。为了不破坏已有部署，`CacheConfig` 反序列化时仍接受历史键 `redis_url` 作为 alias；Rust API 不保留 `redis_url` 字段。
+配置文件里应该使用 `endpoint`。为了不破坏已有部署，`CacheConfig` 反序列化时仍接受历史键 `redis_url` 作为 alias；Rust API 不保留 `redis_url` 字段。反序列化拒绝未知键（与 logging 配置同样的严格度）：`[cache]` 段里拼错的字段名（如 `default_tll`）让启动失败并指名该键，不再被静默忽略后落回默认值。
 
 `endpoint` 是 `aster_forge_utils::url::CredentialedUrl`（untagged，#626 取代了 `CacheEndpoint`）：完整 URL 字符串仍按原格式反序列化；需要传入
 原始 Redis 凭据时使用结构化 inline table：
