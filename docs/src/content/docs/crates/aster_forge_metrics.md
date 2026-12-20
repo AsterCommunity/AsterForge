@@ -277,7 +277,7 @@ async fn run_sampler(recorder: InfrastructureMetricsRecorder) {
 | `InvalidConfiguration { field, problem }` / `Config` / `Initialization` | 启动配置或 exporter 初始化失败。`InvalidConfiguration` 给出字段路径和 `MetricConfigProblem`（不含值）；`Config` 是配置自身校验（`ValidatableConfig`）失败，`ConfigCoreError` 在 `source()` 里。产品映射为启动错误。`MetricError` 不再实现 `PartialEq`，按变体 match（#307） |
 | `InvalidDescriptor` / `DuplicateRegistration` / `WrongKind` | schema 或 typed handle 使用错误；启动/测试时修正 |
 | `InstrumentLimit` / `SeriesLimit` / `InvalidLabels` | 预算或标签设计错误；检查有限分类及系列组合 |
-| `InvalidValue` | 非有限/负 histogram、无效 gauge、counter 累计溢出 |
+| `InvalidValue` | 非有限/负 histogram、无效 gauge |
 | `Unavailable` | 当前实例没有所需 exporter，例如 OTLP-only 被用于 pull |
 | `Busy` / `Timeout` | gather 或生命周期额度占满、等待超时；避免无限重试 |
 | `Export` | 编码、大小或 reader 导出失败；检查预算及本地诊断 |

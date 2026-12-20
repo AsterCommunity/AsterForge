@@ -2432,6 +2432,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   enforces — the builder arrives preset with `429 Too Many Requests` and `Retry-After`, the
   implementation writes the body. The `RateLimitKeyExtractor` trait documents the contract;
   implementors that relied on the default body must supply their own envelope.
+- `aster_forge_metrics`: `MetricError::InvalidValue`'s `Display` no longer says "or counter
+  overflow", and a product counter addition past `u64::MAX` is no longer rejected by a
+  write-only per-series mirror (no snapshot ever read it). The addition goes to the
+  OpenTelemetry SDK like every other one; `try_inc` still rejects closed providers, invalid
+  labels and exhausted series limits.
 - Upgrade `fuser` to 0.21.0 and `testcontainers` to 0.29 (with bollard 0.22), plus the
   compatible-range refresh pulled in alongside (`actix-web` 4.24, `actix-service` 2.1,
   `chrono` 0.4.46, `cookie` 0.18.4, `lettre` 0.11.26, `process-wrap` 11.1, `rand` 0.10.5,

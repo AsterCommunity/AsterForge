@@ -57,9 +57,8 @@ pub enum MetricError {
     /// The operation does not match the instrument kind of the handle or series.
     #[error("wrong metric kind")]
     WrongKind,
-    /// The observation is non-finite, negative where forbidden, or overflows the cumulative
-    /// counter.
-    #[error("invalid metric value or counter overflow")]
+    /// The observation is non-finite, or negative where forbidden.
+    #[error("invalid metric value")]
     InvalidValue,
     /// The meter provider or exporter failed to initialize.
     #[error("metrics initialization failed")]
@@ -202,7 +201,6 @@ enum BoundInstrument {
 struct Series {
     instrument: BoundInstrument,
     attributes: Vec<KeyValue>,
-    counter: AtomicU64,
     gauge: Mutex<f64>,
     sampled: AtomicBool,
 }
@@ -406,7 +404,6 @@ impl MetricHandle {
         let value = Arc::new(Series {
             instrument,
             attributes,
-            counter: AtomicU64::new(0),
             gauge: Mutex::new(0.0),
             sampled: AtomicBool::new(false),
         });
@@ -536,23 +533,13 @@ impl ProductCounter {
         self.handle.diagnose(self.try_inc(labels, value));
     }
     /// # Errors
-    /// Returns an error for closed providers, invalid labels, series limits or counter overflow.
+    /// Returns an error for closed providers, invalid labels or series limits.
     pub fn try_inc(&self, labels: &[&str], value: u64) -> MetricResult<()> {
         if !self.handle.active()? {
             return Ok(());
         }
         let series = self.handle.series(labels)?;
         if let BoundInstrument::Counter(counter) = &series.instrument {
-            #[expect(
-                clippy::map_err_ignore,
-                reason = "`try_update` fails with the unchanged count, not a cause"
-            )]
-            series
-                .counter
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                    current.checked_add(value)
-                })
-                .map_err(|_| MetricError::InvalidValue)?;
             counter.add(value);
             Ok(())
         } else {
