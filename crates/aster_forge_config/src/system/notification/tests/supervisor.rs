@@ -831,8 +831,8 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
     let _ = timeout(Duration::from_secs(1), worker).await;
 
     // WARN is edge-triggered per failure run: the first panic warns, the repeat is DEBUG.
-    let panics = logs
-        .events()
+    let events = logs.events();
+    let panics = events
         .iter()
         .filter(|event| event.field("reason") == Some("callback_panicked"))
         .map(|event| (event.level, event.field("stage").unwrap_or_default()))
@@ -864,10 +864,14 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
 
     let worker = tokio::spawn({
         let capture = capture.clone();
+        let worker_reloads = reloads.clone();
         async move {
             capture
                 .capture_future(async move {
-                    let mut reload = |_| async { Ok(()) };
+                    let mut reload = |_| {
+                        worker_reloads.fetch_add(1, Ordering::SeqCst);
+                        async { Ok(()) }
+                    };
                     let mut reconcile = || async { Ok(()) };
                     with_policy(
                         &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),

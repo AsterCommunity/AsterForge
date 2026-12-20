@@ -312,7 +312,7 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
         RFut: Future<Output = Result<()>>,
     {
         retry.deadline = None;
-        match await_config_callback(shutdown, (&mut self.reconcile)()).await {
+        match await_config_callback(shutdown, (self.reconcile)()).await {
             CallbackOutcome::Shutdown => LoopSignal::Shutdown,
             CallbackOutcome::Panicked => {
                 report_callback_panic(reload_edge, "reload_retry");
@@ -381,7 +381,7 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
         ) {
             return LoopSignal::Continue;
         }
-        match await_config_callback(shutdown, (&mut self.reconcile)()).await {
+        match await_config_callback(shutdown, (self.reconcile)()).await {
             CallbackOutcome::Shutdown => LoopSignal::Shutdown,
             CallbackOutcome::Panicked => {
                 report_callback_panic(reload_edge, "reconcile");
