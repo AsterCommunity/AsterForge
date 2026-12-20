@@ -905,6 +905,7 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     let worker_shutdown = shutdown.clone();
     let observer = Arc::new(TestConnectionObserver::default());
 
+    let observer_for_worker = Arc::clone(&observer);
     let worker = tokio::spawn({
         let capture = capture.clone();
         let worker_reloads = reloads.clone();
@@ -923,7 +924,7 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
                         &mut reload,
                         zero_reconnect_policy(),
                     )
-                    .connection_observer(observer.as_ref())
+                    .connection_observer(observer_for_worker.as_ref())
                     .run(worker_shutdown)
                     .await
                     .expect("the supervisor run should end cleanly");
