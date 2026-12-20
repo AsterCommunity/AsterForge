@@ -78,6 +78,11 @@ ALLOWED_PAIRS: dict[tuple[str, str, str], str] = {
         "metrics_auth guards the scrape endpoint metrics serves: its own feature (`metrics-auth`,"
         " Actix only), related to metrics by design (RFC 0004 rule 4's example)"
     ),
+    ("crates/aster_forge_cache/src/backend/redis.rs", "pending", "byte_pending"): (
+        "both are pending-delete registries of the Redis cache backend: `pending` holds group"
+        " deletes until a replay lands, `byte_pending` the byte-key ones (#904) — related by"
+        " design, each named for its key kind"
+    ),
 }
 
 # (file, re-exported item) -> the issue that removes the finding (rules 1 to 3). Frozen: only

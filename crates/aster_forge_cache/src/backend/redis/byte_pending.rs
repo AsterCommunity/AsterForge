@@ -1,0 +1,124 @@
+//! Byte-key deletes Redis did not confirm, kept until a later one lands.
+//!
+//! A byte-key delete Redis never ran leaves the old value readable there until the key's TTL
+//! expires. The set keeps such keys so this instance never reads Redis for them again (its own
+//! delete should have hidden the value), and so a later operation replays the `DEL`: replaying
+//! a delete is harmless, so one whose reply was lost is simply repeated.
+//!
+//! Unlike the group path there is no root to collapse into — byte keys are the product's
+//! arbitrary strings — so past [`BYTE_PENDING_DELETES_CAP`] keys the oldest is evicted and the
+//! loss is made visible (`CacheEvent::ByteDeletesEvicted`): that key's staleness window falls
+//! back to its Redis TTL, bounded and counted, instead of a silent resurface.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// How many byte-key deletes are kept before the oldest is evicted.
+pub(super) const BYTE_PENDING_DELETES_CAP: usize = 1024;
+
+#[derive(Default)]
+struct State {
+    keys: HashMap<Vec<u8>, u64>,
+    sequence: u64,
+}
+
+/// What a flush attempted: each key with the sequence it had.
+pub(super) struct Snapshot(Vec<(Vec<u8>, u64)>);
+
+impl Snapshot {
+    pub(super) fn keys(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.iter().map(|(key, _)| key.as_slice())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BytePendingDeletes {
+    state: Mutex<State>,
+}
+
+impl BytePendingDeletes {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.state().keys.is_empty()
+    }
+
+    /// Whether `key` is kept: this instance's delete of it has not landed on Redis.
+    pub(super) fn contains(&self, key: &[u8]) -> bool {
+        self.state().keys.contains_key(key)
+    }
+
+    /// Forgets `key`: this instance has since written it, so an older delete must not land
+    /// after the newer write and hide it.
+    pub(super) fn remove(&self, key: &[u8]) {
+        self.state().keys.remove(key);
+    }
+
+    /// Keeps `keys`, and says whether the oldest had to be evicted past the cap.
+    pub(super) fn record(&self, keys: &[Vec<u8>]) -> Recorded {
+        let mut state = self.state();
+        state.sequence = state.sequence.wrapping_add(1);
+        let sequence = state.sequence;
+        for key in keys {
+            state.keys.insert(key.clone(), sequence);
+        }
+        let mut evicted = false;
+        while state.keys.len() > BYTE_PENDING_DELETES_CAP {
+            let oldest = state
+                .keys
+                .iter()
+                .min_by_key(|(_, sequence)| *sequence)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            state.keys.remove(&oldest);
+            evicted = true;
+        }
+        if evicted {
+            Recorded::EvictedOldest
+        } else {
+            Recorded::Kept
+        }
+    }
+
+    /// Everything kept, to delete together with the next byte-key operation.
+    pub(super) fn snapshot(&self) -> Snapshot {
+        Snapshot(
+            self.state()
+                .keys
+                .iter()
+                .map(|(key, pending)| (key.clone(), *pending))
+                .collect(),
+        )
+    }
+
+    /// Forgets what a successful `DEL` removed. A key recorded again since the snapshot stays:
+    /// its newer delete may have run after the `DEL`.
+    pub(super) fn settle(&self, deleted: &Snapshot) {
+        let mut state = self.state();
+        for (key, sequence) in &deleted.0 {
+            if state
+                .keys
+                .get(key)
+                .is_some_and(|stored| *stored == *sequence)
+            {
+                state.keys.remove(key);
+            }
+        }
+    }
+}
+
+/// What [`BytePendingDeletes::record`] did with the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Recorded {
+    /// Kept as they are.
+    Kept,
+    /// The set went over its cap and the oldest was evicted.
+    EvictedOldest,
+}
+
+#[cfg(test)]
+mod tests;

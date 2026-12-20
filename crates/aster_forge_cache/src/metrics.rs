@@ -41,6 +41,10 @@ pub enum CacheEvent {
     /// Group deletes Redis had not confirmed grew past their bound and were replaced by the
     /// invalidation of their root groups: nothing is lost, but more is invalidated than asked.
     GroupDeletesCollapsed,
+    /// Byte-key deletes Redis had not confirmed grew past their bound, so the oldest was
+    /// evicted: this instance's reads of that key fall back to the key's Redis TTL window.
+    /// Counted and visible instead of a silent resurface.
+    ByteDeletesEvicted,
 }
 
 /// Why the Redis fallback circuit opened.
