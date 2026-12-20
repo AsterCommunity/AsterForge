@@ -1,5 +1,6 @@
 aster.application.events aster_application_events_total {event} Counter
 aster.auth.events aster_auth_events_total {event} Counter
+aster.cache.byte.delete.evictions aster_cache_byte_delete_evictions_total {eviction} Counter
 aster.cache.gcra.events aster_cache_gcra_events_total {event} Counter
 aster.cache.group.delete.collapses aster_cache_group_delete_collapses_total {collapse} Counter
 aster.cache.redis.circuit.transitions aster_cache_redis_circuit_transitions_total {transition} Counter
