@@ -921,7 +921,6 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
 
     let logs = CapturedLogs::new();
     let capture = logs.clone();
-    let capture = logs.clone();
     let (sender, _) = broadcast::channel(8);
     let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
         sender.clone(),
