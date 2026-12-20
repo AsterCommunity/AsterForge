@@ -196,17 +196,17 @@ async fn any_origin_with_credentials_is_an_invalid_policy() {
     ] {
         let response = send(invalid(), builder).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(body(response).await, "InvalidPolicy");
         for name in [
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
             header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
         ] {
             assert!(
-                !response.headers().contains_key(name),
+                !response.headers().contains_key(&name),
                 "{name}: {response:?}"
             );
         }
+        assert_eq!(body(response).await, "InvalidPolicy");
     }
     // The policy validator refuses the same combination for configuration parsing.
     let error = RuntimeCorsPolicy {
