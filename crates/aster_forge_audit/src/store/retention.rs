@@ -1,6 +1,6 @@
 //! Retention: the audit log's cleanup, which the domain's upkeep runs (`AuditLogStore::upkeep`,
-//! feature `tasks`; #706). Exported only with `test-support`, for tests that pass their own
-//! budget.
+//! feature `tasks`; #706). Exported under `testing` only with `test-support`, for tests that pass
+//! their own budget.
 
 use std::future::Future;
 use std::num::NonZeroU32;

@@ -34,9 +34,11 @@
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
 //! - `tasks` (implies `store`): the domain's upkeep (`AuditLogStore::upkeep`), a scheduled task
 //!   the product registers in its leased group.
-//! - `test-support` (implies `store`; `[dev-dependencies]` only): the retention cleanup
-//!   (`AuditLogRetention`) and the writer's fault control (`AuditWriter::faults`), so product
-//!   tests can drive refusals and write failures without touching the table.
+//! - `test-support` (implies `store`; `[dev-dependencies]` only): the `testing` module, holding
+//!   the retention cleanup (`testing::AuditLogRetention`) and the writer's fault control
+//!   (`testing::AuditWriterFaults`, from `AuditWriter::faults`), so product tests can drive
+//!   refusals and write failures without touching the table. It also enables
+//!   `aster_forge_db/test-support`, so a release-profile build that enables it fails.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -91,6 +93,8 @@ mod migrations;
 mod recovery;
 #[cfg(feature = "store")]
 mod store;
+#[cfg(feature = "test-support")]
+pub mod testing;
 #[cfg(feature = "tasks")]
 mod upkeep;
 
@@ -122,9 +126,3 @@ pub use store::{
     AuditLogOrder, AuditLogQuery, AuditLogQueryError, AuditLogSortKey, AuditLogSortValue,
     AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN, PAGE_LIMIT_MAX,
 };
-// The retention cleanup the upkeep runs; tests pass their own budget.
-#[cfg(feature = "test-support")]
-pub use store::retention::AuditLogRetention;
-// Deterministic refusal and write-failure faults for product tests (#913).
-#[cfg(feature = "test-support")]
-pub use db_writer::{AuditWriterFault, AuditWriterFaults};

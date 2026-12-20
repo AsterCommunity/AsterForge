@@ -2,6 +2,7 @@
 //! failing write attempts on demand, without touching the store's table.
 
 use super::*;
+use aster_forge_audit::testing::AuditWriterFault;
 
 /// The next event the writer's observer channel delivers.
 async fn next_event(

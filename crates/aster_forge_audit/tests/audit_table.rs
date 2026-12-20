@@ -43,12 +43,12 @@ fn backend_is_postgres(db: &DatabaseConnection) -> bool {
 mod common;
 
 use aster_forge_api::PageLimit;
+use aster_forge_audit::testing::AuditLogRetention as _;
 use aster_forge_audit::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogBufferConfig, AuditLogCreate,
     AuditLogCreateOutcome, AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
-    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogRetention as _, AuditLogStore,
-    AuditLogStoreError, AuditLogTruncation, AuditRecord, AuditWriter, DOMAIN, PAGE_LIMIT_MAX,
-    legacy, migrations,
+    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError,
+    AuditLogTruncation, AuditRecord, AuditWriter, DOMAIN, PAGE_LIMIT_MAX, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,

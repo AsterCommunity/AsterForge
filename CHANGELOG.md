@@ -99,15 +99,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   new writer's totals from zero. `snapshot()` stays cumulative and unchanged.
 
 - **`AuditWriter` fault injection for product tests (`aster_forge_audit`, feature `test-support`,
-  #913)** — `AuditWriter::faults()` returns an `AuditWriterFaults` handle;
-  `arm(AuditWriterFault::Full)` / `arm(AuditWriterFault::NotRunning)` refuses records at
-  admission with `AuditRecordError::Full` / `NotRunning` and counts them in
+  #913)** — `AuditWriter::faults()` returns a `testing::AuditWriterFaults` handle;
+  `arm(testing::AuditWriterFault::Full)` / `arm(testing::AuditWriterFault::NotRunning)` refuses
+  records at admission with `AuditRecordError::Full` / `NotRunning` and counts them in
   `snapshot().writer.refused` (the snapshot adds the injected counts), while
-  `arm(AuditWriterFault::WriteFailure(WriteFailureClass))` fails every write attempt as
+  `arm(testing::AuditWriterFault::WriteFailure(WriteFailureClass))` fails every write attempt as
   `injected_fault` before the database is reached, driving `batch_failure` / `direct_failure` for
   both lanes without touching `aster_forge_audit_logs`. `clear()` resumes normal operation.
   `test-support` now also enables `aster_forge_db/test-support`, so a release-profile build with
-  it fails.
+  it fails. Breaking (test-support surface): test-support items live under the public `testing`
+  module (RFC 0004) — `testing::AuditLogRetention` moves there from the crate root, and the new
+  `testing::AuditWriterFault` / `testing::AuditWriterFaults` are exported only there.
 
 - **A termination signal interrupts a hung startup (`aster_forge_runtime`, #912)** —
   `AsterRuntime::run` installs the signal handler before startup and checkpoints every startup
