@@ -259,7 +259,7 @@ pub(crate) enum Lookup {
 
 #[cfg(feature = "memory")]
 impl Lookup {
-    pub(crate) const fn of<T>(value: Option<&T>) -> Self {
+    pub(crate) const fn of<T: ?Sized>(value: Option<&T>) -> Self {
         match value {
             Some(_) => Self::Hit,
             None => Self::Miss,
