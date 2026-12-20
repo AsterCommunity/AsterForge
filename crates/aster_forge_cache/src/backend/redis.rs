@@ -429,14 +429,20 @@ where
         match self
             .redis_operation(RedisOperation::Take, self.redis.take(key))
             .await
-            .ok()
         {
-            Some(value) => {
+            Ok(Some(value)) => {
                 trace_lookup(RedisOperation::Take, Lookup::of(value.as_ref()));
                 self.delete_local(key).await;
-                value
+                Some(value)
             }
-            None => self.local.take_bytes(key).await,
+            Ok(None) => self.local.take_bytes(key).await,
+            Err(_) => {
+                // The pop did not land: the caller learned nothing, and the value stays live on
+                // Redis. Keep it pending like a delete, so this instance replays it and does not
+                // serve the value until the replay lands.
+                self.record_byte_deletes(&[key.as_bytes()]);
+                self.local.take_bytes(key).await
+            }
         }
     }
 
