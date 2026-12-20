@@ -198,6 +198,13 @@ impl RedisClient for Arc<FakeRedisClient> {
     async fn take(&self, key: &str) -> redis::RedisResult<Option<Vec<u8>>> {
         self.take_calls.fetch_add(1, Ordering::SeqCst);
         self.maybe_fail()?;
+        if self.refuse_deletes.load(Ordering::SeqCst) {
+            return Err(redis::RedisError::from((
+                redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm),
+                "NOPERM",
+                "User cache has no permissions to run the 'del' command".to_string(),
+            )));
+        }
         Ok(self
             .entries
             .lock()
@@ -308,6 +315,13 @@ impl RedisClient for Arc<FakeRedisClient> {
     async fn delete(&self, key: &str) -> redis::RedisResult<()> {
         self.delete_calls.fetch_add(1, Ordering::SeqCst);
         self.maybe_fail()?;
+        if self.refuse_deletes.load(Ordering::SeqCst) {
+            return Err(redis::RedisError::from((
+                redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm),
+                "NOPERM",
+                "User cache has no permissions to run the 'del' command".to_string(),
+            )));
+        }
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
