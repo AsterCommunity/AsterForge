@@ -50,6 +50,12 @@ impl BytePendingDeletes {
         self.state().keys.contains_key(key)
     }
 
+    /// Forgets `key`: this instance has since written it, so an older delete must not land
+    /// after the newer write and hide it.
+    pub(super) fn remove(&self, key: &[u8]) {
+        self.state().keys.remove(key);
+    }
+
     /// Keeps `keys`, and says whether the oldest had to be evicted past the cap.
     pub(super) fn record(&self, keys: &[Vec<u8>]) -> Recorded {
         let mut state = self.state();
