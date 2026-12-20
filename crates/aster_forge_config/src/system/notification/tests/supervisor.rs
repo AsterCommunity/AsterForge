@@ -833,7 +833,7 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
         sender
             .send(ConfigReloadMessage::new(
                 TEST_NAMESPACE,
-                rid("node-a"),
+                rid("node-b"),
                 ["feature"],
             ))
             .expect("the subscription should still exist for both reloads");
@@ -915,7 +915,12 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
         }
     })
     .await
-    .expect("the connection observation should reach the observer");
+    .unwrap_or_else(|_| {
+        panic!(
+            "the connection observation should reach the observer; logs={}",
+            logs.text()
+        )
+    });
 
     // ...and the reload delivered afterwards must still reach the callback.
     timeout(Duration::from_secs(1), async {
