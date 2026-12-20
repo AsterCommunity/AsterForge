@@ -94,12 +94,18 @@ async fn create_runtime_temp_dir_guard_rejects_path_like_scope() {
 async fn startup_coordinator_runs_required_phases_in_order() {
     let mut coordinator = StartupCoordinator::default();
     coordinator
-        .phase("database", StartupPhaseFailurePolicy::Required, || async {
-            Ok(())
-        })
-        .phase("cache", StartupPhaseFailurePolicy::Required, || async {
-            Ok(())
-        });
+        .phase(
+            "product",
+            "database",
+            StartupPhaseFailurePolicy::Required,
+            || async { Ok(()) },
+        )
+        .phase(
+            "product",
+            "cache",
+            StartupPhaseFailurePolicy::Required,
+            || async { Ok(()) },
+        );
 
     let report = coordinator
         .run(&tokio_util::sync::CancellationToken::new())
@@ -128,13 +134,21 @@ fn connect_test_database() -> Result<(), TestDatabaseError> {
 async fn startup_coordinator_aborts_after_required_failure() {
     let mut coordinator = StartupCoordinator::default();
     coordinator
-        .phase("database", StartupPhaseFailurePolicy::Required, || async {
-            connect_test_database()?;
-            Ok(())
-        })
-        .phase("cache", StartupPhaseFailurePolicy::Required, || async {
-            Ok(())
-        });
+        .phase(
+            "product",
+            "database",
+            StartupPhaseFailurePolicy::Required,
+            || async {
+                connect_test_database()?;
+                Ok(())
+            },
+        )
+        .phase(
+            "product",
+            "cache",
+            StartupPhaseFailurePolicy::Required,
+            || async { Ok(()) },
+        );
 
     let report = coordinator
         .run(&tokio_util::sync::CancellationToken::new())
@@ -162,12 +176,18 @@ async fn startup_coordinator_aborts_after_required_failure() {
 async fn startup_coordinator_continues_after_optional_failure() {
     let mut coordinator = StartupCoordinator::default();
     coordinator
-        .phase("metrics", StartupPhaseFailurePolicy::Optional, || async {
-            Err("prometheus unavailable".into())
-        })
-        .phase("database", StartupPhaseFailurePolicy::Required, || async {
-            Ok(())
-        });
+        .phase(
+            "product",
+            "metrics",
+            StartupPhaseFailurePolicy::Optional,
+            || async { Err("prometheus unavailable".into()) },
+        )
+        .phase(
+            "product",
+            "database",
+            StartupPhaseFailurePolicy::Required,
+            || async { Ok(()) },
+        );
 
     let report = coordinator
         .run(&tokio_util::sync::CancellationToken::new())
@@ -187,9 +207,12 @@ async fn startup_coordinator_continues_after_optional_failure() {
 #[tokio::test]
 async fn startup_coordinator_records_panics_as_typed_errors() {
     let mut coordinator = StartupCoordinator::default();
-    coordinator.phase("database", StartupPhaseFailurePolicy::Required, || async {
-        panic!("startup hook failed")
-    });
+    coordinator.phase(
+        "product",
+        "database",
+        StartupPhaseFailurePolicy::Required,
+        || async { panic!("startup hook failed") },
+    );
 
     let report = coordinator
         .run(&tokio_util::sync::CancellationToken::new())
@@ -215,7 +238,7 @@ async fn dropping_the_run_future_aborts_the_running_phase_task() {
     let dropped = Arc::new(AtomicBool::new(false));
     let entered = Arc::new(tokio::sync::Notify::new());
     let mut coordinator = StartupCoordinator::default();
-    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, {
+    coordinator.phase("product", "hangs", StartupPhaseFailurePolicy::Required, {
         let dropped = Arc::clone(&dropped);
         let entered = Arc::clone(&entered);
         move || {
@@ -249,13 +272,18 @@ async fn dropping_the_run_future_aborts_the_running_phase_task() {
 async fn a_pre_cancelled_token_skips_phase_constructors() {
     let constructed = Arc::new(AtomicBool::new(false));
     let mut coordinator = StartupCoordinator::default();
-    coordinator.phase("constructs", StartupPhaseFailurePolicy::Required, {
-        let constructed = Arc::clone(&constructed);
-        move || {
-            constructed.store(true, Ordering::SeqCst);
-            async { Ok(()) }
-        }
-    });
+    coordinator.phase(
+        "product",
+        "constructs",
+        StartupPhaseFailurePolicy::Required,
+        {
+            let constructed = Arc::clone(&constructed);
+            move || {
+                constructed.store(true, Ordering::SeqCst);
+                async { Ok(()) }
+            }
+        },
+    );
     let shutdown = tokio_util::sync::CancellationToken::new();
     shutdown.cancel();
 
@@ -292,14 +320,20 @@ async fn a_completed_future_destructor_panic_follows_the_phase_failure_policy() 
 
     let mut optional = StartupCoordinator::default();
     optional
-        .phase("optional", StartupPhaseFailurePolicy::Optional, || {
-            CompletesHoldingGuard {
+        .phase(
+            "product",
+            "optional",
+            StartupPhaseFailurePolicy::Optional,
+            || CompletesHoldingGuard {
                 _guard: PanicOnDrop,
-            }
-        })
-        .phase("next", StartupPhaseFailurePolicy::Required, || async {
-            Ok(())
-        });
+            },
+        )
+        .phase(
+            "product",
+            "next",
+            StartupPhaseFailurePolicy::Required,
+            || async { Ok(()) },
+        );
     let report = optional
         .run(&tokio_util::sync::CancellationToken::new())
         .await;
@@ -314,11 +348,14 @@ async fn a_completed_future_destructor_panic_follows_the_phase_failure_policy() 
     assert!(report.phases[1].status.is_success());
 
     let mut required = StartupCoordinator::default();
-    required.phase("required", StartupPhaseFailurePolicy::Required, || {
-        CompletesHoldingGuard {
+    required.phase(
+        "product",
+        "required",
+        StartupPhaseFailurePolicy::Required,
+        || CompletesHoldingGuard {
             _guard: PanicOnDrop,
-        }
-    });
+        },
+    );
     let report = required
         .run(&tokio_util::sync::CancellationToken::new())
         .await;
@@ -347,7 +384,7 @@ async fn cancellation_isolates_a_phase_destructor_panic() {
     let hang_opened = Arc::new(tokio::sync::Notify::new());
     let cancel_now = Arc::new(tokio::sync::Notify::new());
     let mut coordinator = StartupCoordinator::default();
-    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, {
+    coordinator.phase("product", "hangs", StartupPhaseFailurePolicy::Required, {
         let hang_opened = Arc::clone(&hang_opened);
         let cancel_now = Arc::clone(&cancel_now);
         move || {

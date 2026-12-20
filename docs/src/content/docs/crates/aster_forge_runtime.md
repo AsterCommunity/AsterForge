@@ -419,9 +419,16 @@ aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 required startup phase 失败导致 startup abort 时，`run()` 不会直接返回：它会先
 best-effort 执行一遍 `RuntimeComponentRegistry::shutdown()`（并记录 shutdown report），
-让已经完成 startup 的组件（连接池、已 spawn 的 worker、缓冲写入器）走完自己的
-shutdown phase，然后才返回 `AsterRuntimeError::Startup`。因此组件的 shutdown phase
-必须能容忍"对应 startup phase 从未执行"的情况——它可能对未启动的组件被调用。
+让已经开始的组件（连接池、已 spawn 的 worker、缓冲写入器）走完自己的 shutdown phase，
+然后才返回 `AsterRuntimeError::Startup`。shutdown 只运行已开始组件的 phase：
+
+- 没有注册 startup phase 的组件（资源在注册/构造时就存在）永远视为已开始，照常 shutdown；
+- 注册了 startup phase 的组件，任意一个 startup phase 开始执行（构造器被调用，包括失败
+  或被取消中断的 phase）即视为已开始；若一个都没开始（startup 在它之前被取消，或更早的
+  required phase 已 abort），它的 shutdown phase 被跳过，不出现在 `shutdown_report` 中。
+
+因此已开始组件的 shutdown phase 仍需容忍自身后续 startup phase 未执行（例如只跑完第一个
+startup phase 就被取消）；从未开始过的组件不会被调用 shutdown。
 
 `AsterRuntime::run()` 在执行完全部 cleanup 后，如果任何 shutdown phase 失败或超时，
 返回 `AsterRuntimeError::Shutdown { phase, source, report }`：`phase` 是第一个失败或超时的
