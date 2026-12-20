@@ -367,7 +367,7 @@ scheduled runner 不公开（`run_scheduled_periodic_task`、`ScheduledPeriodicT
 | Failing { n } | Idle | Healthy | `recovered(n)` |
 | Failing { n } | Worked | Healthy，`last_worked_at` = 结束时间 | `recovered(n)`，然后 `worked` |
 
-`complete_scheduled_task` 在一个事务里按主键锁住任务行，锁后读钟（D1），在读到的行上检查 claim（owner 和 `last_claimed_at`），通过后应用 `next`、按主键写状态列、追加事件；claim 已经被别人接管（`FencedWrite::Fenced`）就什么都不写：状态、事件和 `next_run_at` 都不动。`last_error_code`、`last_error`、`failing_since`、`failure_severity` 只在 Failing 时有值，恢复时清掉。`ScheduledHealth::Failing { since, consecutive, severity }` 的 `severity`（`ScheduledSeverity::{Degraded, Failed}`）是最后一次运行的严重程度（#817）：读的人按类型区分降级和失败，不再约定错误码字符串；一次失败期间严重程度变了（降级之后失败）只更新状态，不另写事件，事件只记这次失败期的第一次运行。summary 和错误文本按列宽（512 个字符）截断，错误码 64 个字符；runner 从不存错误链或 panic payload。
+`complete_scheduled_task` 在一个事务里按主键锁住任务行，锁后读钟（D1），在读到的行上检查 claim（owner 和 `last_claimed_at`），通过后应用 `next`、按主键写状态列、追加事件；claim 已经被别人接管（`FencedWrite::Fenced`）就什么都不写：状态、事件和 `next_run_at` 都不动。`last_error_code`、`last_error`、`failing_since`、`failure_severity` 只在 Failing 时有值，恢复时清掉。`ScheduledHealth::Failing { since, consecutive, severity }` 的 `severity`（`ScheduledSeverity::{Degraded, Failed}`）是最后一次运行的严重程度（#817）：读的人按类型区分降级和失败，不再约定错误码字符串；一次失败期间严重程度变了（降级之后失败）只更新状态，不另写事件，事件只记这次失败期的第一次运行。summary 和错误文本按列宽（512 个字符）截断，错误码 64 个字符；runner 从不存错误链或 panic payload。事件插入与状态写入共用完成事务：事件表写入失败会回滚整次完成，状态和 `next_run_at` 都不前进——这是有意的取舍，store 不存在记录了运行但缺事件的状态；claim 过期后任务重跑，事件表故障的表现是任务迟迟不推进，而不是缺事件的运行记录。
 
 产品的维护页面读：
 

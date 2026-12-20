@@ -234,7 +234,8 @@ let forge = ForgeMigrations::new()
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 
 // Stores are built only from `ready`, with an in-memory check and no database query.
-let audit = AuditLogStore::connect(&ready, ())?;
+// The audit store's config is the product's `DbHandles` (from `DbWriter::attach_reader`).
+let audit = AuditLogStore::connect(&ready, db_handles.clone())?;
 let mail = MailOutboxStore::connect(&ready, RuntimeId::generate())?;
 ```
 

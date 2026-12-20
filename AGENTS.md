@@ -142,7 +142,7 @@ The documentation site is Astro Starlight under `docs/` (content in `docs/src/co
 
 ## Rust Conventions
 
-- The workspace uses Rust 1.94+ and edition 2024.
+- The workspace uses Rust 1.95+ (`rust-version = "1.95.0"` in the root `Cargo.toml`) and edition 2024.
 - Prefer declaring dependencies in the root `Cargo.toml` under `[workspace.dependencies]`, then reference workspace dependencies from individual crates as needed.
 - Keep all workspace member dependency versions (including internal path + exact release versions) in `[workspace.dependencies]`; members inherit with `workspace = true` and retain their own optional flags and capability features. If any consumer disables defaults, disable them in the workspace declaration; a consumer that intentionally needs defaults must explicitly enable them. Do not let inheritance silently widen TLS/backend or other feature boundaries. Standalone template/fuzz workspaces keep their own dependency roots.
 - Name new crates with the `aster_forge_*` prefix.

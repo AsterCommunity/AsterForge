@@ -114,8 +114,9 @@ impl MailTemplateDefinition {
 ///
 /// Products still own template codes, default subject/body content, runtime configuration keys,
 /// payload types, URLs, and localization. This crate only provides the shared mechanics around a
-/// registered template catalog: variable metadata, placeholder substitution, HTML escaping, and
-/// text fallback generation.
+/// registered template catalog: variable metadata, placeholder substitution, and text fallback
+/// generation. Placeholder values are inserted as they are given; a product escapes its own
+/// HTML values with `aster_forge_utils::html::escape_html` before rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailTemplateCatalog {
     definitions: Vec<&'static MailTemplateDefinition>,

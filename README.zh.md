@@ -88,13 +88,13 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 | [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files 层 | — |
 | [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE 层 | — |
 | [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Apple File Provider 扩展的桥接契约 | — |
+| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | 外部认证 provider 驱动：OIDC 与 OAuth2 协议、claims 到 profile 的映射及其证据；只做协议 | — |
 
 ### L2：领域
 
 | Crate | 职责 | 表 |
 | --- | --- | --- |
 | [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | 会话与 JWT、密码、登录退避、账号、MFA、一次性验证 token 与发送冷却 | `aster_forge_auth_accounts`、`aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes`、`aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` |
-| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | OIDC 与 OAuth2 provider 驱动（GitHub、Google、Microsoft、QQ）和外部登录流程 | 外部身份、登录流程、待定流程 |
 | [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | 模板、SMTP、事务性 outbox 及其分发 | `aster_forge_mail_outbox` |
 | [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | 缓冲写入与事务内写入、条件查询和保留期清理 | `aster_forge_audit_logs` |
 | [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV 协议引擎，带 Actix 与 Axum 适配 | — |
@@ -110,7 +110,7 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 
 ### 添加依赖
 
-从 crates.io 依赖你用到的 crate。有两项选择**由产品做一次**，做在拥有它们的 crate 上（[RFC 0003](https://forge.docs.astercosm.com/rfcs/0003-tls-backends-and-crypto-provider/)）：
+从本 Git 仓库依赖你用到的 crate，和服务模板一样；有版本发布到 crates.io 后再改成 `version = "..."`。有两项选择**由产品做一次**，做在拥有它们的 crate 上（[RFC 0003](https://forge.docs.astercosm.com/rfcs/0003-tls-backends-and-crypto-provider/)）：
 
 - **数据库后端**（`sqlite`、`postgres`、`mysql`）和**数据库 TLS 后端**是 `aster_forge_db_migration` 的 feature，由它转发给 `aster_forge_db`。不跑迁移的产品在 `aster_forge_db` 上选。两个 crate 默认都启用全部三个后端和 `rustls-aws-lc-rs`。
 - **HTTP、邮件和 Redis 的 TLS** 是 `aster_forge_http`、`aster_forge_mail`、`aster_forge_redis` 各自的 feature：`rustls-aws-lc-rs`（默认）、`native-tls` 二选一。整个产品的 rustls 加密实现都是 aws-lc-rs，任何依赖给 rustls 打开第二个都会编译失败。不支持 ring（rustls 0.23.48 已弃用它的 ring provider）。
@@ -120,12 +120,12 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 ```toml
 [dependencies]
 # 数据库后端和数据库 TLS，在迁移 crate 上选一次。
-aster_forge_db_migration = { version = "0.1.0-beta.1", default-features = false, features = ["sqlite", "postgres", "rustls-aws-lc-rs"] }
+aster_forge_db_migration = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db_migration", default-features = false, features = ["sqlite", "postgres", "rustls-aws-lc-rs"] }
 # 这里不开 feature：只在 aster_forge_db 上开的后端会让构建失败。
-aster_forge_db = { version = "0.1.0-beta.1", default-features = false }
-aster_forge_runtime = { version = "0.1.0-beta.1", features = ["migrations"] }
-aster_forge_audit = { version = "0.1.0-beta.1", features = ["migrations"] }
-aster_forge_logging = "0.1.0-beta.1"
+aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db", default-features = false }
+aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_runtime", features = ["migrations"] }
+aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit", features = ["migrations"] }
+aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_logging" }
 # 产品自己的 Migrator；不开驱动或 TLS feature。
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["runtime-tokio"] }
 ```
@@ -160,11 +160,11 @@ let ready = run_product_migrations::<Migrator>(
 )
 .await?;
 
-let audit = AuditLogStore::connect(&ready, ())?;
 let db = writer.attach_reader().await?; // the handles the service reads and writes through
+let audit = AuditLogStore::connect(&ready, db.clone())?;
 ```
 
-领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。第二个参数是 store 的配置：没有配置的传 `()`，邮件 outbox 传它的 `RuntimeId`。
+领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。第二个参数是 store 的配置：从 `DbHandles` 打开的 store 传它（audit 是这样），邮件 outbox 传它的 `RuntimeId`，没有配置的传 `()`。
 
 ### 从服务模板开始
 

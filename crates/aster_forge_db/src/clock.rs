@@ -160,7 +160,7 @@ impl TxnClock {
     pub(crate) fn read(&self) -> Result<DateTime<Utc>, TimestampProblem> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "the one read of the time source behind TxnClock::now, Clock::now_unlocked and Inserted::stamp (#404)"
+            reason = "exemption 1 of #404: the one read of the time source behind TxnClock::now, Clock::now_unlocked and Inserted::stamp"
         )]
         let reading = self.0.now();
         let now = storable(reading)?;

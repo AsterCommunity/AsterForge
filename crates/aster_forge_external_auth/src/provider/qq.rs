@@ -391,6 +391,15 @@ async fn exchange_qq_code_for_token(
             let mut query = token_url.query_pairs_mut();
             query.append_pair("grant_type", "authorization_code");
             query.append_pair("client_id", &provider.client_id);
+            // The client secret travels in the URL query: QQ Connect's token endpoint takes it
+            // as a query parameter, and the openid and userinfo requests below carry the access
+            // token the same way. The shape is imposed by the QQ API, not chosen here. The two
+            // values differ in scope: the authorization code is single-use and dies with this
+            // exchange, while the client secret is a long-lived credential that a URL captured
+            // by a proxy or a log can replay in later exchanges, so the code's one-time use
+            // does not bound the secret's exposure. Transport errors never carry the URL
+            // (`aster_forge_http` strips it when it classifies an error), and provider logs
+            // carry the step classification only (`logged_step`), never a URL.
             if let Some(client_secret) = provider
                 .client_secret
                 .as_deref()
