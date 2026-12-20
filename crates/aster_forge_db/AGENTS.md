@@ -10,7 +10,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns SeaORM connections and handles, retry classification, transactions, pagination, sorting, search, and the `ForgeStore` / `ForgeReady` mechanism every domain store uses. It owns no table (RFC 0001): every Forge table lives in its domain crate. The database runtime component lives in `aster_forge_runtime` (feature `db`), which pings with sea-orm's `DatabaseConnection::ping`. Add no table here.
+- This crate owns SeaORM connections and handles, retry classification, transactions, sorting, search, and the `ForgeStore` / `ForgeReady` mechanism every domain store uses. It owns no table (RFC 0001): every Forge table lives in its domain crate. The database runtime component lives in `aster_forge_runtime` (feature `db`), which pings with sea-orm's `DatabaseConnection::ping`. Add no table here.
 - `bind_limit` is the one source of each backend's bind-parameter limit (`max_bind_parameters`, `items_per_statement`). Every batch statement (multi-row `INSERT`, `IN (..)` from an unbounded list) in Forge is split by it; never hard-code a limit in a store — a backend-limit literal (`65_535` / `32_766`) outside `bind_limit.rs` fails `scripts/ci/check-bind-limits.py`, unless its site is signed in that script's `EXEMPT` with its reason (#902). `tests/bind_limit.rs` (set `bind-limits`) proves the limits on all three backends.
 - It does not own product entities, historical migrations, business repositories, permission filtering, API DTOs or text, or product statistical definitions.
 

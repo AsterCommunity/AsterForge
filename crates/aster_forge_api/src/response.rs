@@ -409,21 +409,21 @@ mod tests {
         let response = ApiResponse::<_, GateCode>::ok_with_message(
             GateCode::Success,
             "product message",
-            crate::OffsetPage::new(
+            crate::CursorPage::new(
                 vec![Profile {
                     id: 1,
                     name: "one".into(),
                 }],
                 1,
                 20,
-                0,
+                None::<String>,
             ),
         )
         .unwrap();
         assert_eq!(
             serde_json::to_value(response).unwrap(),
             json!({"code":"success","msg":"product message",
-            "data":{"items":[{"id":1,"name":"one"}],"total":1,"limit":20,"offset":0}})
+            "data":{"items":[{"id":1,"name":"one"}],"total":1,"limit":20,"next_cursor":null}})
         );
         round_trip(
             &ApiResponse::<(), GateCode>::error(GateCode::IdentifierConflict, "Already used")

@@ -2382,6 +2382,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Removed
 
+- **the offset pagination shape (breaking, #908)** — `aster_forge_api` no longer has
+  `OffsetPage`, `LimitOffsetQuery`, `load_offset_page` or `DEFAULT_FOLDER_LIMIT`, and
+  `aster_forge_db` no longer has the `pagination` module (`fetch_offset_page`). `CursorPage` is
+  the one page shape (engineering-standards §3): a keyset listing stays correct under concurrent
+  inserts and deletes, and offset's one consumer was Drive's folder and admin lists, which
+  migrate to cursor queries at their next Forge bump. `DEFAULT_FILE_LIMIT` stays: the cursor
+  file lists still use it.
 - **`aster_forge_api::deserialize_nullable_patch_option` (breaking, #896)** — the
   `Option<NullablePatch<T>>` + `deserialize_with` shape was the unsafe half of the PATCH API:
   serde's `Option` path intercepted an explicit JSON `null` before `NullablePatch`'s own

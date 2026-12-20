@@ -4,7 +4,7 @@ title: "aster_forge_db"
 
 > API 参考：[docs.rs/aster_forge_db](https://docs.rs/aster_forge_db)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装，以及 Forge 自有表共用的 `ForgeStore` / `ForgeReady` 机制。这个 crate 不拥有任何表（RFC 0001）：每张 Forge 自有表连同它的 entity、store、迁移条目和旧表导入都在拥有它的领域 crate 里，见下文[Store 的构造](#store-的构造forgeready-与-forgestore)末尾的列表。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
+`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、搜索 query 处理、排序 helper、事务封装，以及 Forge 自有表共用的 `ForgeStore` / `ForgeReady` 机制。这个 crate 不拥有任何表（RFC 0001）：每张 Forge 自有表连同它的 entity、store、迁移条目和旧表导入都在拥有它的领域 crate 里，见下文[Store 的构造](#store-的构造forgeready-与-forgestore)末尾的列表。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
 只用表功能的程序依赖 `aster_forge_db` 和领域 crate 的 `store` feature：两者都不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。这个 crate 不含 DDL，也不知道 migration 条目名。
 
@@ -15,7 +15,7 @@ title: "aster_forge_db"
 - 多数据库 URL 连接和连接池配置。
 - `DbHandles` 管理读写连接并在 shutdown 时关闭。
 - transient 数据库错误重试。
-- SeaORM 查询分页、排序、全文搜索条件复用。
+- SeaORM 查询排序、全文搜索条件复用。
 - 事务 helper：提交副作用（`with_transaction_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
 - Forge 自有表的 store 构造机制（`ForgeStore`、`ForgeReady`、`SchemaPreflight`）。
 
@@ -33,7 +33,7 @@ title: "aster_forge_db"
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认 feature 提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加三种数据库后端 `sqlite`、`postgres`、`mysql`（见下文[数据库后端](#数据库后端)）和默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（见下文[数据库 TLS 后端](#数据库-tls-后端)）；两者都由产品选一次。Forge 自有表都在它们的领域 crate 里，由那些 crate 的 `store` / `migrations` feature 提供。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
+默认 feature 提供连接、retry、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加三种数据库后端 `sqlite`、`postgres`、`mysql`（见下文[数据库后端](#数据库后端)）和默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（见下文[数据库 TLS 后端](#数据库-tls-后端)）；两者都由产品选一次。Forge 自有表都在它们的领域 crate 里，由那些 crate 的 `store` / `migrations` feature 提供。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
 
 SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqlite` feature 同时开启 sea-orm 的 `sqlite-use-returning-for-3_35`，`Insert::exec` 是一条 `INSERT … RETURNING`，`ActiveModel::update` 是一条 `UPDATE … RETURNING`，连接时拒绝低于 3.35 的 SQLite（内置的 libsqlite3 更新）。带 `aster_forge_db_migration` 的构建原本就经 sea-orm-migration 打开了它，现在不带 migration 的构建（这个 crate 自己的测试、只用领域 `store` 的程序）也走同一条路径。结果不变：冲突的插入仍是 `RecordNotInserted`，更新不存在的行照旧失败；更新返回的是这条语句写入的行，不含 `AFTER UPDATE` 触发器随后做的修改。
 
@@ -403,17 +403,15 @@ if database_error_kind(&db_error) == Some(DatabaseErrorKind::Deadlock) {
 }
 ```
 
-## 分页、排序、搜索
+## 排序、搜索
 
 模块：
 
-- `pagination`
 - `sort`
 - `search_query`
 
 典型用途：
 
-- 给 SeaORM query 添加 `limit/offset`。
 - 按列和 id tie-breaker 排序。
 - 生成 SQL LIKE 转义条件。
 - 生成 SQLite FTS 或 MySQL boolean mode 查询。
@@ -438,15 +436,6 @@ use aster_forge_db::sort::order_by_column_with_id;
 let query = order_by_column_with_id(query, UserColumn::CreatedAt, order, UserColumn::Id);
 ```
 
-`pagination::fetch_offset_page` 的错误类型是调用方选择的 `E`，要求
-`E: From<aster_forge_db::DbError>`。产品 repository 可以直接返回自己的错误类型，不需要为
-每一个分页查询重复 `.map_err(...)`：
-
-```rust
-pub async fn list_users(db: &DatabaseConnection) -> ProductResult<(Vec<User>, u64)> {
-    fetch_offset_page(db, UserEntity::find(), 50, 0).await
-}
-```
 
 ## 绑定参数上限
 
