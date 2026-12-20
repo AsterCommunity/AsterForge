@@ -8,13 +8,14 @@ use crate::errors::Result;
 /// The dispatcher's budget, built once on the startup path: `MailOutboxRetryPolicy::new`
 /// validates the attempt budget, and a refused value stops the startup instead of silently
 /// ending every delivery on its first transient error.
-pub fn dispatch_config(
-) -> Result<aster_forge_mail::MailOutboxDispatchConfig> {
-    let retry_policy = aster_forge_mail::MailOutboxRetryPolicy::new(
-        6,
-        aster_forge_mail::DEFAULT_ERROR_MAX_LEN,
-    )?;
-    Ok(aster_forge_mail::MailOutboxDispatchConfig::new(20, 32, retry_policy))
+pub fn dispatch_config() -> Result<aster_forge_mail::MailOutboxDispatchConfig> {
+    let retry_policy =
+        aster_forge_mail::MailOutboxRetryPolicy::new(6, aster_forge_mail::DEFAULT_ERROR_MAX_LEN)?;
+    Ok(aster_forge_mail::MailOutboxDispatchConfig::new(
+        20,
+        32,
+        retry_policy,
+    ))
 }
 
 /// The product side of the mail outbox dispatcher (#605): the sender, the delivery of one claimed
