@@ -572,10 +572,6 @@ mod verified_payload_regression {
         format!("{origin}/{tenant}/v2.0")
     }
 
-    #[expect(
-        clippy::unused_async,
-        reason = "actix-web 4 routes async handlers; this mock has nothing to await"
-    )]
     async fn discovery(origin: web::Data<String>, path: web::Path<String>) -> HttpResponse {
         let issuer = issuer_of(origin.get_ref(), &path.into_inner());
         HttpResponse::Ok().json(json!({
@@ -589,18 +585,10 @@ mod verified_payload_regression {
         }))
     }
 
-    #[expect(
-        clippy::unused_async,
-        reason = "actix-web 4 routes async handlers; this mock has nothing to await"
-    )]
     async fn jwks() -> HttpResponse {
         HttpResponse::Ok().json(json!({ "keys": [signing_key().as_verification_key()] }))
     }
 
-    #[expect(
-        clippy::unused_async,
-        reason = "actix-web 4 routes async handlers; this mock has nothing to await"
-    )]
     async fn token(
         fixture: web::Data<Fixture>,
         origin: web::Data<String>,
@@ -623,7 +611,7 @@ mod verified_payload_regression {
     /// Serves discovery, JWKS and the token endpoint under a loopback issuer shaped like a
     /// Microsoft tenant URL; the Microsoft driver accepts loopback issuers exactly as
     /// configured.
-    async fn serve_mock(fixture: Fixture) -> (String, actix_web::dev::ServerHandle) {
+    fn serve_mock(fixture: Fixture) -> (String, actix_web::dev::ServerHandle) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server_origin = origin.clone();
@@ -653,7 +641,7 @@ mod verified_payload_regression {
     /// The real exchange path, discovery through verified payload, against the mock. Returns
     /// the profile and the issuer the mock served, for the namespace comparison.
     async fn exchange_with_mock(fixture: Fixture) -> (crate::flow::ExternalAuthProfile, String) {
-        let (origin, handle) = serve_mock(fixture).await;
+        let (origin, handle) = serve_mock(fixture);
         let issuer = format!("{origin}/{TENANT_ID}/v2.0");
         let mut provider = provider();
         provider.issuer_url = Some(issuer.clone());
