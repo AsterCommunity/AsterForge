@@ -81,7 +81,7 @@ fn create() -> MetricResult<(MetricsProvider, InfrastructureMetricsRecorder, Pro
 
 `inc`、`set`、`add`、`observe` 在观测失败时跳过该次记录；需要断言错误的边界使用 `try_*`。未知、高基数 label 不自动合并进一个误导性的正常系列。`MetricsLimits` 默认限制 512 instruments、每 instrument 4096 系列、全实例 16384 系列、单 label 256 bytes、exposition 16 MiB。
 
-计数器在内核中用 `u64`（不承诺累计溢出时的拒绝行为）；gauge 使用有限 `f64`，支持有序 add/set；histogram 接受有限非负值。Prometheus 的数值格式存在 IEEE-754 精度边界，超过 2^53 的整数可能近似表示。OTLP 整数样本是 i64，超界 `u64` 在转换前拒绝该批导出，不能被转换成 0 或负数。没有承诺无限精度。
+计数器在内核中用 `u64`（不承诺累计溢出时的拒绝行为）；gauge 使用有限 `f64`，支持有序 add/set；histogram 接受有限非负值。Prometheus 的数值格式存在 IEEE-754 精度边界，超过 2^53 的整数可能近似表示。OTLP 整数样本是 i64；超过 `i64::MAX` 的 `u64` data point 不进入导出（不会被转换成 0 或负数），同一快照的其余 data point 照常导出，被跳过的点计入 `OtlpExportSnapshot::dropped_data_points`。没有承诺无限精度。
 
 系列首次出现时分配 label 和绑定状态；预热后的记录复用借用查询和 OTel bound instruments。typed handle 记录路径不执行 exporter 网络调用，也不为预热系列复制标签字符串；上层 adapter 自身构造标签的成本仍需单独评估。系列在 provider 生命周期内保留，SDK 不提供 unregister；不能靠删除产品侧 handle 来回收 SDK 的系列预算。
 
@@ -168,9 +168,9 @@ proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的�
 
 同一 OTel MeterProvider 为 Prometheus 与 OTLP 分别维护 reader aggregation。OTLP 使用 cumulative temporality 与 descriptor buckets；重启会有新的 start timestamp。失败在下一周期重发累计快照，没有业务重试队列；scrape 不触发 push。只有 collector 成功确认才更新本地成功时间，不代表下游平台已经持久化。
 
-`provider.otlp_diagnostics()` 提供本地成功/失败累计值与最后成功时间（`OtlpExportSnapshot` 的 `successes`、`failures`、`last_success_unix_seconds` 字段），不依赖故障 exporter 自报。infrastructure updater 把同一份快照同步到 Prometheus 序列 `aster_telemetry_exports_total{exporter="otlp"}`、`aster_telemetry_export_failures_total{exporter="otlp"}`、`aster_telemetry_export_last_success_seconds{exporter="otlp"}`。endpoint、headers 和远端错误响应不出现在 Debug、错误或这些 labels 中。
+`provider.otlp_diagnostics()` 提供本地成功/失败累计值、最后成功时间与已跳过 data point 数（`OtlpExportSnapshot` 的 `successes`、`failures`、`last_success_unix_seconds`、`dropped_data_points` 字段），不依赖故障 exporter 自报。infrastructure updater 把同一份快照同步到 Prometheus 序列 `aster_telemetry_exports_total{exporter="otlp"}`、`aster_telemetry_export_failures_total{exporter="otlp"}`、`aster_telemetry_export_dropped_data_points_total{exporter="otlp"}`、`aster_telemetry_export_last_success_seconds{exporter="otlp"}`。endpoint、headers 和远端错误响应不出现在 Debug、错误或这些 labels 中。
 
-导出失败按边沿记录：一次故障的第一次失败记 `WARN`（带 `error`），之后每个周期的重复失败记 `DEBUG`，恢复后的第一次成功记一条 `INFO`（`OTLP metrics export recovered`）。系统指标采样器的初始化失败与采样任务失败同理。
+导出失败按边沿记录：一次故障的第一次失败记 `WARN`（带 `error`），之后每个周期的重复失败记 `DEBUG`，恢复后的第一次成功记一条 `INFO`（`OTLP metrics export recovered`）。跳过超出 OTLP int64 范围的 `u64` data point 单独走一条边沿：第一次记 `WARN`（带 `dropped_data_points`），重复记 `DEBUG`，不再跳过时记 `INFO`（`OTLP metrics export no longer skips out-of-range data points`）。系统指标采样器的初始化失败与采样任务失败同理。
 
 ### OTLP 完整配置示例
 
@@ -236,10 +236,11 @@ fn create() -> MetricResult<MetricsProvider> {
 | aster.runtime.health.status | aster_runtime_health_status | Gauge/{state} |
 | aster.task.handler.active/duration | aster_task_handler_active/duration_seconds | UpDownCounter/Histogram |
 | aster.observability.failures | aster_observability_failures_total | ObservableCounter/{failure} |
+| aster.telemetry.export.dropped_data_points | aster_telemetry_export_dropped_data_points_total | ObservableCounter/{data_point}，`exporter` |
 
 标准属性为 http.request.method/url.scheme/http.route/http.response.status_code/error.type、db.system.name/db.operation.name、db.client.connection.pool.name/state。未知的可选属性省略；HTTP outcome 是有限 transport 分类，不是事务提交确认。auth/config/task/external 等扩展位于 aster 命名空间；旧序列删除。
 
-ready 是实际端点结果 0/1；diagnostic health 独立保持 healthy=0/degraded=1/unhealthy=2。task retry 的已确认转换同时增加 retry counter。heap 以 bytes 记录，kind 为 allocated/peak/resident，只记 `aster_forge_alloc::AllocStats` 中当前构建有的那几项（系统 allocator：allocated、peak；`jemalloc-stats`：allocated、resident）。OTLP exporter 累计成功/失败改为 ObservableCounter，不反复累加快照。
+ready 是实际端点结果 0/1；diagnostic health 独立保持 healthy=0/degraded=1/unhealthy=2。task retry 的已确认转换同时增加 retry counter。heap 以 bytes 记录，kind 为 allocated/peak/resident，只记 `aster_forge_alloc::AllocStats` 中当前构建有的那几项（系统 allocator：allocated、peak；`jemalloc-stats`：allocated、resident）。OTLP exporter 累计成功/失败改为 ObservableCounter，不反复累加快照；因超出 OTLP int64 范围被跳过的 data point 同样由快照同步为 `aster.telemetry.export.dropped_data_points`。
 
 库提供 schema 与记录入口，不会自动拦截全部 HTTP/SQL/auth 流程。产品须显式接入 middleware、数据库 adapter、任务状态转换和认证流程。auth recorder 只接收有限的 action/status/reason，不拥有产品登录策略或用户身份。histogram 精确桶定义可通过 `provider.descriptors()` 或 `src/infrastructure.rs` 查询；变更桶、名称、labels 和单位均应视作监控 schema 变更。
 
