@@ -37,7 +37,7 @@ pub use pagination::{
     DEFAULT_FILE_LIMIT, DEFAULT_FOLDER_LIMIT, DEFAULT_PAGE_LIMIT, LimitOffsetQuery, LimitQuery,
     MAX_PAGE_SIZE, OffsetPage, PageLimit, load_offset_page,
 };
-pub use patch::{NullablePatch, deserialize_nullable_patch_option};
+pub use patch::NullablePatch;
 #[doc(hidden)]
 pub use schema::ApiSchema;
 pub use sort::SortOrder;

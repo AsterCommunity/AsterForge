@@ -5,6 +5,14 @@ use serde::Deserialize;
 /// `Absent` means the request omitted the field and the existing value should be preserved.
 /// `Null` means the request explicitly supplied `null` and the existing value should be cleared.
 /// `Value` means the request supplied a concrete replacement value.
+///
+/// The one field shape is the bare `NullablePatch<T>` with `#[serde(default)]`: the semantics
+/// live in this `Deserialize` impl, so nothing per-field can be forgotten. A missing `default`
+/// fails loudly on `{}`; an explicit JSON `null` deserializes to `Null`. The former
+/// `Option<NullablePatch<T>>` + `deserialize_nullable_patch_option` shape was removed (#896):
+/// serde's `Option` path intercepted the `null` before this impl ran, so a forgotten attribute
+/// silently turned "clear" into "keep" (AsterYggdrasil#236 lost sixteen admin PATCH fields
+/// that way).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NullablePatch<T> {
     /// Field was omitted from the request.
@@ -21,24 +29,6 @@ impl<T> NullablePatch<T> {
     pub fn is_present(&self) -> bool {
         !matches!(self, Self::Absent)
     }
-}
-
-/// Deserializes an optional PATCH field while preserving explicit `null`.
-///
-/// Use this with `#[serde(default, deserialize_with = "...")]` on `Option<NullablePatch<T>>`
-/// fields when the surrounding DTO needs to distinguish omitted fields from explicit nulls.
-///
-/// # Errors
-///
-/// Returns the deserializer's error when the present value cannot be deserialized as `T`.
-pub fn deserialize_nullable_patch_option<'de, D, T>(
-    deserializer: D,
-) -> std::result::Result<Option<NullablePatch<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(|value| Some(NullablePatch::from(value)))
 }
 
 impl<T> From<Option<T>> for NullablePatch<T> {
@@ -74,7 +64,7 @@ mod tests {
     fn patch_preserves_empty_values_and_rejects_wrong_types() {
         let dto: PatchDto = serde_json::from_value(json!({"title":"", "description":""})).unwrap();
         assert_eq!(dto.title, NullablePatch::Value(String::new()));
-        assert_eq!(dto.description, Some(NullablePatch::Value(String::new())));
+        assert_eq!(dto.description, NullablePatch::Value(String::new()));
         for value in [
             json!({"title":42}),
             json!({"description":[]}),
@@ -87,21 +77,21 @@ mod tests {
     struct PatchDto {
         #[serde(default)]
         title: NullablePatch<String>,
-        #[serde(default, deserialize_with = "deserialize_nullable_patch_option")]
-        description: Option<NullablePatch<String>>,
+        #[serde(default)]
+        description: NullablePatch<String>,
     }
 
     #[test]
     fn nullable_patch_deserializes_absent_null_and_value_fields() {
         let dto: PatchDto = serde_json::from_value(json!({})).unwrap();
         assert_eq!(dto.title, NullablePatch::Absent);
-        assert_eq!(dto.description, None);
+        assert_eq!(dto.description, NullablePatch::Absent);
         assert!(!dto.title.is_present());
 
         let dto: PatchDto =
             serde_json::from_value(json!({ "title": null, "description": null })).unwrap();
         assert_eq!(dto.title, NullablePatch::Null);
-        assert_eq!(dto.description, Some(NullablePatch::Null));
+        assert_eq!(dto.description, NullablePatch::Null);
         assert!(dto.title.is_present());
 
         let dto: PatchDto = serde_json::from_value(json!({
@@ -112,7 +102,7 @@ mod tests {
         assert_eq!(dto.title, NullablePatch::Value("new title".to_string()));
         assert_eq!(
             dto.description,
-            Some(NullablePatch::Value("new description".to_string()))
+            NullablePatch::Value("new description".to_string())
         );
     }
 }

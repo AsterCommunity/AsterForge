@@ -190,7 +190,6 @@ aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
 类型：
 
 - `NullablePatch<T>`
-- `deserialize_nullable_patch_option`
 
 `NullablePatch<T>` 用于区分 PATCH DTO 中的三种状态：
 
@@ -198,22 +197,19 @@ aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
 - `Null`：字段显式传入 `null`，清空原值。
 - `Value(T)`：字段传入具体值，更新为新值。
 
-常见写法：
+唯一写法：裸字段类型加 `#[serde(default)]`。三态语义在类型的 `Deserialize` 实现里，不依赖任何字段属性；漏写 `#[serde(default)]` 时 `{}` 响亮地反序列化失败，而不是把显式 `null` 静默当成"保持"：
 
 ```rust
 #[derive(serde::Deserialize)]
 struct UpdateItemRequest {
     #[serde(default)]
     title: aster_forge_api::NullablePatch<String>,
-    #[serde(
-        default,
-        deserialize_with = "aster_forge_api::deserialize_nullable_patch_option"
-    )]
-    description: Option<aster_forge_api::NullablePatch<String>>,
+    #[serde(default)]
+    description: aster_forge_api::NullablePatch<String>,
 }
 ```
 
-如果字段本身不是 `Option`，直接用 `#[serde(default)]` 即可。字段本身需要 `Option<NullablePatch<T>>` 时，使用 `deserialize_nullable_patch_option()` 保留显式 `null`。
+`Option<NullablePatch<T>>` 加 `deserialize_nullable_patch_option` 的旧形态已删除（#896）：serde 对 `Option` 的默认路径会把显式 `null` 截成 `None`（保持原值），三态全靠 helper 属性拯救，漏挂即静默丢失——AsterYggdrasil#236 因此丢了 16 个 admin PATCH 字段。迁移方法：`Option<NullablePatch<T>>` 字段改为裸 `NullablePatch<T>`，service 层把 `Some(NullablePatch::Null)` 之类的匹配改为 `NullablePatch::Null` / `is_present()`。
 
 产品 service 应该在更新逻辑里显式匹配三态，不要把 `Null` 和 `Absent` 混掉。
 
