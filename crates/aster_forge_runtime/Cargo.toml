@@ -111,6 +111,10 @@ uuid = { workspace = true, features = ["v4"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Sends SIGTERM/SIGINT to the real-signal integration test's child process.
+rustix.workspace = true
+
 [lints]
 workspace = true
 

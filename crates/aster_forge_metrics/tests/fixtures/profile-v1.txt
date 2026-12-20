@@ -28,6 +28,7 @@ aster.task.pending aster_task_pending {task} Gauge
 aster.task.pending.oldest_age aster_task_pending_oldest_age_seconds s Gauge
 aster.task.retries aster_task_retries_total {retry} Counter
 aster.task.transitions aster_task_transitions_total {transition} Counter
+aster.telemetry.export.dropped_data_points aster_telemetry_export_dropped_data_points_total {data_point} ObservableCounter
 aster.telemetry.export.failures aster_telemetry_export_failures_total {failure} ObservableCounter
 aster.telemetry.export.last_success aster_telemetry_export_last_success_seconds s Gauge
 aster.telemetry.exports aster_telemetry_exports_total {export} ObservableCounter

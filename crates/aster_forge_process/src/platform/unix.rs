@@ -60,16 +60,14 @@ pub(crate) async fn wait_direct(child: &mut dyn ChildWrapper) -> io::Result<Exit
 }
 
 /// Wait until the process group is empty; the direct child is reaped already, so only the group
-/// is consulted.
+/// is consulted. `run` bounds this wait with the shared cleanup budget.
 pub(crate) async fn wait_tree(
     _child: &mut dyn ChildWrapper,
     process_id: TreeIdentity,
 ) -> io::Result<()> {
-    const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
     // Do not delegate to process-wrap's blocking group wait here. In a host
     // that is not a child subreaper, an adopted descendant can become a zombie
     // owned by PID 1 and remain visible to `kill(-pgid, 0)` indefinitely.
-    let started = tokio::time::Instant::now();
     let group = group_pid(process_id)?;
     loop {
         reap_group_children(group)?;
@@ -78,12 +76,6 @@ pub(crate) async fn wait_tree(
             Ok(()) => {}
             Err(Errno::SRCH) => return Ok(()),
             Err(error) => return Err(error.into()),
-        }
-        if started.elapsed() >= CLEANUP_BUDGET {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Unix process-group cleanup did not complete",
-            ));
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

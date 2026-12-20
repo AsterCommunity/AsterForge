@@ -11,7 +11,7 @@ let outcome = aster_forge_process::run(spec, &cancellation, |_stream, _bytes| {}
 
 Product adapters map `ProcessFailure` into their own error contracts and decide how captured output is presented.
 
-When cancellation or a deadline occurs, `run` waits through the owned process-group or Job Object wrapper before returning. Unix cleanup is bounded; if the host cannot reap an adopted zombie, `cleanup_error` reports the incomplete barrier instead of hanging forever. A daemon that deliberately detaches is outside this guarantee.
+When cancellation or a deadline occurs, `run` waits through the owned process-group or Job Object wrapper before returning. The whole cleanup — reaping the immediate child when the wait was cancelled or timed out, then waiting for the owned process group or Job Object to empty — shares one 2-second budget on Unix and Windows; when it runs out, `cleanup_error` reports a `TimedOut` error and `run` returns instead of hanging forever; the direct child may still be unreaped when `run` returns, and init or the nearest subreaper reaps it once the parent exits. A host that cannot reap an adopted zombie is reported the same way. A daemon that deliberately detaches is outside this guarantee.
 
 ```bash
 cargo test -p aster_forge_process --locked

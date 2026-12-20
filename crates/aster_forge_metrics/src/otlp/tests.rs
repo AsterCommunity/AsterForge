@@ -11,7 +11,10 @@ use std::{
     net::TcpListener,
 };
 
-fn receiver(status: &str, response: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+pub(crate) fn receiver(
+    status: &str,
+    response: Vec<u8>,
+) -> (String, std::thread::JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1/metrics", listener.local_addr().unwrap());
     let status = status.to_owned();
@@ -336,8 +339,8 @@ fn an_export_outage_warns_once_and_logs_its_recovery() {
         for _ in 0..4 {
             exporter.record(Err(&MetricError::Export));
         }
-        exporter.record(Ok(&()));
-        exporter.record(Ok(&()));
+        exporter.record(Ok(&ExportReport::default()));
+        exporter.record(Ok(&ExportReport::default()));
     });
 
     let events = logs.events();
@@ -358,6 +361,136 @@ fn an_export_outage_warns_once_and_logs_its_recovery() {
     assert_eq!(exporter.diagnostics.snapshot().successes, 2);
     assert!(!logs.text().contains("127.0.0.1"));
     assert!(!logs.text().contains("static-secret"));
+}
+
+#[tokio::test]
+async fn overflowing_u64_sum_points_are_skipped_per_point_and_counted() {
+    use opentelemetry_proto::tonic::metrics::v1::{
+        metric::Data, number_data_point::Value as NumberValue,
+    };
+
+    let (endpoint, received) = receiver("200 OK", Vec::new());
+    let (builder, diagnostics) = MetricsProvider::builder()
+        .with_otlp(config(endpoint))
+        .unwrap();
+    let provider = builder.build().unwrap();
+    let handles = provider
+        .register_batch(&[
+            MetricDescriptor::counter("test", "mixed", "Mixed.", &["series"]),
+            MetricDescriptor::counter("test", "all_overflow", "All overflow.", &[]),
+        ])
+        .unwrap();
+    let mixed = ProductCounter::from_handle(handles[0].clone()).unwrap();
+    let limit = u64::try_from(i64::MAX).unwrap();
+    mixed.inc(&["fits"], 5);
+    mixed.inc(&["max"], limit);
+    mixed.inc(&["over"], limit + 1);
+    mixed.inc(&["max_u64"], u64::MAX);
+    ProductCounter::from_handle(handles[1].clone())
+        .unwrap()
+        .inc(&[], u64::MAX);
+
+    provider
+        .force_flush(Duration::from_secs(2))
+        .await
+        .expect("one out-of-range point must not fail the snapshot");
+    let bytes = received.join().unwrap();
+    let snapshot = diagnostics.snapshot();
+    assert_eq!(snapshot.successes, 1);
+    assert_eq!(snapshot.failures, 0);
+    assert_eq!(snapshot.dropped_data_points, 3);
+    assert!(matches!(
+        provider.shutdown(Duration::from_secs(2)).await,
+        Err(MetricError::Shutdown)
+    ));
+
+    let request = ExportMetricsServiceRequest::decode(bytes.as_slice()).unwrap();
+    let metrics: Vec<_> = request
+        .resource_metrics
+        .iter()
+        .flat_map(|resource| &resource.scope_metrics)
+        .flat_map(|scope| &scope.metrics)
+        .collect();
+    assert!(
+        metrics
+            .iter()
+            .all(|metric| metric.name != "test.all_overflow"),
+        "a metric left without data points is omitted"
+    );
+    let metric = metrics
+        .iter()
+        .find(|metric| metric.name == "test.mixed")
+        .expect("the mixed metric is exported");
+    let Some(Data::Sum(sum)) = &metric.data else {
+        panic!("expected a sum");
+    };
+    let mut points: Vec<(String, Option<i64>)> = sum
+        .data_points
+        .iter()
+        .map(|point| {
+            let series = point
+                .attributes
+                .iter()
+                .find(|attribute| attribute.key == "series")
+                .and_then(|attribute| attribute.value.as_ref())
+                .and_then(|value| match value.value.as_ref() {
+                    Some(
+                        opentelemetry_proto::tonic::common::v1::any_value::Value::StringValue(
+                            series,
+                        ),
+                    ) => Some(series.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let value = match point.value.as_ref() {
+                Some(NumberValue::AsInt(value)) => Some(*value),
+                _ => None,
+            };
+            (series, value)
+        })
+        .collect();
+    points.sort();
+    assert_eq!(
+        points,
+        vec![
+            ("fits".to_owned(), Some(5)),
+            ("max".to_owned(), Some(i64::MAX)),
+        ]
+    );
+}
+
+#[test]
+fn skipped_out_of_range_data_points_warn_once_and_log_their_recovery() {
+    use aster_forge_logging::{Level, test_support::CapturedLogs};
+
+    let exporter = HttpExporter::new(
+        config("http://127.0.0.1:9/v1/metrics".into()),
+        OtlpExportDiagnostics::default(),
+    )
+    .unwrap();
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        for _ in 0..2 {
+            exporter.record(Ok(&ExportReport {
+                dropped_data_points: 3,
+            }));
+        }
+        exporter.record(Ok(&ExportReport::default()));
+        exporter.record(Ok(&ExportReport::default()));
+    });
+
+    let events = logs.events();
+    let levels: Vec<Level> = events.iter().map(|event| event.level).collect();
+    assert_eq!(levels, [Level::Warn, Level::Debug, Level::Info]);
+    assert_eq!(events[0].field("dropped_data_points"), Some("3"));
+    assert_eq!(
+        events[2].message,
+        "OTLP metrics export no longer skips out-of-range data points"
+    );
+    let snapshot = exporter.diagnostics.snapshot();
+    assert_eq!(snapshot.successes, 4);
+    assert_eq!(snapshot.failures, 0);
+    assert_eq!(snapshot.dropped_data_points, 6);
 }
 
 #[test]

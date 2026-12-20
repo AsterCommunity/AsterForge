@@ -1,7 +1,9 @@
 //! In-memory lifecycle and pipe tests shared by native Rust and Miri runs.
 //!
 //! These fixtures avoid spawning, timers, and platform FFI. Real process-tree
-//! ownership remains covered by the native integration test binary.
+//! ownership remains covered by the native integration test binary; the
+//! cleanup budget tests in `cleanup` use timers and a real child, so they stay
+//! out of the Miri set.
 #![expect(
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
@@ -270,3 +272,6 @@ fn process_failure_has_fixed_text_and_keeps_the_io_error_as_source() {
         assert!(failure.source().is_none());
     }
 }
+
+#[cfg(not(miri))]
+mod cleanup;
