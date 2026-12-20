@@ -871,6 +871,7 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 - 同时遇到变更的读者等同一次构建，所以拒绝每次变更只记一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
 - 运行中构建被拒时，保留上一个有效值，并记在新 revision 之下，下次变更前不再构建。每个被拒的存储值（key 加存储的文本）记一次 WARN，只带 `key`，从不带值；同一个被拒的值遇到别的变更不再 WARN，换成另一个非法值会再 WARN。被拒期间的每次其他变更（构建可能读、也可能不读它）记一条 INFO `runtime config changed while a refused value keeps the last good one in use`，带被拒的 key。每个 `DerivedConfig` 各自报告：两个派生值都读同一个非法 key 时各记一次。错误链（类型的解析错误可能是产品的）用 `EscapedChain` 记在 DEBUG。之后第一次构建成功记一次 INFO `runtime config accepted again`。构建在第一个被拒的值处停止，所以第二个非法值要在第一个修好之后才报告。
 - 构建函数里 panic 会传到执行它的那次调用，什么都不存；下一次 `get()` 重新构建。非法值要返回 `ConfigReadError`，不要 panic。
+- 跨键的组合拒绝（各键单独合法、放在一起非法，比如 CORS 的 wildcard + credentials，交给策略自己的 `validate`）用公开的 `ConfigReadError::refused(key, source)`（#933）：`key` 写运维改哪个设置能解除拒绝，`source` 带可操作的规则文本。它和 `ConfigKey::read` 的错误遵循同一份契约——`Display` 只写 key（`the stored value of <key> is invalid`），从不带存储的文本，规则在 `source()` 里。
 - 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。
 
 `replace` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
