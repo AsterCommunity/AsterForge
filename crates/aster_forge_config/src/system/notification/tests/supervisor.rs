@@ -768,6 +768,7 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
 
 #[tokio::test]
 async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
+    use aster_forge_logging::Level;
     use aster_forge_logging::test_support::CapturedLogs;
 
     let logs = CapturedLogs::new();
@@ -830,16 +831,17 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
     let _ = timeout(Duration::from_secs(1), worker).await;
 
     // WARN is edge-triggered per failure run: the first panic warns, the repeat is DEBUG.
-    let panics = _logs
+    let panics = logs
         .events()
         .iter()
         .filter(|event| event.field("reason") == Some("callback_panicked"))
         .map(|event| (event.level, event.field("stage").unwrap_or_default()))
         .collect::<Vec<_>>();
+    let text = logs.text();
     assert_eq!(
         panics,
         [(Level::Warn, "reload"), (Level::Debug, "reload")],
-        "{logs.text()}"
+        "{text}"
     );
 }
 
@@ -907,5 +909,6 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     .expect("the reload must still reach the callback after the observer panicked");
     shutdown.cancel();
     let _ = timeout(Duration::from_secs(1), worker).await;
-    assert!(logs.text().contains("callback_panicked"), "{logs.text()}");
+    let text = logs.text();
+    assert!(text.contains("callback_panicked"), "{text}");
 }

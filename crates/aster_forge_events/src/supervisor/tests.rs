@@ -10,8 +10,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    EventConnectionObservation, EventConnectionState, EventReconnectPolicy,
-    EventSubscriptionSource, EventSubscriptionUpdate, supervise_event_subscription,
+    EventConnectionObservation, EventConnectionObserver, EventConnectionState,
+    EventReconnectPolicy, EventSubscriptionSource, EventSubscriptionUpdate,
+    supervise_event_subscription,
 };
 
 #[test]
