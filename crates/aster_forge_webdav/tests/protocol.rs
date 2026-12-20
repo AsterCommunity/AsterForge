@@ -524,7 +524,7 @@ fn if_header_etag_conditions_reject_non_condition_shapes() {
     // RFC 4918 §10.4.2: the condition is "[" entity-tag "]". An unquoted name was tolerated
     // before and could only ever fail to match silently; a 400 at the parse is the honest
     // answer for a shape that is not a condition.
-    for value in [r#"([abc])"#, r#"(["abc]"#, r#"(["v1""#] {
+    for value in [r"([abc])", r#"(["abc]"#, r#"(["v1""#] {
         assert!(
             parse_if_header(&headers("If", value)).is_err(),
             "{value} is not an entity-tag condition"
