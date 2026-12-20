@@ -200,3 +200,34 @@ async fn a_cancelled_publish_drops_the_kept_connection() {
     let (connections, _) = redis.counts();
     assert_eq!(connections, 2);
 }
+
+/// A kept peer that reads the command and never answers is bounded by the operation timeout,
+/// and its payload still goes out on a new connection: the timeout is just another failure in
+/// the existing forget-and-republish path.
+#[tokio::test]
+async fn a_silent_kept_connection_times_out_and_the_event_is_published_on_a_new_one() {
+    let redis = FakeRedis::start().await;
+    redis.publish().await.expect("publish");
+    redis.existing_connections(SILENT);
+    redis
+        .publish()
+        .await
+        .expect("the timed-out attempt is republished on a new connection");
+    assert_eq!(redis.counts(), (2, 1));
+}
+
+/// A peer that never answers on either attempt is a bounded failure, not a hung publish: two
+/// connections are tried once each, no event is reported delivered, and neither connection is
+/// kept.
+#[tokio::test]
+async fn a_peer_that_never_answers_is_a_bounded_failure() {
+    let redis = FakeRedis::start().await;
+    redis.old_behavior.store(SILENT, Ordering::SeqCst);
+    redis.first_new.store(usize::MAX, Ordering::SeqCst);
+    redis
+        .publish()
+        .await
+        .expect_err("the first attempt times out");
+    redis.publish().await.expect_err("so does the second");
+    assert_eq!(redis.counts(), (2, 0));
+}

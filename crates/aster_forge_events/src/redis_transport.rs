@@ -147,8 +147,11 @@ impl RedisEventBus {
 
     /// Publishes one opaque payload. Payload interpretation belongs to the product layer.
     ///
-    /// Publishes share one connection, replaced 30 seconds after it was opened. When a publish on
-    /// it fails (Redis closed it while idle, restarted or stopped answering), the payload is
+    /// Publishes share one connection, replaced 30 seconds after it was opened. Opening a
+    /// connection and one `PUBLISH` answer are bounded (500 ms and 250 ms, the cache's Redis
+    /// limits: an event is a hint and a black-holed peer must not hold the caller). When a
+    /// publish on the kept connection fails (Redis closed it while idle, restarted, or stopped
+    /// answering), the payload is
     /// published once more on a new connection. If Redis had already delivered the first attempt,
     /// subscribers get the event twice, and the second delivery may come after a newer event. So a
     /// subscriber must tolerate a duplicate and must not let an event's payload overwrite newer
@@ -169,22 +172,28 @@ impl RedisEventBus {
             .map_err(|error| RedisEventBusError::Publish(error.into()))
     }
 
-    /// Opens one Redis subscription attempt.
+    /// Opens one Redis subscription attempt. Establishing the connection and the topic
+    /// subscription are bounded like a publish; waiting for payloads afterwards is not — that
+    /// is the subscription's purpose, and the supervisor's reconnect policy owns the
+    /// disconnect-and-retry around it.
     ///
     /// # Errors
     ///
-    /// Returns an error when the Pub/Sub connection cannot be opened or the topic subscription
-    /// command fails.
+    /// Returns an error when the Pub/Sub connection cannot be opened in time or the topic
+    /// subscription command fails or times out.
     pub async fn subscribe(&self) -> Result<RedisEventSubscription, RedisEventBusError> {
-        let mut pubsub = self
-            .client
-            .get_async_pubsub()
-            .await
-            .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
-        pubsub
-            .subscribe(&self.channel)
-            .await
-            .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
+        let mut pubsub = publisher::bounded(
+            publisher::CONNECTION_TIMEOUT,
+            self.client.get_async_pubsub(),
+        )
+        .await
+        .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
+        publisher::bounded(
+            publisher::OPERATION_TIMEOUT,
+            pubsub.subscribe(&self.channel),
+        )
+        .await
+        .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
         Ok(RedisEventSubscription {
             pubsub,
             undecodable: FailureEdge::new(),
