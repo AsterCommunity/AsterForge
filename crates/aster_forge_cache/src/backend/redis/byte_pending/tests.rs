@@ -46,28 +46,23 @@ fn exactly_the_cap_is_kept() {
 }
 
 #[test]
-fn past_the_cap_some_batch_key_is_evicted_and_the_loss_is_visible() {
+fn past_the_cap_the_oldest_is_evicted_and_the_loss_is_visible() {
     let pending = BytePendingDeletes::default();
     let keys: Vec<Vec<u8>> = (0..BYTE_PENDING_DELETES_CAP)
         .map(|index| key(&index.to_string()))
         .collect();
-    // One batch shares one sequence, so the victim among the batch is whichever the set holds
-    // first; what the contract pins is the bound and the visibility, not the victim.
     pending.record(&keys);
     assert_eq!(
         pending.record(&[key("newest")]),
         super::Recorded::EvictedOldest
     );
+    // The first-recorded key had the lowest sequence and is gone; the newest is kept. The set
+    // stays bounded at the cap.
+    assert!(!pending.contains(&key("0")));
     assert!(pending.contains(&key("newest")));
-    assert_eq!(pending.snapshot().keys().count(), BYTE_PENDING_DELETES_CAP);
-    let batch_survivors = (0..BYTE_PENDING_DELETES_CAP)
-        .filter(|index| pending.contains(&key(&index.to_string())))
-        .count();
-    assert_eq!(
-        batch_survivors,
-        BYTE_PENDING_DELETES_CAP - 1,
-        "exactly one batch key was evicted"
-    );
+    assert!(pending.contains(&key(&(BYTE_PENDING_DELETES_CAP - 1).to_string())));
+    let fresh = pending.snapshot();
+    assert_eq!(fresh.keys().count(), BYTE_PENDING_DELETES_CAP);
 }
 
 #[test]
@@ -77,18 +72,13 @@ fn a_rerecorded_key_is_not_the_oldest_even_when_first() {
         .map(|index| key(&index.to_string()))
         .collect();
     pending.record(&keys);
-    // Re-recording "0" bumps its sequence above the batch's shared one, so the eviction takes
-    // a batch key instead, and "0" survives alongside "newest".
+    // Re-recording "0" bumps its sequence, so the eviction takes "1" instead.
     pending.record(&[key("0")]);
     assert_eq!(
         pending.record(&[key("newest")]),
         super::Recorded::EvictedOldest
     );
     assert!(pending.contains(&key("0")));
+    assert!(!pending.contains(&key("1")));
     assert!(pending.contains(&key("newest")));
-    assert_eq!(pending.snapshot().keys().count(), BYTE_PENDING_DELETES_CAP);
-    assert!(
-        (1..BYTE_PENDING_DELETES_CAP).any(|index| !pending.contains(&key(&index.to_string()))),
-        "a batch key was the eviction victim"
-    );
 }
