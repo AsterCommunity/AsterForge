@@ -248,7 +248,15 @@ async fn exchange_microsoft_callback(
             })?,
             metadata.jwks().clone(),
         )
-        .require_issuer_match(false);
+        .require_issuer_match(false)
+        // Match the generic OIDC path: accept the signing algorithms the provider's
+        // discovery metadata advertises instead of openidconnect's RS256-only default.
+        .set_allowed_algs(
+            metadata
+                .id_token_signing_alg_values_supported()
+                .iter()
+                .cloned(),
+        );
         let nonce = Nonce::new(nonce);
         let claims = id_token
             .claims(&verifier, &nonce)
