@@ -176,6 +176,7 @@ impl TestReloadObserver {
 }
 
 mod messages;
+mod panic_isolation;
 mod subscription;
 mod supervisor;
 mod worker;

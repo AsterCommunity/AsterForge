@@ -10,7 +10,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    EventConnectionState, EventReconnectPolicy, EventSubscriptionSource, EventSubscriptionUpdate,
+    EventConnectionObservation, EventConnectionObserver, EventConnectionState,
+    EventReconnectPolicy, EventSubscriptionSource, EventSubscriptionUpdate,
     supervise_event_subscription,
 };
 
@@ -191,5 +192,43 @@ async fn a_failing_first_subscribe_warns_once() {
         Some("subscribe"),
         "{}",
         logs.text()
+    );
+}
+
+#[test]
+fn a_panicking_connection_observer_does_not_propagate() {
+    // The observer runs inside the subscription task: its panic must stay isolated (#903).
+    fn observation() -> EventConnectionObservation {
+        EventConnectionObservation {
+            state: EventConnectionState::Connected,
+            reconnect_attempt: 1,
+            backoff: Duration::ZERO,
+        }
+    }
+    let observer = |_: EventConnectionObservation| panic!("the observer's own bug");
+    observer.observe_event_connection(observation());
+}
+
+#[test]
+fn an_observer_panicking_on_its_first_call_is_isolated_per_call() {
+    // Isolation is per invocation: a panicking first call says nothing about the second.
+    fn observation() -> EventConnectionObservation {
+        EventConnectionObservation {
+            state: EventConnectionState::Connected,
+            reconnect_attempt: 1,
+            backoff: Duration::ZERO,
+        }
+    }
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let observer = |_: EventConnectionObservation| {
+        let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(call != 0, "the first observation panics");
+    };
+    observer.observe_event_connection(observation());
+    observer.observe_event_connection(observation());
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "both invocations ran"
     );
 }
