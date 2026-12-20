@@ -479,7 +479,7 @@ fn if_header_etag_conditions_scan_to_the_closing_quote() {
         }]
     );
 
-    let lone_bracket = parsed_if(r#"(["]])"#);
+    let lone_bracket = parsed_if(r#"(["]"])"#);
     assert_eq!(
         lone_bracket.groups[0].lists[0].conditions,
         [IfStateCondition::Etag {

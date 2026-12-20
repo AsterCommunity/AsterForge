@@ -799,9 +799,15 @@ impl<'a> IfHeaderParser<'a> {
         let Some(end) = self.rest.find('"') else {
             return Err(DavProtocolError::bad_request("Invalid If header"));
         };
-        let quoted = format!("\"{}\"", &self.rest[..end]);
-        self.rest = &self.rest[end + 1..];
-        Ok(quoted)
+        let (value, after) = self
+            .rest
+            .split_at_checked(end)
+            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
+        let after = after
+            .strip_prefix('"')
+            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
+        self.rest = after;
+        Ok(format!("\"{value}\""))
     }
 
     fn consume_not(&mut self) -> IfConditionSense {
