@@ -392,4 +392,43 @@ async fn completed_panicking_signal_listener_is_joined_and_logged() {
     super::RuntimeSignalTask(task).cancel_and_join().await;
 }
 
+/// An environment that refuses signal handlers fails the run with `SignalInstall` before
+/// startup, instead of exiting gracefully with status 0 the first time it is asked to stop.
+#[tokio::test]
+async fn a_signal_install_failure_fails_the_runtime_before_startup() {
+    let mut runtime = AsterRuntime::builder()
+        .component(RuntimeServiceComponent::new(
+            "http",
+            RuntimeComponentKind::Core,
+            async { Ok::<_, &'static str>(()) },
+            CancellationToken::default(),
+            || async {},
+        ))
+        .build()
+        .expect("the runtime should assemble");
+    runtime.install_signals = || {
+        Err(crate::shutdown::RuntimeSignalError::Install(
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        ))
+    };
+
+    let error = runtime.run().await.expect_err("the run should fail");
+    assert!(
+        matches!(error, AsterRuntimeError::SignalInstall { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "runtime could not install the termination signal listeners"
+    );
+    let source = error
+        .source()
+        .expect("the typed install error is the source");
+    assert!(
+        source
+            .downcast_ref::<crate::shutdown::RuntimeSignalError>()
+            .is_some()
+    );
+}
+
 mod shutdown_contracts;

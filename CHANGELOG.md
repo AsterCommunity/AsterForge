@@ -2405,6 +2405,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   configuration problem). List the origins explicitly instead, or serve the wildcard without
   credentials. This is a breaking change: exhaustive `CorsMiddlewareErrorKind` matches gain
   the `InvalidPolicy` arm.
+- `aster_forge_runtime`: `AsterRuntime::run()` now installs the termination signal
+  listeners before startup and returns the new `AsterRuntimeError::SignalInstall` when the
+  platform refuses them (a seccomp profile, a hardened container). Previously the failure
+  was logged, the runtime shut down immediately, and `run()` returned `Ok`, so an
+  orchestrator saw a graceful exit with status 0 and restarted in a loop. Exhaustive
+  `AsterRuntimeError` matches gain the `SignalInstall` arm.
 - Upgrade `fuser` to 0.21.0 and `testcontainers` to 0.29 (with bollard 0.22), plus the
   compatible-range refresh pulled in alongside (`actix-web` 4.24, `actix-service` 2.1,
   `chrono` 0.4.46, `cookie` 0.18.4, `lettre` 0.11.26, `process-wrap` 11.1, `rand` 0.10.5,

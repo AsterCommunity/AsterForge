@@ -208,31 +208,92 @@ where
     .unwrap_or_else(|_| ShutdownPhaseStatus::Failed(Arc::new(PhasePanicked)))
 }
 
-/// Waits until the process receives a termination signal.
-///
-/// It only waits for process termination signals. Product crates remain
-/// responsible for recording audit events, stopping background tasks, flushing
-/// buffers, and closing database or network handles in their preferred order.
+/// The runtime's installed termination signal listeners: registered handlers on Unix, the
+/// Ctrl+C registration on other platforms.
+pub(crate) struct SignalListeners {
+    #[cfg(unix)]
+    sigint: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    sigterm: tokio::signal::unix::Signal,
+    #[cfg(not(unix))]
+    _private: (),
+}
+
+/// The function that installs the platform's termination signal listeners. Production runs the
+/// real installer; the parameter exists so the runtime's failure behavior can be tested with
+/// one that always fails.
+pub(crate) type InstallTerminationSignals = fn() -> Result<SignalListeners, RuntimeSignalError>;
+
+/// Installs the platform's termination signal listeners. The runtime calls it before startup,
+/// so an environment that refuses signal handlers (a seccomp profile, a hardened container)
+/// fails the runtime with [`crate::AsterRuntimeError::SignalInstall`] instead of exiting
+/// gracefully with status 0.
 ///
 /// # Errors
 ///
-/// Returns an error when the platform signal listeners cannot be installed or all listener streams
-/// terminate before delivering a signal.
-pub(crate) async fn wait_for_termination_signal() -> Result<TerminationSignal, RuntimeSignalError> {
-    let signal = wait_for_signal_impl().await?;
-    aster_forge_logging::info!(
-        signal = signal.as_str(),
-        "received termination signal, shutting down gracefully..."
-    );
-    Ok(signal)
+/// Returns [`RuntimeSignalError::Install`] when the platform refuses to register the handlers.
+pub(crate) fn install_termination_signal_listeners() -> Result<SignalListeners, RuntimeSignalError>
+{
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let sigint = signal(SignalKind::interrupt()).map_err(RuntimeSignalError::Install)?;
+        let sigterm = signal(SignalKind::terminate()).map_err(RuntimeSignalError::Install)?;
+        Ok(SignalListeners { sigint, sigterm })
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows registers its Ctrl+C handler when the wait is first polled, so there is
+        // nothing to install here; the wait reports its own failure.
+        Ok(SignalListeners { _private: () })
+    }
 }
 
-/// Spawns a task that waits for a termination signal, cancels `shutdown_token`,
-/// and then runs `on_signal`.
+impl SignalListeners {
+    /// Waits until the process receives a termination signal.
+    ///
+    /// It only waits for process termination signals. Product crates remain
+    /// responsible for recording audit events, stopping background tasks, flushing
+    /// buffers, and closing database or network handles in their preferred order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the platform signal wait cannot be established or the listener
+    /// streams terminate before delivering a signal.
+    pub(crate) async fn wait(mut self) -> Result<TerminationSignal, RuntimeSignalError> {
+        let signal = self.wait_impl().await?;
+        aster_forge_logging::info!(
+            signal = signal.as_str(),
+            "received termination signal, shutting down gracefully..."
+        );
+        Ok(signal)
+    }
+
+    #[cfg(unix)]
+    async fn wait_impl(&mut self) -> Result<TerminationSignal, RuntimeSignalError> {
+        tokio::select! {
+            _ = self.sigint.recv() => Ok(TerminationSignal::Interrupt),
+            _ = self.sigterm.recv() => Ok(TerminationSignal::Terminate),
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn wait_impl(&mut self) -> Result<TerminationSignal, RuntimeSignalError> {
+        tokio::signal::ctrl_c()
+            .await
+            .map_err(RuntimeSignalError::Install)?;
+        Ok(TerminationSignal::Interrupt)
+    }
+}
+
+/// Spawns a task that waits for a termination signal on `listeners`, cancels
+/// `shutdown_token`, and then runs `on_signal`.
 ///
 /// This keeps product entrypoints from duplicating the same signal-listener
 /// task while leaving the actual server stop primitive product-specific.
 pub(crate) fn spawn_termination_signal_handler<F, Fut>(
+    listeners: SignalListeners,
     shutdown_token: CancellationToken,
     on_signal: F,
 ) -> JoinHandle<()>
@@ -241,7 +302,7 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     tokio::spawn(async move {
-        if let Err(error) = wait_for_termination_signal().await {
+        if let Err(error) = listeners.wait().await {
             aster_forge_logging::error!(
                 error = &error as &dyn Error,
                 "shutdown signal listener failed"
@@ -250,27 +311,6 @@ where
         shutdown_token.cancel();
         on_signal().await;
     })
-}
-
-#[cfg(unix)]
-async fn wait_for_signal_impl() -> Result<TerminationSignal, RuntimeSignalError> {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let mut sigint = signal(SignalKind::interrupt()).map_err(RuntimeSignalError::Install)?;
-    let mut sigterm = signal(SignalKind::terminate()).map_err(RuntimeSignalError::Install)?;
-
-    tokio::select! {
-        _ = sigint.recv() => Ok(TerminationSignal::Interrupt),
-        _ = sigterm.recv() => Ok(TerminationSignal::Terminate),
-    }
-}
-
-#[cfg(not(unix))]
-async fn wait_for_signal_impl() -> Result<TerminationSignal, RuntimeSignalError> {
-    tokio::signal::ctrl_c()
-        .await
-        .map_err(RuntimeSignalError::Install)?;
-    Ok(TerminationSignal::Interrupt)
 }
 
 #[cfg(test)]

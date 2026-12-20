@@ -311,6 +311,13 @@ pub enum AsterRuntimeError {
         /// Complete ordered report, including failures and dependency cleanup results.
         report: crate::ShutdownReport,
     },
+    /// The platform refused to install the termination signal listeners. The runtime stops
+    /// before startup: a process that cannot observe termination signals would otherwise exit
+    /// "gracefully" with status 0 the moment its orchestration asks it to stop.
+    SignalInstall {
+        /// The underlying install failure.
+        source: Arc<dyn Error + Send + Sync>,
+    },
 }
 
 // Written by hand rather than with thiserror: a `#[source]` field of type `Arc<dyn Error>` would
@@ -331,6 +338,9 @@ impl fmt::Display for AsterRuntimeError {
                 f,
                 "runtime shutdown completed with failed phases, first failed phase {phase}"
             ),
+            Self::SignalInstall { .. } => {
+                f.write_str("runtime could not install the termination signal listeners")
+            }
         }
     }
 }
@@ -343,7 +353,8 @@ impl Error for AsterRuntimeError {
             | Self::Shutdown {
                 source: Some(source),
                 ..
-            } => Some(source.as_ref()),
+            }
+            | Self::SignalInstall { source } => Some(source.as_ref()),
             Self::MissingService
             | Self::DuplicateService
             | Self::Service { .. }
@@ -381,6 +392,9 @@ pub struct AsterRuntime<S> {
     stop_on_signal: RuntimeHook,
     before_shutdown: RuntimeHook,
     registry: RuntimeComponentRegistry,
+    /// Installs the platform's termination signal listeners. Production builds the real
+    /// installer; the parameter exists so tests can inject one that always fails.
+    install_signals: crate::InstallTerminationSignals,
 }
 
 impl AsterRuntime<()> {
@@ -405,10 +419,12 @@ where
     ///
     /// # Errors
     ///
-    /// Returns a startup report error when a required startup phase aborts, or a shutdown
-    /// report error after all cleanup phases run if any phase fails or times out. A panicking
-    /// before-shutdown hook also returns an error after component cleanup. Best-effort product
-    /// hooks should handle their own errors and return success explicitly.
+    /// Returns [`AsterRuntimeError::SignalInstall`] before startup when the platform refuses to
+    /// install the termination signal listeners, a startup report error when a required startup
+    /// phase aborts, or a shutdown report error after all cleanup phases run if any phase fails
+    /// or times out. A panicking before-shutdown hook also returns an error after component
+    /// cleanup. Best-effort product hooks should handle their own errors and return success
+    /// explicitly.
     /// Service panics become [`AsterRuntimeError::Service`] after cleanup, preserving secondary
     /// hook and shutdown failures without exposing the panic payload. Ordinary service outputs
     /// (including product `Result::Err` values) are returned unchanged when cleanup succeeds.
@@ -420,6 +436,13 @@ where
     pub async fn run(mut self) -> Result<S::Output, AsterRuntimeError> {
         let _shutdown_guard = self.shutdown_token.clone().drop_guard();
         let _service_shutdown_guard = self.service_shutdown_token.clone().drop_guard();
+        // Install the signal listeners before anything starts: an environment that refuses
+        // signal handlers fails the run here instead of exiting gracefully with status 0 the
+        // first time its orchestration asks it to stop.
+        let listeners =
+            (self.install_signals)().map_err(|error| AsterRuntimeError::SignalInstall {
+                source: Arc::new(error),
+            })?;
         let startup_report = self.registry.startup().await;
         if let Some((phase, source)) = startup_report.abort_cause() {
             let source = Arc::clone(source);
@@ -436,6 +459,7 @@ where
         }
 
         let signal_task = RuntimeSignalTask(spawn_termination_signal_handler(
+            listeners,
             self.shutdown_token.clone(),
             self.stop_on_signal,
         ));
@@ -583,6 +607,7 @@ impl<S> AsterRuntimeBuilder<S> {
             }),
             before_shutdown: self.before_shutdown,
             registry,
+            install_signals: crate::install_termination_signal_listeners,
         })
     }
 }
