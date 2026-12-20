@@ -222,11 +222,12 @@ async fn any_origin_with_credentials_is_an_invalid_policy() {
     );
 }
 
-/// An invalid policy refuses a request that carries `Origin` before the handler runs, so the
-/// endpoint commits nothing while the grant is withheld. A request the adapters pass straight
-/// through (no `Origin`) still reaches the handler — it can never receive a grant.
+/// An invalid policy refuses a request that would receive a grant before the handler runs, so
+/// the endpoint commits nothing while the grant is withheld. Decisions that never grant keep
+/// reaching the handler: a public-origin page (`Pass`) and a request without `Origin` both
+/// run to completion under the same invalid policy.
 #[tokio::test]
-async fn an_invalid_policy_refuses_origin_requests_before_the_handler_runs() {
+async fn an_invalid_policy_refuses_grant_requests_before_the_handler_runs() {
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&calls);
     let app = Router::new()
@@ -275,6 +276,34 @@ async fn an_invalid_policy_refuses_origin_requests_before_the_handler_runs() {
         calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
         "a request without Origin reaches the handler: it can never receive a grant"
+    );
+
+    // A public-origin page is a Pass decision: it never receives a grant either, so its
+    // handler runs even while the policy is invalid.
+    let counted = std::sync::Arc::clone(&calls);
+    let app = Router::new()
+        .fallback(any(move || {
+            let counted = std::sync::Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                "called"
+            }
+        }))
+        .layer(middleware::from_fn_with_state(
+            config(RuntimeCorsPolicy {
+                allow_credentials: true,
+                public_origins: r#"["https://panel.example.com"]"#.parse().unwrap(),
+                ..policy(CorsAllowedOrigins::Any)
+            }),
+            runtime_cors,
+        ));
+    let response = send(app, request("GET", "https://panel.example.com")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, "called");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "a Pass decision reaches the handler: it can never receive a grant"
     );
 }
 

@@ -23,15 +23,6 @@ pub(crate) fn evaluate(
     policy: &RuntimeCorsPolicy,
     config: &CorsSettings,
 ) -> Result<CorsDecision, CorsMiddlewareError> {
-    // The adapters reach `evaluate` only for requests that carry `Origin`, sit outside the
-    // exempt paths, and run an enforcing policy — the population a CORS decision exists for.
-    // For exactly that population an invalid policy refuses before the handler runs: a policy
-    // that would reflect any origin with credentials must not let the endpoint's side effects
-    // happen while the grant is withheld on the response path. Requests the adapters pass
-    // straight through (no `Origin`, exempt paths) can never receive a grant, so their
-    // handlers keep running. The response-path check in `apply_origin_headers` stays as the
-    // second gate.
-    policy.validate()?;
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(CorsDecision::Pass);
     };
@@ -89,6 +80,14 @@ pub(crate) fn evaluate(
         apply_preflight_headers(&mut response, policy, config)?;
         return Ok(CorsDecision::Preflight(response));
     }
+    // `Actual` is the only decision that runs the handler and grants CORS headers, so an
+    // invalid policy is refused here, before the handler runs: a policy that would reflect
+    // any origin with credentials must not let the endpoint's side effects happen while the
+    // grant is withheld on the response path. Decisions that never grant keep their current
+    // behavior (Pass and Reject answer without a grant, preflight is answered here without a
+    // handler), and the response-path check in `apply_origin_headers` stays as the second
+    // gate.
+    policy.validate()?;
     Ok(CorsDecision::Actual(origin))
 }
 
