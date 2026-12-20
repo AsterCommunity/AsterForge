@@ -335,16 +335,24 @@ async fn every_consumer_runs_with_its_own_status() {
 }
 
 /// A consumer whose shutdown budget is refused does not run, and the component's required
-/// startup phase fails, so the runtime does not start.
+/// startup phase fails, so the runtime does not start and the component's other groups spawn
+/// nothing.
 #[tokio::test]
 async fn a_refused_budget_fails_startup_and_never_runs_the_consumer() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let probe = Probe::new("lane", &events, &[1]);
+    let group_spawned = Arc::new(AtomicBool::new(false));
+    let spawned = Arc::clone(&group_spawned);
     let refused = TaskConsumerConfig {
         drain_timeout: Duration::from_hours(24),
         cancellation_timeout: Duration::from_secs(1),
     };
-    let component = BackgroundTaskComponent::new("workers").consumer(probe.clone(), refused);
+    let component = BackgroundTaskComponent::new("workers")
+        .spawn(move |stop| {
+            spawned.store(true, Ordering::SeqCst);
+            BackgroundTasks::with_shutdown_token(stop)
+        })
+        .consumer(probe.clone(), refused);
     let status = component.consumer_statuses().remove(0);
 
     let (_stop, run) = runtime(move |registry| {
@@ -369,6 +377,65 @@ async fn a_refused_budget_fails_startup_and_never_runs_the_consumer() {
     assert_eq!(report.phases.len(), 1);
     assert_eq!(probe.claims.load(Ordering::SeqCst), 0, "never claimed");
     assert!(!status.is_running());
+    assert!(
+        !group_spawned.load(Ordering::SeqCst),
+        "no group of a refused component spawns"
+    );
+}
+
+/// A refused component whose required phase never begins (startup cancelled by an earlier phase)
+/// is skipped by shutdown (#937); none of its other groups may have spawned workers that are
+/// still active while its dependents shut down.
+#[tokio::test]
+async fn a_refused_component_spawns_no_group_before_its_required_phase() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let group_spawned = Arc::new(AtomicBool::new(false));
+    let spawned = Arc::clone(&group_spawned);
+    let worker_events = Arc::clone(&events);
+    let refused = TaskConsumerConfig {
+        drain_timeout: Duration::from_hours(25),
+        cancellation_timeout: Duration::ZERO,
+    };
+    let component = BackgroundTaskComponent::new("workers")
+        .spawn(move |stop| {
+            spawned.store(true, Ordering::SeqCst);
+            worker_events
+                .lock()
+                .unwrap()
+                .push("worker spawned".to_owned());
+            BackgroundTasks::with_shutdown_token(stop)
+        })
+        .consumer(Probe::new("lane", &events, &[]), refused);
+    let dependent = dependent("workers", &events);
+    let (stop, run) = runtime(move |registry| {
+        let shutdown = registry.shutdown_token();
+        registry.component("blocker").startup(
+            "blocker_start",
+            StartupPhaseFailurePolicy::Required,
+            move || {
+                let shutdown = shutdown.clone();
+                async move {
+                    // A termination signal cancels the runtime's token mid-startup.
+                    shutdown.cancel();
+                    std::future::pending::<Result<(), aster_forge_runtime::PhaseError>>().await
+                }
+            },
+        );
+        registry
+            .register_bundle(component)
+            .register_bundle(dependent);
+    });
+    let error = run.await.unwrap().unwrap_err();
+    assert!(
+        matches!(error, AsterRuntimeError::StartupCancelled { .. }),
+        "{error:?}"
+    );
+    assert!(
+        !group_spawned.load(Ordering::SeqCst),
+        "the refused component spawned a group"
+    );
+    assert_eq!(*events.lock().unwrap(), ["dependent shut down"]);
+    drop(stop);
 }
 
 #[test]

@@ -282,6 +282,7 @@ impl StartupReport {
 }
 
 struct RegisteredStartupPhase {
+    component: &'static str,
     name: &'static str,
     failure_policy: StartupPhaseFailurePolicy,
     phase: Box<StartupPhaseFn>,
@@ -309,12 +310,16 @@ impl Drop for AbortOnDrop {
 #[derive(Default)]
 pub(crate) struct StartupCoordinator {
     phases: Vec<RegisteredStartupPhase>,
+    /// Components whose at least one startup phase began executing. A component with no startup
+    /// phases never appears here; its shutdown phases always run.
+    started_components: Vec<&'static str>,
 }
 
 impl StartupCoordinator {
-    /// Registers a startup phase with an explicit failure policy.
+    /// Registers a startup phase with an explicit failure policy, owned by `component`.
     pub(crate) fn phase<F, Fut>(
         &mut self,
+        component: &'static str,
         name: &'static str,
         failure_policy: StartupPhaseFailurePolicy,
         mut phase: F,
@@ -324,11 +329,19 @@ impl StartupCoordinator {
         Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.phases.push(RegisteredStartupPhase {
+            component,
             name,
             failure_policy,
             phase: Box::new(move || Box::pin(phase())),
         });
         self
+    }
+
+    /// Returns whether a startup phase of `component` began executing: its phase constructor was
+    /// invoked, including a phase interrupted or failed mid-way. A component whose startup phases
+    /// were never reached returns `false`; its shutdown phases are skipped.
+    pub(crate) fn component_started(&self, component: &'static str) -> bool {
+        self.started_components.contains(&component)
     }
 
     /// Runs registered phases in order.
@@ -340,23 +353,27 @@ impl StartupCoordinator {
     pub(crate) async fn run(&mut self, shutdown: &CancellationToken) -> StartupReport {
         let mut reports = Vec::with_capacity(self.phases.len());
         let mut cancelled = false;
+        let mut started = Vec::new();
 
         for phase in &mut self.phases {
             // Cancellation before a phase starts must not run its constructor: construction
-            // can have side effects that an absent phase report would hide.
+            // can have side effects that an absent phase report would hide. A component whose
+            // first startup phase never starts is not closed by the runtime's shutdown.
             if shutdown.is_cancelled() {
                 cancelled = true;
                 break;
             }
+            if !started.contains(&phase.component) {
+                started.push(phase.component);
+            }
             let span = startup_phase_span(phase.name, phase.failure_policy);
             // A termination signal interrupts a hung phase mid-await: the phase future is
-            // dropped, the phase and everything after it stay absent from the report (the
-            // shutdown phases tolerate phases that never ran), and the caller sees the
-            // cancelled marker. The phase runs in its own task so a destructor panic —
-            // including the one from dropping a hung future on cancellation — stays
-            // isolated in that task instead of unwinding through `run` and skipping
-            // component cleanup. The task races the same token and returns on
-            // cancellation itself, so a cancelled startup runs no later phase.
+            // dropped, the phase and everything after it stay absent from the report, and the
+            // caller sees the cancelled marker. The phase runs in its own task so a destructor
+            // panic — including the one from dropping a hung future on cancellation — stays
+            // isolated in that task instead of unwinding through `run` and skipping component
+            // cleanup. The task races the same token and returns on cancellation itself, so a
+            // cancelled startup runs no later phase.
             let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| (phase.phase)()));
             let future: Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>> =
                 match prepared {
@@ -436,6 +453,7 @@ impl StartupCoordinator {
             }
         }
 
+        self.started_components = started;
         let mut report = StartupReport::new(reports);
         if cancelled {
             report.mark_cancelled();

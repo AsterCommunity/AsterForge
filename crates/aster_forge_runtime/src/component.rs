@@ -360,6 +360,15 @@ impl RuntimeComponentRegistry {
 
     /// Runs registered shutdown phases in component dependency order.
     ///
+    /// Only components that started are shut down: a component without startup phases, or a
+    /// component whose at least one startup phase began executing during [`Self::startup`].
+    /// Components whose startup phases never began — because startup was cancelled or an earlier
+    /// required phase aborted before reaching them — are skipped, and their phases are absent
+    /// from the report. A started component still runs its shutdown phases when only some of its
+    /// startup phases ran; its shutdown phases must tolerate its later startup phases not having
+    /// run. A registry whose startup never ran shuts down only the components without startup
+    /// phases.
+    ///
     /// A component's dependencies run before that component when both sides
     /// have shutdown phases. Multiple phases registered by one component run in
     /// registration order. Dependencies without shutdown phases are kept as
@@ -370,8 +379,17 @@ impl RuntimeComponentRegistry {
     /// phase reports, so later drain and dependency-close phases still run. Panic payloads are
     /// not copied into the public report.
     pub(crate) async fn shutdown(&mut self) -> ShutdownReport {
-        let mut reports = Vec::with_capacity(self.shutdown.len());
-        for index in self.shutdown_order() {
+        let order: Vec<usize> = self
+            .shutdown_order()
+            .into_iter()
+            .filter(|&index| {
+                self.shutdown
+                    .get(index)
+                    .is_none_or(|phase| self.component_started(phase.component_name))
+            })
+            .collect();
+        let mut reports = Vec::with_capacity(order.len());
+        for index in order {
             // `shutdown_order` yields each index of `self.shutdown` once.
             let Some(registered) = self.shutdown.get_mut(index) else {
                 aster_forge_logging::debug!(
@@ -391,6 +409,18 @@ impl RuntimeComponentRegistry {
         }
 
         ShutdownReport::new(reports)
+    }
+
+    /// Whether `component`'s shutdown phases run: components without startup phases always shut
+    /// down (their resources exist from registration); a component with startup phases shuts
+    /// down once any of them began executing.
+    fn component_started(&self, component: &'static str) -> bool {
+        self.components
+            .iter()
+            .find(|descriptor| descriptor.name == component)
+            .is_none_or(|descriptor| {
+                descriptor.startup.is_empty() || self.startup.component_started(component)
+            })
     }
 
     fn shutdown_order(&self) -> Vec<usize> {
@@ -510,7 +540,7 @@ impl RuntimeComponentBuilder<'_> {
         self
     }
 
-    /// Registers a component startup phase.
+    /// Registers a component startup phase owned by this component.
     pub fn startup<F, Fut>(
         &mut self,
         phase_name: &'static str,
@@ -521,9 +551,10 @@ impl RuntimeComponentBuilder<'_> {
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
+        let component = self.descriptor_mut().name;
         self.registry
             .startup
-            .phase(phase_name, failure_policy, phase);
+            .phase(component, phase_name, failure_policy, phase);
         self.descriptor_mut()
             .startup
             .push(RuntimeStartupDescriptor {

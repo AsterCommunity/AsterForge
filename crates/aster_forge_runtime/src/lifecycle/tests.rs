@@ -612,6 +612,20 @@ async fn a_pre_cancelled_token_cancels_startup_before_any_phase_runs() {
             || async {},
         ))
         .component(hang_in_second_startup_phase(&events))
+        .component({
+            let events = Arc::clone(&events);
+            move |registry: &mut RuntimeComponentRegistry| {
+                registry
+                    .component("database")
+                    .shutdown("database_close", None, move || {
+                        let events = Arc::clone(&events);
+                        async move {
+                            events.lock().unwrap().push("database_shutdown");
+                            Ok(())
+                        }
+                    });
+            }
+        })
         .run()
         .await;
 
@@ -625,11 +639,12 @@ async fn a_pre_cancelled_token_cancels_startup_before_any_phase_runs() {
         startup_report.phases.is_empty(),
         "no phase runs when the token is cancelled before startup"
     );
-    // Shutdown phases still run and tolerate the startup that never happened (#911): the
-    // registered cleanup runs, only the startup phases are skipped.
+    // A component whose startup phases never began is not shut down: "first" registered a
+    // startup phase that never ran, so "first_close" is skipped. A component without startup
+    // phases owns its resources from registration and always shuts down.
     assert_eq!(
         events.lock().unwrap().as_slice(),
-        ["first_shutdown"],
-        "startup never ran, but the registered cleanup phase did"
+        ["database_shutdown"],
+        "only the component without startup phases is shut down"
     );
 }

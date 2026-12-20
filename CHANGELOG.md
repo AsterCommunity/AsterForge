@@ -114,8 +114,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **A termination signal interrupts a hung startup (`aster_forge_runtime`, #912)** —
   `AsterRuntime::run` installs the signal handler before startup and checkpoints every startup
   phase on the runtime's shutdown token: a signal mid-startup drops the hung phase future, skips
-  every later phase, cleans the components that already started (their shutdown phases run; the
-  product stop hook does not, and phases that never ran are tolerated) and returns
+  every later phase, cleans the components that started (their shutdown phases run; the
+  product stop hook does not, and components whose startup never began are skipped) and returns
   `AsterRuntimeError::StartupCancelled { startup_report, shutdown_report }` — how far startup got
   and what was cleaned up. `StartupReport::was_cancelled` reports the cancellation to direct
   registry users. Breaking: `AsterRuntimeError::StartupCancelled` is a new variant, so products
@@ -2444,6 +2444,21 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- `aster_forge_runtime`: component shutdown phases now run only for components that started
+  (`#937`). A component without startup phases always shuts down (its resources exist from
+  registration). A component with startup phases shuts down once at least one of them began
+  executing; a component whose startup phases were never reached (startup cancelled earlier, or
+  an earlier required phase aborted) is skipped and absent from `ShutdownReport`. A started
+  component still runs its shutdown phases when only some of its startup phases ran, so its
+  shutdown phases must tolerate its own later startup phases not having run. Previously every
+  registered shutdown phase ran, and each component had to tolerate its startup never having
+  executed (#911); components that relied on that tolerance for never-started shutdowns no
+  longer receive them.
+- `aster_forge_tasks`: a `BackgroundTaskComponent` whose `TaskConsumerConfig` was refused now
+  spawns none of its groups (its other `.spawn` workers and consumers included). Its required
+  `task_consumer_config` startup phase always fails, so the runtime never starts; with #937 a
+  startup cancelled or aborted before that phase skips the unstarted component's shutdown, and
+  spawning workers at registration would have left them running while its dependents shut down.
 - `aster_forge_middleware`: the CORS combination `CorsAllowedOrigins::Any` +
   `allow_credentials = true` is now an invalid runtime policy (previously the middleware
   reflected every request origin with `Access-Control-Allow-Credentials: true`). Reject it

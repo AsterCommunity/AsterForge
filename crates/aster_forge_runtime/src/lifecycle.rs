@@ -323,15 +323,17 @@ pub enum AsterRuntimeError {
         /// Complete ordered report, including failures and dependency cleanup results.
         report: crate::ShutdownReport,
     },
-    /// A termination signal cancelled startup. Components that completed startup were
-    /// cleaned up; phases that never ran were tolerated by the shutdown report.
+    /// A termination signal cancelled startup. Components that started (components without
+    /// startup phases, or with at least one startup phase that began executing) were cleaned up;
+    /// components whose startup never began are not shut down and are absent from the shutdown
+    /// report.
     StartupCancelled {
         /// Startup report: how far startup got before the signal arrived. It keeps the
         /// phases that completed before the cancellation; the interrupted phase and phases
         /// that never ran are absent.
         startup_report: crate::StartupReport,
-        /// Cleanup report: completed phases ran their cleanup, cancelled and never-run
-        /// phases are tolerated.
+        /// Cleanup report: shutdown phases of the components that started; components whose
+        /// startup never began are skipped and absent.
         shutdown_report: crate::ShutdownReport,
     },
     /// The platform refused to install the termination signal listeners. The runtime stops
@@ -439,10 +441,12 @@ where
     /// Runs startup, the main service, before-shutdown hooks, and component shutdown.
     /// The owned signal listener is cancelled and joined after the service stops, before cleanup.
     ///
-    /// When a required startup phase aborts, component shutdown phases still run
-    /// best-effort before the startup error is returned, so components that already
-    /// completed startup (connection pools, spawned workers, buffered writers) get
-    /// a chance to release their resources.
+    /// When a required startup phase aborts, shutdown phases of the components that started
+    /// still run best-effort before the startup error is returned, so started components
+    /// (connection pools, spawned workers, buffered writers) get a chance to release their
+    /// resources. Components whose startup phases never began are not shut down: a component
+    /// without startup phases always shuts down, and one with startup phases shuts down once
+    /// any of them began executing (including the phase that failed or was cancelled).
     ///
     /// # Errors
     ///

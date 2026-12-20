@@ -602,4 +602,164 @@ async fn registry_can_shutdown_registered_component_bundle() {
     assert_eq!(values.lock().unwrap().as_slice(), ["audit", "database"]);
 }
 
+fn ok_phase(
+    event: &'static str,
+    events: &Arc<Mutex<Vec<&'static str>>>,
+) -> impl FnMut() -> std::future::Ready<Result<(), crate::PhaseError>> + Send + 'static {
+    let events = Arc::clone(events);
+    move || {
+        events.lock().unwrap().push(event);
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn shutdown_runs_only_for_components_whose_startup_began() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = RuntimeComponentRegistry::new();
+
+    // "database" has two startup phases: the first completes, the second is never reached
+    // because "cache" fails in between. It started, so its shutdown phase must run.
+    registry
+        .component("database")
+        .kind(RuntimeComponentKind::Database)
+        .startup(
+            "database_connect",
+            StartupPhaseFailurePolicy::Required,
+            ok_phase("database_connect", &events),
+        )
+        .shutdown("database_close", None, ok_phase("database_close", &events));
+    // "cache" fails its required startup phase; the phase began, so its shutdown runs.
+    registry
+        .component("cache")
+        .kind(RuntimeComponentKind::Cache)
+        .startup(
+            "cache_connect",
+            StartupPhaseFailurePolicy::Required,
+            || async { Err("cache unavailable".into()) },
+        )
+        .shutdown("cache_close", None, ok_phase("cache_close", &events));
+    registry.component("database").startup(
+        "database_verify",
+        StartupPhaseFailurePolicy::Required,
+        || async { panic!("database_verify must not run after cache_connect aborted") },
+    );
+    // "audit" is registered after the abort point: none of its startup phases begin, so its
+    // shutdown phase is skipped.
+    registry
+        .component("audit")
+        .kind(RuntimeComponentKind::Product)
+        .startup(
+            "audit_start",
+            StartupPhaseFailurePolicy::Required,
+            || async { panic!("audit_start must not run after cache_connect aborted") },
+        )
+        .shutdown("audit_close", None, ok_phase("audit_close", &events));
+    // A shutdown-only component always shuts down.
+    registry
+        .component("resource")
+        .kind(RuntimeComponentKind::Product)
+        .shutdown("resource_close", None, ok_phase("resource_close", &events));
+
+    let report = registry
+        .startup(&tokio_util::sync::CancellationToken::new())
+        .await;
+    assert!(report.aborted());
+    let shutdown = registry.shutdown().await;
+
+    assert_eq!(
+        shutdown
+            .phases
+            .iter()
+            .map(|phase| phase.name)
+            .collect::<Vec<_>>(),
+        ["database_close", "cache_close", "resource_close"],
+        "the never-started audit component is absent from the shutdown report"
+    );
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [
+            "database_connect",
+            "database_close",
+            "cache_close",
+            "resource_close"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn shutdown_runs_for_a_component_whose_hung_startup_phase_was_cancelled() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let mut registry = RuntimeComponentRegistry::new();
+    registry
+        .component("first")
+        .startup("first_connect", StartupPhaseFailurePolicy::Required, {
+            let events = Arc::clone(&events);
+            let entered = Arc::clone(&entered);
+            move || {
+                let events = Arc::clone(&events);
+                let entered = Arc::clone(&entered);
+                async move {
+                    events.lock().unwrap().push("first_started");
+                    entered.notify_one();
+                    std::future::pending::<Result<(), crate::PhaseError>>().await
+                }
+            }
+        })
+        .shutdown("first_close", None, {
+            let events = Arc::clone(&events);
+            move || {
+                let events = Arc::clone(&events);
+                async move {
+                    events.lock().unwrap().push("first_close");
+                    Ok(())
+                }
+            }
+        });
+    registry
+        .component("later")
+        .startup(
+            "later_connect",
+            StartupPhaseFailurePolicy::Required,
+            || async { panic!("later_connect must not run after cancellation") },
+        )
+        .shutdown("later_close", None, {
+            let events = Arc::clone(&events);
+            move || {
+                let events = Arc::clone(&events);
+                async move {
+                    events.lock().unwrap().push("later_close");
+                    Ok(())
+                }
+            }
+        });
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let canceller = tokio::spawn({
+        let shutdown = shutdown.clone();
+        let entered = Arc::clone(&entered);
+        async move {
+            entered.notified().await;
+            shutdown.cancel();
+        }
+    });
+    let report = registry.startup(&shutdown).await;
+    canceller.await.unwrap();
+    assert!(report.was_cancelled());
+    let shutdown_report = registry.shutdown().await;
+    assert_eq!(
+        shutdown_report
+            .phases
+            .iter()
+            .map(|phase| phase.name)
+            .collect::<Vec<_>>(),
+        ["first_close"],
+        "the hung component started; the later component never did"
+    );
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        ["first_started", "first_close"]
+    );
+}
+
 mod phase_logging;
