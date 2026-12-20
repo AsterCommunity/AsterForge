@@ -156,6 +156,7 @@ const DEFAULT_CACHE_TTL_SECS: u64 = 3600;
 
 /// Configuration used to construct a cache backend.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CacheConfig {
     /// Backend name. Currently `memory` and `redis` are recognized.
     #[serde(default = "CacheConfig::default_backend")]
