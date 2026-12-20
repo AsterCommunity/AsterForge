@@ -184,11 +184,19 @@ mod inherited_credentials_regression {
 mod policy_validation {
     use super::*;
 
-    fn policy(origins: CorsAllowedOrigins, allow_credentials: bool) -> RuntimeCorsPolicy {
+    /// Whether the policy allows credentials. A two-variant enum instead of a bool, so the
+    /// call sites read as the answer instead of an unnamed flag.
+    #[derive(Clone, Copy)]
+    enum Credentials {
+        Allowed,
+        Refused,
+    }
+
+    fn policy(origins: CorsAllowedOrigins, credentials: Credentials) -> RuntimeCorsPolicy {
         RuntimeCorsPolicy {
             enabled: true,
             allowed_origins: origins,
-            allow_credentials,
+            allow_credentials: matches!(credentials, Credentials::Allowed),
             max_age_secs: 600,
             public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
         }
@@ -196,7 +204,7 @@ mod policy_validation {
 
     #[test]
     fn any_origin_with_credentials_is_refused() {
-        let error = policy(CorsAllowedOrigins::Any, true)
+        let error = policy(CorsAllowedOrigins::Any, Credentials::Allowed)
             .validate()
             .expect_err("the wildcard-with-credentials policy is refused");
         assert_eq!(error.kind(), CorsMiddlewareErrorKind::InvalidPolicy);
@@ -208,16 +216,16 @@ mod policy_validation {
 
     #[test]
     fn the_legal_combinations_validate() {
-        policy(CorsAllowedOrigins::Any, false)
+        policy(CorsAllowedOrigins::Any, Credentials::Refused)
             .validate()
             .expect("the wildcard without credentials is legal");
         policy(
             CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
-            true,
+            Credentials::Allowed,
         )
         .validate()
         .expect("a listed origin with credentials is legal");
-        policy(CorsAllowedOrigins::None, true)
+        policy(CorsAllowedOrigins::None, Credentials::Allowed)
             .validate()
             .expect("an inactive policy is legal");
     }
