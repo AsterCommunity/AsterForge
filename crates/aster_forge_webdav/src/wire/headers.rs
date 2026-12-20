@@ -787,13 +787,18 @@ impl<'a> IfHeaderParser<'a> {
     fn parse_bracket_value(&mut self) -> Result<String, DavProtocolError> {
         self.expect_char('[')?;
         self.skip_linear_whitespace();
-        if let Some(after_weak) = self.rest.strip_prefix("W/") {
+        let weak = self.rest.strip_prefix("W/").is_some();
+        if weak && let Some((_, after_weak)) = self.rest.split_at_checked(2) {
             self.rest = after_weak;
         }
         let quoted = self.parse_quoted_etag()?;
         self.skip_linear_whitespace();
         self.expect_char(']')?;
-        Ok(quoted)
+        if weak {
+            Ok(format!("W/{quoted}"))
+        } else {
+            Ok(quoted)
+        }
     }
 
     /// A DQUOTE, the value up to the next DQUOTE, and the closing DQUOTE, returned with the
