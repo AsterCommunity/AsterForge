@@ -9,7 +9,7 @@ from pathlib import Path
 import service_template
 
 from error_types.model import GUIDE, RULES, SKIPPED_DIRS, Finding
-from error_types.rules import file_findings
+from error_types.rules import file_findings, r7_stale_entries
 
 
 def is_test_path(path: str) -> bool:
@@ -68,15 +68,21 @@ def repository_findings(root: Path) -> tuple[list[Finding], int]:
     # Test-only `mod x;` declarations first, so the declared files (and their children) are skipped.
     results = {name: file_findings(name, source) for name, source in sources.items()}
     test_prefixes = tuple(
-        prefix for name, (_, modules) in results.items() for module in modules for prefix in module_files(name, module)
+        prefix
+        for name, (_, modules, _keys) in results.items()
+        for module in modules
+        for prefix in module_files(name, module)
     )
     findings: list[Finding] = []
+    r7_keys: set[tuple[str, str]] = set()
     scanned = 0
-    for name, (found, _) in results.items():
+    for name, (found, _modules, keys) in results.items():
         if name.startswith(test_prefixes):
             continue
         scanned += 1
         findings += found
+        r7_keys |= keys
+    findings += r7_stale_entries(r7_keys)
     return findings, scanned
 
 

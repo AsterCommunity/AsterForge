@@ -13,10 +13,96 @@ RULES = {
     "R4": "a sensitive error is exposed; wrap a raw driver error or a secret in a crate-local newtype or write "
     "Debug by hand, and read operator_detail() only where startup reports a failure",
     "R6": "logs an error through its Display; use `error = &e as &dyn std::error::Error`",
-    "R7": "error or problem enum is #[non_exhaustive]; remove it (a new variant is a breaking change)",
+    "R7": "error or problem enum is #[non_exhaustive]; remove it (a new variant is a breaking "
+    "change). Any other public enum with the attribute is signed, with its reason, in "
+    "R7_NON_EXHAUSTIVE_ALLOWED",
 }
 
 ERROR_SUFFIXES = ("Error", "Failure", "Rejection", "Problem")
+
+# Public `#[non_exhaustive]` enums whose name carries no error suffix — the shapes R7's why
+# protects that the name net missed (#901). Each entry, `(file, enum)` -> why the attribute is
+# there today, must match a scanned enum: a stale entry fails the check, so this table only
+# shrinks. The per-enum keep-or-drop call (remove the attribute, or rewrite the reason as a final
+# verdict) is tracked in #915.
+R7_NON_EXHAUSTIVE_ALLOWED: dict[tuple[str, str], str] = {
+    ("crates/aster_forge_audit/src/store.rs", "AuditLogField"): (
+        "the audit log's `InvalidEntry { field, problem }` field-label enum: a product matches it "
+        "only to present the field's name, where a wildcard arm absorbs a field added later as a "
+        "generic label instead of a broken build; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_auth/src/credentials/verifier.rs", "CredentialRejectionReason"): (
+        "the audit-only reason of a `CredentialRejection` (R7-shaped): an audit writer matching it "
+        "with a wildcard files a rejection reason added later under a stale classification; the "
+        "keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_auth/src/external/store.rs", "ExternalAuthField"): (
+        "external auth's `InvalidEntry { field, problem }` field-label enum: a product matches it "
+        "only to present the field's name, where a wildcard arm absorbs a field added later as a "
+        "generic label instead of a broken build; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_auth/src/mfa/store/error.rs", "MfaField"): (
+        "MFA's `InvalidEntry { field, problem }` field-label enum: a product matches it only to "
+        "present the field's name, where a wildcard arm absorbs a field added later as a generic "
+        "label instead of a broken build; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_auth/src/verification/cooldown/error.rs", "CooldownField"): (
+        "the cooldown store's `InvalidEntry { field, problem }` field-label enum: a product "
+        "matches it only to present the field's name, where a wildcard arm absorbs a field added "
+        "later as a generic label instead of a broken build; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_auth/src/verification/error.rs", "VerificationField"): (
+        "the verification store's `InvalidEntry { field, problem }` field-label enum: a product "
+        "matches it only to present the field's name, where a wildcard arm absorbs a field added "
+        "later as a generic label instead of a broken build; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_cache/src/metrics.rs", "CacheEvent"): (
+        "a metrics event taxonomy: the product counts the events it knows, and an event added "
+        "later lands in a wildcard counting arm as a missed count, not a correctness break; the "
+        "keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_cache/src/metrics.rs", "GcraEvent"): (
+        "a metrics event taxonomy: the product counts the events it knows, and an event added "
+        "later lands in a wildcard counting arm as a missed count, not a correctness break; the "
+        "keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_cache/src/metrics.rs", "RedisCircuitReason"): (
+        "a metrics event taxonomy: the product counts the events it knows, and an event added "
+        "later lands in a wildcard counting arm as a missed count, not a correctness break; the "
+        "keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_cache/src/rate/gcra.rs", "GcraRefusal"): (
+        "why an attempt was refused without being rate-limited (the R7-shaped refusal-reason "
+        "enum #901 named): a product branches its availability fallback on it, so a refusal "
+        "reason added later should break the build; removing the attribute is #915"
+    ),
+    ("crates/aster_forge_db/src/clock.rs", "WaitBound"): (
+        "what the statements after an unlocked clock reading may wait for: Forge's callers pass "
+        "the bound and products only read it in diagnostics, so a bound added later breaks "
+        "nothing products branch on; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_http/src/builder.rs", "HttpProxySetting"): (
+        "a connection setting a product configures on the client builder: a setting added later "
+        "is absorbed by a wildcard diagnostics arm instead of failing the build; the keep-or-drop "
+        "call is #915"
+    ),
+    ("crates/aster_forge_mail/src/outbox/store.rs", "MailOutboxField"): (
+        "the mail outbox's `InvalidEntry { field, problem }` field-label enum: a product matches "
+        "it only to present the field's name, where a wildcard arm absorbs a field added later "
+        "as a generic label instead of a broken build; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_tasks/src/queue/store.rs", "TaskField"): (
+        "the task queue's `InvalidEntry { field, problem }` field-label enum: a product matches "
+        "it only to present the field's name, where a wildcard arm absorbs a field added later "
+        "as a generic label instead of a broken build; the keep-or-drop call is #915"
+    ),
+    ("crates/aster_forge_tasks/src/scheduled/store.rs", "ScheduledTaskField"): (
+        "the scheduled-task store's `InvalidEntry { field, problem }` field-label enum: a "
+        "product matches it only to present the field's name, where a wildcard arm absorbs a "
+        "field added later as a generic label instead of a broken build; the keep-or-drop call "
+        "is #915"
+    ),
+}
 MESSAGE_FIELDS = frozenset(
     {"message", "msg", "error", "err", "reason", "detail", "details", "description", "cause", "text"}
 )
