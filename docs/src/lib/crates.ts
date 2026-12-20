@@ -37,10 +37,7 @@ export const crateLayers: ForgeCrateLayer[] = [
 			{
 				label: '身份与认证',
 				translations: { en: 'Identity and authentication' },
-				crates: [
-					{ name: 'aster_forge_auth', label: 'Auth', guide: true },
-					{ name: 'aster_forge_external_auth', label: 'External auth', guide: true }
-				]
+				crates: [{ name: 'aster_forge_auth', label: 'Auth', guide: true }]
 			},
 			{
 				label: '邮件',
@@ -62,9 +59,9 @@ export const crateLayers: ForgeCrateLayer[] = [
 	{
 		label: '基础设施（L1）',
 		translations: { en: 'Infrastructure (L1)' },
-		description: '产品以组件形式注册的运行时机制；runtime、tasks 和 config 拥有各自的表。',
+		description: '产品以组件形式注册的运行时机制和外部认证协议驱动；runtime、tasks 和 config 拥有各自的表。',
 		descriptionTranslations: {
-			en: 'Runtime mechanisms that products register as components; runtime, tasks and config own their tables.'
+			en: 'Runtime mechanisms that products register as components, plus the external-auth protocol drivers; runtime, tasks and config own their tables.'
 		},
 		groups: [
 			{
@@ -92,6 +89,11 @@ export const crateLayers: ForgeCrateLayer[] = [
 					{ name: 'aster_forge_metrics', label: 'Metrics', guide: true },
 					{ name: 'aster_forge_observability', label: 'Observability', guide: true }
 				]
+			},
+			{
+				label: '外部认证',
+				translations: { en: 'External authentication' },
+				crates: [{ name: 'aster_forge_external_auth', label: 'External auth', guide: true }]
 			},
 			{
 				label: '云文件平台适配',

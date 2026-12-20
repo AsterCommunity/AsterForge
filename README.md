@@ -88,13 +88,13 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 | [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files layer | — |
 | [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE layer | — |
 | [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Bridge contracts for Apple File Provider extensions | — |
+| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | External auth provider drivers: the OIDC and OAuth2 protocol, the claims-to-profile mapping and its evidence; protocol only | — |
 
 ### L2: domains
 
 | Crate | Role | Tables |
 | --- | --- | --- |
 | [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | Sessions and JWT, passwords, login backoff, accounts, MFA, one-time verification tokens and send cooldowns | `aster_forge_auth_accounts`, `aster_forge_auth_totp_factors`, `aster_forge_auth_recovery_codes`, `aster_forge_auth_verification_tokens`, `aster_forge_auth_verification_cooldowns` |
-| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | OIDC and OAuth2 provider drivers (GitHub, Google, Microsoft, QQ) and the external sign-in flow | external identities, login flows, pending flows |
 | [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | Templates, SMTP, the transactional outbox and its dispatch | `aster_forge_mail_outbox` |
 | [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | Buffered and transactional audit writes, filtered queries and retention | `aster_forge_audit_logs` |
 | [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV protocol engine with Actix and Axum adapters | — |
@@ -110,7 +110,7 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 
 ### Add the crates
 
-Depend on the crates you use from crates.io. Two choices are made **once, by the product**, on the crates that own them ([RFC 0003](https://forge.docs.astercosm.com/en/rfcs/0003-tls-backends-and-crypto-provider/)):
+Depend on the crates you use from this Git repository, as the [service template](templates/aster-service-actix) does; they move to `version = "..."` entries once a release reaches crates.io. Two choices are made **once, by the product**, on the crates that own them ([RFC 0003](https://forge.docs.astercosm.com/en/rfcs/0003-tls-backends-and-crypto-provider/)):
 
 - **Database backends** (`sqlite`, `postgres`, `mysql`) and the **database TLS backend** are features of `aster_forge_db_migration`, which forwards them to `aster_forge_db`. A product without migrations selects them on `aster_forge_db`. Both crates enable all three backends and `rustls-aws-lc-rs` by default.
 - **TLS for HTTP, mail and Redis** is a feature of `aster_forge_http`, `aster_forge_mail` and `aster_forge_redis`: one of `rustls-aws-lc-rs` (the default) or `native-tls`. The rustls crypto provider is aws-lc-rs across the product; a second one, enabled on rustls by any dependency, fails to compile. ring is not supported (rustls deprecated its ring provider in 0.23.48).
@@ -120,12 +120,12 @@ Other Forge crates never select a backend. A domain crate's tables come with its
 ```toml
 [dependencies]
 # Backends and database TLS, selected once, on the migration crate.
-aster_forge_db_migration = { version = "0.1.0-beta.1", default-features = false, features = ["sqlite", "postgres", "rustls-aws-lc-rs"] }
+aster_forge_db_migration = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db_migration", default-features = false, features = ["sqlite", "postgres", "rustls-aws-lc-rs"] }
 # No features here: a backend enabled only on aster_forge_db fails the build.
-aster_forge_db = { version = "0.1.0-beta.1", default-features = false }
-aster_forge_runtime = { version = "0.1.0-beta.1", features = ["migrations"] }
-aster_forge_audit = { version = "0.1.0-beta.1", features = ["migrations"] }
-aster_forge_logging = "0.1.0-beta.1"
+aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_db", default-features = false }
+aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_runtime", features = ["migrations"] }
+aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_audit", features = ["migrations"] }
+aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_logging" }
 # The product's own Migrator; no driver or TLS features.
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["runtime-tokio"] }
 ```
@@ -161,11 +161,11 @@ let ready = run_product_migrations::<Migrator>(
 )
 .await?;
 
-let audit = AuditLogStore::connect(&ready, ())?;
 let db = writer.attach_reader().await?; // the handles the service reads and writes through
+let audit = AuditLogStore::connect(&ready, db.clone())?;
 ```
 
-A store whose domain was not extended fails at `connect` with an error naming the migrations to add. The second argument is the store's configuration: `()` for a store without one, the `RuntimeId` for the mail outbox.
+A store whose domain was not extended fails at `connect` with an error naming the migrations to add. The second argument is the store's configuration: the `DbHandles` for a store that opens from them (audit does), the `RuntimeId` for the mail outbox, `()` for a store without one.
 
 ### Start from the service template
 

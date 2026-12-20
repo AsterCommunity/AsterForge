@@ -122,7 +122,10 @@ pub struct RuntimeComponentDescriptor {
     pub name: &'static str,
     /// Broad component category.
     pub kind: RuntimeComponentKind,
-    /// Stable names of components that should be initialized before this one.
+    /// Stable names of components this component depends on. The dependency graph orders
+    /// shutdown only: each named component runs its shutdown phases before this component,
+    /// so this names what must stop while this component still runs. Startup is unaffected —
+    /// it runs phases in registration order, never in dependency order.
     pub dependencies: Vec<&'static str>,
     /// Registered startup phases owned by this component.
     pub startup: Vec<RuntimeStartupDescriptor>,

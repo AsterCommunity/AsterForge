@@ -122,6 +122,17 @@ impl Default for PasswordHashWorkFactor {
 /// Values below the current work factor remain valid for compatibility and are reported through
 /// [`PasswordHashVerification::needs_rehash`]. Values above these limits are rejected before the
 /// Argon2 work-memory allocation begins.
+///
+/// The defaults equal the current work factor exactly, so the limits are a ceiling over hashes
+/// stronger than today's parameters. Raise them when the work factor rises; never lower them:
+/// a hash stored under stronger parameters than a lowered limit allows is rejected
+/// ([`CryptoError::PasswordHashVerificationLimit`]) on every verification, so its account can
+/// no longer sign in — the correct password keeps failing. The limits are the product's
+/// configuration (auth's `PasswordHashRuntime::with_policy` takes the policy), so raising them
+/// back over the stored hash restores verification on the next sign-in; without that change,
+/// the only recovery is an administrator password reset. The rehash path rehashes a hash when
+/// any one parameter (memory, iterations, parallelism, output length) or the salt length is
+/// below the current work factor, even when its other parameters are stronger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_field_names,

@@ -24,6 +24,11 @@ use crate::{
 /// Completes `completion` in `txn`: locks the task's row, and when it still holds the claim,
 /// reads the clock after the lock (D1), applies the run status transition, writes the row by its
 /// primary key and appends the transition's events.
+///
+/// The event inserts share this transaction on purpose: an event insert that fails rolls the
+/// whole completion back, so the row never records a run whose events are missing. The claim
+/// then expires after its TTL and the task fires again; event-table trouble therefore shows up
+/// as runs that do not advance, not as runs recorded without their events.
 pub(super) async fn complete_in(
     txn: &impl InTransaction,
     clock: &TxnClock,
