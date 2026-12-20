@@ -129,6 +129,35 @@ impl TestConnectionObserver {
     }
 }
 
+/// A connection observer whose first call panics: for the observer-isolation tests, where the
+/// isolation must keep the subscription alive so later observations still arrive.
+pub(super) struct PanickingFirstObserver {
+    calls: AtomicUsize,
+    observations: Mutex<Vec<EventConnectionObservation>>,
+}
+
+impl aster_forge_events::EventConnectionObserver for PanickingFirstObserver {
+    fn observe_event_connection(&self, observation: EventConnectionObservation) {
+        let nth = self.calls.fetch_add(1, Ordering::SeqCst);
+        self.observations.lock().unwrap().push(observation);
+        assert!(nth != 0, "the first connection observation panics");
+    }
+}
+
+impl PanickingFirstObserver {
+    /// A fresh observer: its first observation panics, later ones record.
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            observations: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(super) fn snapshot(&self) -> Vec<EventConnectionObservation> {
+        self.observations.lock().unwrap().clone()
+    }
+}
+
 /// The subscription `runtime.reload_subscription(check, reconcile, reload)` builds, reconnecting
 /// with `policy` instead of the production one.
 pub(super) fn with_policy<'a, R, F>(
