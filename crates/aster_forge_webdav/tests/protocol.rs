@@ -520,6 +520,55 @@ fn if_header_etag_conditions_keep_their_evaluation_across_a_bracket() {
 }
 
 #[test]
+fn if_header_etag_conditions_accept_the_weak_prefix() {
+    // RFC 4918 §10.4.2 + RFC 9110 §8.8.3: the condition's entity-tag may carry the weak
+    // `W/` prefix (`%s"W/"`, case-sensitive). The value keeps the prefix and the quotes, and
+    // the evaluator compares it with the weak comparison function (#917).
+    let parsed = parsed_if(r#"([W/"v1"])"#);
+    assert_eq!(
+        parsed.groups[0].lists[0].conditions,
+        [IfStateCondition::Etag {
+            value: r#"W/"v1""#.to_string(),
+            sense: IfConditionSense::Matches,
+        }]
+    );
+    assert!(
+        parse_if_header(&headers("If", r#"([w/"v1"])"#)).is_err(),
+        "the weak prefix is case-sensitive"
+    );
+}
+
+#[test]
+fn if_evaluator_weakly_matches_a_weak_condition_to_its_resource() {
+    let target = request_target("/current.txt");
+    let resolver = MockIfStateResolver {
+        states: HashMap::from([(
+            "/current.txt".to_string(),
+            DavIfResourceState {
+                etag: Some(
+                    aster_forge_webdav::ports::backend::DavEntityTag::new("v1")
+                        .expect("entity tag"),
+                ),
+                lock_tokens: vec![],
+            },
+        )]),
+        ..MockIfStateResolver::default()
+    };
+    let matching = parsed_if(r#"([W/"v1"])"#);
+    evaluate(&resolver, &target, Some(&matching))
+        .expect("a weak condition matches the strong resource tag with the same opaque value");
+
+    let mismatched = parsed_if(r#"([W/"other"])"#);
+    let error = evaluate(&resolver, &target, Some(&mismatched))
+        .expect_err("a different tag still fails the precondition");
+    assert!(matches!(
+        error,
+        DavIfEvaluationError::Protocol(error)
+            if error.kind() == DavProtocolErrorKind::PreconditionFailed
+    ));
+}
+
+#[test]
 fn if_header_etag_conditions_reject_non_condition_shapes() {
     // RFC 4918 §10.4.2: the condition is "[" entity-tag "]". An unquoted name was tolerated
     // before and could only ever fail to match silently; a 400 at the parse is the honest

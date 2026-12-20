@@ -780,11 +780,16 @@ impl<'a> IfHeaderParser<'a> {
     /// bracket, the tag and the closing bracket (RFC 4918 §10.4.1). The tag is
     /// `[ weak ] DQUOTE *etagc DQUOTE` (RFC 9110 §8.8.3), so a `]` inside the quotes is a value
     /// character: scanning to the closing DQUOTE is what keeps `["abc]def"]` one condition
-    /// instead of a truncated, always-failing one (#907). The weak `W/` prefix is not accepted
-    /// yet. The value keeps its quotes — that is the name the evaluation compares.
+    /// instead of a truncated, always-failing one (#907), and the weak `W/` prefix is accepted
+    /// and kept (`%s"W/"`, case-sensitive). The value keeps the prefix and the quotes — that is
+    /// the name the evaluation compares, through the weak comparison function (RFC 9110
+    /// §8.8.1), which is what RFC 4918 §10.4.4 leaves to the server (#917).
     fn parse_bracket_value(&mut self) -> Result<String, DavProtocolError> {
         self.expect_char('[')?;
         self.skip_linear_whitespace();
+        if let Some(after_weak) = self.rest.strip_prefix("W/") {
+            self.rest = after_weak;
+        }
         let quoted = self.parse_quoted_etag()?;
         self.skip_linear_whitespace();
         self.expect_char(']')?;
