@@ -29,20 +29,32 @@ fn empty_runtime_hook() -> RuntimeHook {
 }
 
 /// Keeps the internal signal listener owned by its service run, including cancellation paths.
-struct RuntimeSignalTask(JoinHandle<()>);
+struct RuntimeSignalTask {
+    task: JoinHandle<()>,
+    gate: Arc<crate::takeover::TakeoverGate>,
+}
 
 impl Drop for RuntimeSignalTask {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
 impl RuntimeSignalTask {
+    fn new(task: JoinHandle<()>, gate: Arc<crate::takeover::TakeoverGate>) -> Self {
+        Self { task, gate }
+    }
+
     async fn cancel_and_join(mut self) {
-        // Once the service has stopped, its signal callback has no remaining stop work to own.
-        // Join cancellation before component cleanup can release the callback's dependencies.
-        self.0.abort();
-        if let Err(error) = (&mut self.0).await
+        // One atomic claim decides whether this runtime may abort the idle handler: a signal
+        // that claimed the handler first owns the takeover decision and the product stop
+        // hook, so aborting here could cut that hook short. Without a signal the handler only
+        // waits on the listener and is aborted; either way it is joined before component
+        // cleanup can release the callback's dependencies.
+        if self.gate.claim_abort() {
+            self.task.abort();
+        }
+        if let Err(error) = (&mut self.task).await
             && error.is_panic()
         {
             aster_forge_logging::error!(
@@ -311,6 +323,17 @@ pub enum AsterRuntimeError {
         /// Complete ordered report, including failures and dependency cleanup results.
         report: crate::ShutdownReport,
     },
+    /// A termination signal cancelled startup. Components that completed startup were
+    /// cleaned up; phases that never ran were tolerated by the shutdown report.
+    StartupCancelled {
+        /// Startup report: how far startup got before the signal arrived. It keeps the
+        /// phases that completed before the cancellation; the interrupted phase and phases
+        /// that never ran are absent.
+        startup_report: crate::StartupReport,
+        /// Cleanup report: completed phases ran their cleanup, cancelled and never-run
+        /// phases are tolerated.
+        shutdown_report: crate::ShutdownReport,
+    },
     /// The platform refused to install the termination signal listeners. The runtime stops
     /// before startup: a process that cannot observe termination signals would otherwise exit
     /// "gracefully" with status 0 the moment its orchestration asks it to stop.
@@ -338,6 +361,9 @@ impl fmt::Display for AsterRuntimeError {
                 f,
                 "runtime shutdown completed with failed phases, first failed phase {phase}"
             ),
+            Self::StartupCancelled { .. } => {
+                f.write_str("runtime startup cancelled by a termination signal")
+            }
             Self::SignalInstall { .. } => {
                 f.write_str("runtime could not install the termination signal listeners")
             }
@@ -355,7 +381,8 @@ impl Error for AsterRuntimeError {
                 ..
             }
             | Self::SignalInstall { source } => Some(source.as_ref()),
-            Self::MissingService
+            Self::StartupCancelled { .. }
+            | Self::MissingService
             | Self::DuplicateService
             | Self::Service { .. }
             | Self::BeforeShutdown { .. }
@@ -443,13 +470,46 @@ where
             (self.install_signals)().map_err(|error| AsterRuntimeError::SignalInstall {
                 source: Arc::new(error),
             })?;
-        let startup_report = self.registry.startup().await;
+        // The handler drives the shutdown token from the first moment, so a signal
+        // interrupts a hung startup. The product stop hook only runs once startup
+        // completed: a signal during startup cancels startup, and there is no service to
+        // stop yet; a signal racing the takeover is decided by the gate (#912).
+        let gate = Arc::new(crate::takeover::TakeoverGate::new());
+        // Dropping a polled run future mid-startup never reaches a decision: the guard
+        // abandons the gate so the signal handler does not wait for one.
+        let _gate_guard = crate::takeover::TakeoverGuard::new(Arc::clone(&gate));
+        let signal_task = RuntimeSignalTask::new(
+            spawn_termination_signal_handler(
+                listeners,
+                self.shutdown_token.clone(),
+                Arc::clone(&gate),
+                self.stop_on_signal,
+            ),
+            Arc::clone(&gate),
+        );
+
+        let startup_report = self.registry.startup(&self.shutdown_token).await;
+        if startup_report.was_cancelled() {
+            gate.mark_no_service();
+            self.shutdown_token.cancel();
+            self.service_shutdown_token.cancel();
+            let shutdown_report = self.registry.shutdown().await;
+            log_shutdown_report(&shutdown_report);
+            signal_task.cancel_and_join().await;
+            aster_forge_logging::info!("startup cancelled by a termination signal");
+            return Err(AsterRuntimeError::StartupCancelled {
+                startup_report,
+                shutdown_report,
+            });
+        }
         if let Some((phase, source)) = startup_report.abort_cause() {
+            gate.mark_no_service();
             let source = Arc::clone(source);
             self.shutdown_token.cancel();
             self.service_shutdown_token.cancel();
             let shutdown_report = self.registry.shutdown().await;
             log_shutdown_report(&shutdown_report);
+            signal_task.cancel_and_join().await;
             return Err(AsterRuntimeError::Startup {
                 phase,
                 source,
@@ -457,12 +517,7 @@ where
                 shutdown_report,
             });
         }
-
-        let signal_task = RuntimeSignalTask(spawn_termination_signal_handler(
-            listeners,
-            self.shutdown_token.clone(),
-            self.stop_on_signal,
-        ));
+        gate.mark_taken_over();
 
         // Own the await inside the boundary so destruction of a completed service future is
         // covered as well as its poll. Destruction after catch_unwind would bypass cleanup.

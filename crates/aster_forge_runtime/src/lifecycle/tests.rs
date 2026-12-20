@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use std::error::Error as _;
 use std::time::Duration;
+use tokio::time::timeout;
 
 use super::{AsterRuntime, AsterRuntimeError, RuntimeServiceComponent};
 use crate::{RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry};
@@ -389,7 +390,36 @@ fn shutdown_resource_component_registers_dependencies_and_shutdown() {
 async fn completed_panicking_signal_listener_is_joined_and_logged() {
     let task = tokio::spawn(async { panic!("signal callback failed") });
     tokio::task::yield_now().await;
-    super::RuntimeSignalTask(task).cancel_and_join().await;
+    super::RuntimeSignalTask::new(task, Arc::new(crate::takeover::TakeoverGate::new()))
+        .cancel_and_join()
+        .await;
+}
+
+#[tokio::test]
+async fn a_raced_signal_finishes_the_stop_hook_decision_before_the_handler_joins() {
+    let gate = Arc::new(crate::takeover::TakeoverGate::new());
+    gate.note_signal();
+    // The runtime has not claimed an abort: the handler is the one waiting on the decision.
+    let hook_ran = Arc::new(AtomicBool::new(false));
+    let task = tokio::spawn({
+        let gate = Arc::clone(&gate);
+        let hook_ran = Arc::clone(&hook_ran);
+        async move {
+            if gate.decide().await {
+                hook_ran.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+    // Let the handler park on the undecided gate before the runtime decides it.
+    tokio::task::yield_now().await;
+    gate.mark_taken_over();
+    super::RuntimeSignalTask::new(task, gate)
+        .cancel_and_join()
+        .await;
+    assert!(
+        hook_ran.load(Ordering::SeqCst),
+        "a signal racing the takeover must run the stop hook before the handler is joined"
+    );
 }
 
 /// An environment that refuses signal handlers fails the run with `SignalInstall` before
@@ -432,3 +462,174 @@ async fn a_signal_install_failure_fails_the_runtime_before_startup() {
 }
 
 mod shutdown_contracts;
+
+/// Registers the cancellation probe: "first" completes its startup (recording
+/// `first_started`) and registers its cleanup (recording `first_shutdown`), while "second"
+/// starts its startup phase (recording `second_started`) and hangs forever.
+fn hang_in_second_startup_phase(
+    events: &Arc<std::sync::Mutex<Vec<&'static str>>>,
+) -> impl FnOnce(&mut RuntimeComponentRegistry) + use<> {
+    let started = Arc::clone(events);
+    let closed = Arc::clone(events);
+    let second_started = Arc::clone(events);
+    move |registry: &mut RuntimeComponentRegistry| {
+        registry
+            .component("first")
+            .kind(RuntimeComponentKind::Core)
+            .startup(
+                "first_connect",
+                crate::StartupPhaseFailurePolicy::Required,
+                move || {
+                    let started = Arc::clone(&started);
+                    async move {
+                        started.lock().unwrap().push("first_started");
+                        Ok::<(), crate::PhaseError>(())
+                    }
+                },
+            )
+            .shutdown("first_close", None, move || {
+                let closed = Arc::clone(&closed);
+                async move {
+                    closed.lock().unwrap().push("first_shutdown");
+                    Ok(())
+                }
+            });
+        registry
+            .component("second")
+            .kind(RuntimeComponentKind::Core)
+            .startup(
+                "second_connect",
+                crate::StartupPhaseFailurePolicy::Required,
+                move || {
+                    let second_started = Arc::clone(&second_started);
+                    async move {
+                        second_started.lock().unwrap().push("second_started");
+                        std::future::pending::<Result<(), crate::PhaseError>>().await
+                    }
+                },
+            );
+    }
+}
+
+#[tokio::test]
+async fn startup_cancellation_returns_startupcancelled_and_cleans_up_completed_phases() {
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    // The coordinator checkpoints on the runtime-owned shutdown token, so the test cancels
+    // the builder's token — the same token a signal handler would cancel.
+    let builder = AsterRuntime::builder();
+    let cancel_for_test = builder.shutdown_token().clone();
+
+    let run_worker = tokio::spawn({
+        let before_events = Arc::clone(&events);
+        let probe = hang_in_second_startup_phase(&events);
+        async move {
+            builder
+                .component(RuntimeServiceComponent::new(
+                    "http",
+                    RuntimeComponentKind::Core,
+                    std::future::pending::<()>(),
+                    CancellationToken::default(),
+                    || async {},
+                ))
+                .before_shutdown(move || {
+                    let before_events = Arc::clone(&before_events);
+                    async move {
+                        before_events.lock().unwrap().push("before_shutdown");
+                    }
+                })
+                .component(probe)
+                .run()
+                .await
+        }
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while !events.lock().unwrap().contains(&"second_started") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second startup phase should start before the cancellation");
+
+    cancel_for_test.cancel();
+
+    let outcome = timeout(Duration::from_secs(1), run_worker)
+        .await
+        .expect("the runtime should finish after the cancellation")
+        .expect("the worker join should succeed");
+    let Err(error) = outcome else {
+        panic!("a cancelled startup must return an error");
+    };
+    let crate::AsterRuntimeError::StartupCancelled {
+        startup_report,
+        shutdown_report,
+    } = error
+    else {
+        panic!("the error must be StartupCancelled, got {error}");
+    };
+    assert!(
+        startup_report
+            .phases
+            .iter()
+            .any(|phase| phase.name == "first_connect"),
+        "the completed phase stays in the startup report"
+    );
+    assert!(
+        !startup_report
+            .phases
+            .iter()
+            .any(|phase| phase.name == "second_connect"),
+        "the interrupted phase never ran"
+    );
+    assert!(
+        shutdown_report
+            .phases
+            .iter()
+            .any(|phase| phase.name == "first_close"),
+        "the completed component was cleaned up"
+    );
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        ["first_started", "second_started", "first_shutdown"],
+        "the completed phase was cleaned up; the product stop hook and the hung phase never ran"
+    );
+}
+
+#[tokio::test]
+async fn a_pre_cancelled_token_cancels_startup_before_any_phase_runs() {
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    // Pre-cancel the runtime-owned shutdown token (the one the coordinator checkpoints on),
+    // not the service token.
+    let builder = AsterRuntime::builder();
+    builder.shutdown_token().cancel();
+
+    let outcome = builder
+        .component(RuntimeServiceComponent::new(
+            "http",
+            RuntimeComponentKind::Core,
+            std::future::pending::<()>(),
+            CancellationToken::default(),
+            || async {},
+        ))
+        .component(hang_in_second_startup_phase(&events))
+        .run()
+        .await;
+
+    let Err(error) = outcome else {
+        panic!("a pre-cancelled token must cancel startup");
+    };
+    let crate::AsterRuntimeError::StartupCancelled { startup_report, .. } = error else {
+        panic!("the error must be StartupCancelled, got {error}");
+    };
+    assert!(
+        startup_report.phases.is_empty(),
+        "no phase runs when the token is cancelled before startup"
+    );
+    // Shutdown phases still run and tolerate the startup that never happened (#911): the
+    // registered cleanup runs, only the startup phases are skipped.
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        ["first_shutdown"],
+        "startup never ran, but the registered cleanup phase did"
+    );
+}

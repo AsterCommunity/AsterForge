@@ -4,7 +4,8 @@
     reason = "test code: a panic fails the test"
 )]
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{
     RuntimeTempDirError, RuntimeTempScopeProblem, StartupCoordinator, StartupPhaseFailurePolicy,
@@ -100,7 +101,9 @@ async fn startup_coordinator_runs_required_phases_in_order() {
             Ok(())
         });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(!report.has_failures());
     assert!(!report.aborted());
@@ -133,7 +136,9 @@ async fn startup_coordinator_aborts_after_required_failure() {
             Ok(())
         });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(report.has_failures());
     assert!(report.aborted());
@@ -164,7 +169,9 @@ async fn startup_coordinator_continues_after_optional_failure() {
             Ok(())
         });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(report.has_failures());
     assert!(!report.aborted());
@@ -184,7 +191,9 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
         panic!("startup hook failed")
     });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(report.aborted());
     assert!(
@@ -192,5 +201,191 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
             .status
             .error()
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<PhasePanicked>)
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_run_future_aborts_the_running_phase_task() {
+    struct MarkDrop(Arc<AtomicBool>);
+    impl Drop for MarkDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let mut coordinator = StartupCoordinator::default();
+    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, {
+        let dropped = Arc::clone(&dropped);
+        let entered = Arc::clone(&entered);
+        move || {
+            let guard = MarkDrop(Arc::clone(&dropped));
+            let entered = Arc::clone(&entered);
+            async move {
+                let _guard = guard;
+                entered.notify_one();
+                std::future::pending::<Result<(), crate::PhaseError>>().await
+            }
+        }
+    });
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let mut run_future = Box::pin(coordinator.run(&shutdown));
+    tokio::select! {
+        () = entered.notified() => {}
+        report = run_future.as_mut() => panic!("run finished before the phase hung: {report:?}"),
+    }
+    // Drop the polled run future: the spawned phase task must be aborted, not detached.
+    drop(run_future);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while !dropped.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dropping the run future aborts the running phase task");
+}
+
+#[tokio::test]
+async fn a_pre_cancelled_token_skips_phase_constructors() {
+    let constructed = Arc::new(AtomicBool::new(false));
+    let mut coordinator = StartupCoordinator::default();
+    coordinator.phase("constructs", StartupPhaseFailurePolicy::Required, {
+        let constructed = Arc::clone(&constructed);
+        move || {
+            constructed.store(true, Ordering::SeqCst);
+            async { Ok(()) }
+        }
+    });
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    shutdown.cancel();
+
+    let report = coordinator.run(&shutdown).await;
+
+    assert!(report.was_cancelled());
+    assert!(report.phases.is_empty());
+    assert!(
+        !constructed.load(Ordering::SeqCst),
+        "a cancelled startup must not call the next phase constructor"
+    );
+}
+
+#[tokio::test]
+async fn a_completed_future_destructor_panic_follows_the_phase_failure_policy() {
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("destructor panic after the phase completed");
+        }
+    }
+    struct CompletesHoldingGuard {
+        _guard: PanicOnDrop,
+    }
+    impl std::future::Future for CompletesHoldingGuard {
+        type Output = Result<(), crate::PhaseError>;
+        fn poll(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Self::Output> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    let mut optional = StartupCoordinator::default();
+    optional
+        .phase("optional", StartupPhaseFailurePolicy::Optional, || {
+            CompletesHoldingGuard {
+                _guard: PanicOnDrop,
+            }
+        })
+        .phase("next", StartupPhaseFailurePolicy::Required, || async {
+            Ok(())
+        });
+    let report = optional
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
+    assert!(!report.was_cancelled());
+    assert!(!report.aborted());
+    assert_eq!(report.phases.len(), 2);
+    assert!(matches!(
+        &report.phases[0].status,
+        StartupPhaseStatus::SkippedAfterFailure(error)
+            if error.as_ref().is::<PhasePanicked>()
+    ));
+    assert!(report.phases[1].status.is_success());
+
+    let mut required = StartupCoordinator::default();
+    required.phase("required", StartupPhaseFailurePolicy::Required, || {
+        CompletesHoldingGuard {
+            _guard: PanicOnDrop,
+        }
+    });
+    let report = required
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
+    assert!(!report.was_cancelled());
+    assert!(report.aborted());
+    assert!(matches!(
+        &report.phases[0].status,
+        StartupPhaseStatus::Failed(error) if error.as_ref().is::<PhasePanicked>()
+    ));
+}
+
+#[tokio::test]
+async fn cancellation_isolates_a_phase_destructor_panic() {
+    // The phase future owns a guard that panics when dropped: when the cancellation
+    // drops the hung future, the destructor panic must stay isolated in the phase task
+    // instead of unwinding through the coordinator and skipping component cleanup. The
+    // trigger cancels only after the phase signalled that it is hung inside the
+    // coordinator's select, so the drop path is deterministic.
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("destructor panic while the cancellation drops the phase");
+        }
+    }
+
+    let hang_opened = Arc::new(tokio::sync::Notify::new());
+    let cancel_now = Arc::new(tokio::sync::Notify::new());
+    let mut coordinator = StartupCoordinator::default();
+    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, {
+        let hang_opened = Arc::clone(&hang_opened);
+        let cancel_now = Arc::clone(&cancel_now);
+        move || {
+            let guard = PanicOnDrop;
+            let hang_opened = Arc::clone(&hang_opened);
+            let cancel_now = Arc::clone(&cancel_now);
+            async move {
+                // Owned by the future: the guard only panics when the cancellation
+                // drops the hung future inside the phase task.
+                let _alive = guard;
+                hang_opened.notify_one();
+                cancel_now.notified().await;
+                std::future::pending::<Result<(), crate::PhaseError>>().await
+            }
+        }
+    });
+
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    tokio::spawn({
+        let hang_opened = Arc::clone(&hang_opened);
+        let cancel_now = Arc::clone(&cancel_now);
+        let shutdown = shutdown.clone();
+        async move {
+            hang_opened.notified().await;
+            shutdown.cancel();
+            cancel_now.notify_waiters();
+        }
+    });
+
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        coordinator.run(&shutdown),
+    )
+    .await
+    .expect("the coordinator should survive the destructor panic and finish");
+    assert!(report.was_cancelled());
+    assert!(
+        !report.phases.iter().any(|phase| phase.name == "hangs"),
+        "the hung phase never completed and never entered the report"
     );
 }

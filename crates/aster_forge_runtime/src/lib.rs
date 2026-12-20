@@ -45,6 +45,7 @@ mod lifecycle;
 mod phase;
 mod shutdown;
 mod startup;
+mod takeover;
 
 pub use buffered::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,

@@ -47,7 +47,9 @@ async fn startup_phase_spans_frame_the_phase_and_its_lines() {
         .startup("metrics", StartupPhaseFailurePolicy::Optional, || async {
             Err("exporter unavailable".into())
         });
-    let report = logs.capture_future(registry.startup()).await;
+    let report = logs
+        .capture_future(registry.startup(&tokio_util::sync::CancellationToken::new()))
+        .await;
     assert!(!report.aborted());
 
     let events = logs.events();
@@ -91,7 +93,9 @@ async fn a_required_phase_failure_is_logged_once_at_error() {
         StartupPhaseFailurePolicy::Required,
         || async { Err("database unavailable".into()) },
     );
-    let report = logs.capture_future(registry.startup()).await;
+    let report = logs
+        .capture_future(registry.startup(&tokio_util::sync::CancellationToken::new()))
+        .await;
     assert!(report.aborted());
     let errors = logs
         .events()

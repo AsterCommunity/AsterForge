@@ -297,13 +297,15 @@ impl SignalListeners {
 }
 
 /// Spawns a task that waits for a termination signal on `listeners`, cancels
-/// `shutdown_token`, and then runs `on_signal`.
+/// `shutdown_token`, and then runs `on_signal` when the takeover gate says a service
+/// exists for it to stop.
 ///
 /// This keeps product entrypoints from duplicating the same signal-listener
 /// task while leaving the actual server stop primitive product-specific.
 pub(crate) fn spawn_termination_signal_handler<F, Fut>(
     listeners: SignalListeners,
     shutdown_token: CancellationToken,
+    gate: std::sync::Arc<crate::takeover::TakeoverGate>,
     on_signal: F,
 ) -> JoinHandle<()>
 where
@@ -317,8 +319,20 @@ where
                 "shutdown signal listener failed"
             );
         }
+        if !gate.note_signal() {
+            // The runtime already decided the service ended without a signal and aborts
+            // this idle handler; it must not start a stop hook nobody will await.
+            return;
+        }
         shutdown_token.cancel();
-        on_signal().await;
+        // The product stop hook only runs for a service that exists: a signal during
+        // startup cancels startup, and there is nothing for the hook to stop. A signal
+        // racing the takeover waits for the runtime's decision, so neither running the
+        // hook for a service that never exists nor skipping it for one that does is
+        // lost (#912).
+        if gate.decide().await {
+            on_signal().await;
+        }
     })
 }
 

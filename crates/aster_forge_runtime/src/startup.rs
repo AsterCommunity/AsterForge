@@ -12,6 +12,8 @@ use aster_forge_logging::Instrument as _;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use futures::FutureExt;
 
+use tokio_util::sync::CancellationToken;
+
 use crate::{PhaseError, PhasePanicked};
 
 type StartupFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
@@ -171,6 +173,20 @@ impl StartupPhaseStatus {
     }
 }
 
+/// Maps one phase result to its report status under the phase's failure policy.
+fn phase_status(
+    policy: StartupPhaseFailurePolicy,
+    result: Result<(), PhaseError>,
+) -> StartupPhaseStatus {
+    match result {
+        Ok(()) => StartupPhaseStatus::Succeeded,
+        Err(error) if policy == StartupPhaseFailurePolicy::Optional => {
+            StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
+        }
+        Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
+    }
+}
+
 /// Report for one executed startup phase.
 #[derive(Debug, Clone)]
 pub struct StartupPhaseReport {
@@ -189,6 +205,8 @@ pub struct StartupPhaseReport {
 pub struct StartupReport {
     /// Phase reports in execution order.
     pub phases: Vec<StartupPhaseReport>,
+    /// Whether a termination signal cancelled startup before all phases ran.
+    cancelled: bool,
 }
 
 /// Logs a phase's status inside its `startup_phase` span, which carries the phase name.
@@ -219,7 +237,21 @@ impl StartupReport {
     /// Returns a report from phase entries.
     #[must_use]
     pub fn new(phases: Vec<StartupPhaseReport>) -> Self {
-        Self { phases }
+        Self {
+            phases,
+            cancelled: false,
+        }
+    }
+
+    /// Marks the report: a termination signal cancelled startup before all phases ran.
+    pub(crate) fn mark_cancelled(&mut self) {
+        self.cancelled = true;
+    }
+
+    /// Returns whether a termination signal cancelled startup before all phases ran.
+    #[must_use]
+    pub fn was_cancelled(&self) -> bool {
+        self.cancelled
     }
 
     /// Returns whether startup was aborted by a required phase failure.
@@ -253,6 +285,15 @@ struct RegisteredStartupPhase {
     name: &'static str,
     failure_policy: StartupPhaseFailurePolicy,
     phase: Box<StartupPhaseFn>,
+}
+
+/// Aborts a phase task when the startup loop drops its handle before joining it.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Ordered startup phase coordinator.
@@ -296,31 +337,92 @@ impl StartupCoordinator {
     /// the report while later phases continue.
     /// Callback construction and polling panics follow the same required/optional policy. This
     /// lets the runtime clean up components that started before a product startup hook panicked.
-    pub(crate) async fn run(&mut self) -> StartupReport {
+    pub(crate) async fn run(&mut self, shutdown: &CancellationToken) -> StartupReport {
         let mut reports = Vec::with_capacity(self.phases.len());
+        let mut cancelled = false;
 
         for phase in &mut self.phases {
-            let span = startup_phase_span(phase.name, phase.failure_policy);
-            let (status, duration) = async {
-                aster_forge_logging::debug!("starting startup phase");
-                let started_at = Instant::now();
-                let result = AssertUnwindSafe(async { (phase.phase)().await })
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(|_| Err(PhasePanicked.into()));
-                let duration = started_at.elapsed();
-                let status = match result {
-                    Ok(()) => StartupPhaseStatus::Succeeded,
-                    Err(error) if phase.failure_policy == StartupPhaseFailurePolicy::Optional => {
-                        StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
-                    }
-                    Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
-                };
-                log_startup_phase_status(duration, &status);
-                (status, duration)
+            // Cancellation before a phase starts must not run its constructor: construction
+            // can have side effects that an absent phase report would hide.
+            if shutdown.is_cancelled() {
+                cancelled = true;
+                break;
             }
-            .instrument(span)
-            .await;
+            let span = startup_phase_span(phase.name, phase.failure_policy);
+            // A termination signal interrupts a hung phase mid-await: the phase future is
+            // dropped, the phase and everything after it stay absent from the report (the
+            // shutdown phases tolerate phases that never ran), and the caller sees the
+            // cancelled marker. The phase runs in its own task so a destructor panic —
+            // including the one from dropping a hung future on cancellation — stays
+            // isolated in that task instead of unwinding through `run` and skipping
+            // component cleanup. The task races the same token and returns on
+            // cancellation itself, so a cancelled startup runs no later phase.
+            let prepared = std::panic::catch_unwind(AssertUnwindSafe(|| (phase.phase)()));
+            let future: Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>> =
+                match prepared {
+                    Ok(future) => future,
+                    Err(_) => Box::pin(std::future::ready(Err(PhasePanicked.into()))),
+                };
+            let policy = phase.failure_policy;
+            // A dropped `run` future (for example a caller abandoning startup) must not leave
+            // the phase task detached and running: abort it when the handle drops. Aborting
+            // drops the future inside the task, where the task's own catch_unwind isolates a
+            // destructor panic the same way cancellation does.
+            let joined = tokio::spawn({
+                let shutdown = shutdown.clone();
+                async move {
+                    aster_forge_logging::debug!("starting startup phase");
+                    let started_at = Instant::now();
+                    // The owning async block drops the future inside the catch_unwind
+                    // boundary, so a destructor panic after completion is a phase panic
+                    // rather than a task panic.
+                    #[expect(
+                        clippy::redundant_async_block,
+                        reason = "the owning async block drops the phase future inside catch_unwind"
+                    )]
+                    let outcome = tokio::select! {
+                        biased;
+                        () = shutdown.cancelled() => None,
+                        result = AssertUnwindSafe(async move { future.await })
+                            .catch_unwind() => Some(match result {
+                                Ok(result) => result,
+                                Err(_) => Err(PhasePanicked.into()),
+                            }),
+                    };
+                    let result = outcome?;
+                    let duration = started_at.elapsed();
+                    let status = phase_status(policy, result);
+                    log_startup_phase_status(duration, &status);
+                    Some((status, duration))
+                }
+                .with_current_dispatch()
+                .instrument(span)
+            });
+            // The task is joined below or aborted on cancellation; a drop of this future
+            // before either must not leave it running detached.
+            let abort_on_drop = AbortOnDrop(joined.abort_handle());
+            let stepped = tokio::select! {
+                biased;
+                // The abort guard cancels the task when this future is dropped; a cancellation
+                // that won inside the task, including a destructor panic of the future it
+                // dropped, is still a cancelled startup.
+                () = shutdown.cancelled() => None,
+                joined = joined => match joined {
+                    Ok(step) => step,
+                    Err(_) if shutdown.is_cancelled() => None,
+                    // The task panicked outside the phase's catch_unwind: a phase panic,
+                    // not a cancellation.
+                    Err(_) => Some((
+                        phase_status(policy, Err(PhasePanicked.into())),
+                        Duration::ZERO,
+                    )),
+                },
+            };
+            drop(abort_on_drop);
+            let Some((status, duration)) = stepped else {
+                cancelled = true;
+                break;
+            };
 
             let should_abort = matches!(status, StartupPhaseStatus::Failed(_));
             reports.push(StartupPhaseReport {
@@ -334,7 +436,11 @@ impl StartupCoordinator {
             }
         }
 
-        StartupReport::new(reports)
+        let mut report = StartupReport::new(reports);
+        if cancelled {
+            report.mark_cancelled();
+        }
+        report
     }
 }
 
