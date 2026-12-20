@@ -350,6 +350,7 @@ fn assert_wire(case: Case, calls: &Calls, wire: &Wire) {
                     assert_eq!(*rejections, vec![CorsRejection::OriginNotAllowed]);
                     StatusCode::INTERNAL_SERVER_ERROR
                 }
+                CorsMiddlewareErrorKind::InvalidPolicy => StatusCode::INTERNAL_SERVER_ERROR,
             };
             assert_eq!(wire.status, status);
             assert_eq!(wire.body, format!("{kind:?}").as_bytes());
@@ -377,7 +378,8 @@ async fn axum_wire(case: Case) -> Wire {
             errors.errors.lock().unwrap().push(error.kind());
             let status = match error.kind() {
                 CorsMiddlewareErrorKind::InvalidRequest => StatusCode::BAD_REQUEST,
-                CorsMiddlewareErrorKind::InvalidResponse => StatusCode::INTERNAL_SERVER_ERROR,
+                CorsMiddlewareErrorKind::InvalidResponse
+                | CorsMiddlewareErrorKind::InvalidPolicy => StatusCode::INTERNAL_SERVER_ERROR,
             };
             (status, format!("{:?}", error.kind())).into_response()
         },
@@ -450,7 +452,8 @@ async fn actix_wire(case: Case) -> Wire {
                 CorsMiddlewareErrorKind::InvalidRequest => {
                     actix_web::error::ErrorBadRequest(format!("{:?}", error.kind()))
                 }
-                CorsMiddlewareErrorKind::InvalidResponse => {
+                CorsMiddlewareErrorKind::InvalidResponse
+                | CorsMiddlewareErrorKind::InvalidPolicy => {
                     actix_web::error::ErrorInternalServerError(format!("{:?}", error.kind()))
                 }
             }

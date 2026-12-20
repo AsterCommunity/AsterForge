@@ -144,6 +144,10 @@ pub(crate) fn apply_origin_headers(
     policy: &RuntimeCorsPolicy,
     origin: &str,
 ) -> Result<(), CorsMiddlewareError> {
+    // Every CORS grant, preflight and actual, flows through here: an invalid policy fails
+    // closed (no grant headers, the error to the product's mapper), whatever its resolver
+    // handed out. `validate` is also the product's fail-fast check at configuration parse.
+    policy.validate()?;
     if !headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN) {
         let value = if policy.sends_wildcard_origin() {
             HeaderValue::from_static("*")

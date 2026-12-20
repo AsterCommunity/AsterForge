@@ -30,7 +30,8 @@ fn config(policy: RuntimeCorsPolicy) -> RuntimeCorsConfig {
         |error| {
             let status = match error.kind() {
                 CorsMiddlewareErrorKind::InvalidRequest => StatusCode::BAD_REQUEST,
-                CorsMiddlewareErrorKind::InvalidResponse => StatusCode::INTERNAL_SERVER_ERROR,
+                CorsMiddlewareErrorKind::InvalidResponse
+                | CorsMiddlewareErrorKind::InvalidPolicy => StatusCode::INTERNAL_SERVER_ERROR,
             };
             (status, format!("{:?}", error.kind())).into_response()
         },
@@ -155,38 +156,70 @@ async fn preflight_and_actual_requests_deny_disallowed_origins_methods_or_header
     assert!(!logs.text().contains("x-secret"));
 }
 
+/// `Any` without credentials stays legal: the wildcard grant, no credentials header.
 #[tokio::test]
-async fn actual_requests_reflect_credentials_or_use_wildcard_without_credentials() {
-    for credentials in [false, true] {
-        let response = send(
-            app(config(RuntimeCorsPolicy {
-                allow_credentials: credentials,
-                ..policy(CorsAllowedOrigins::Any)
-            })),
-            request("GET", "https://panel.example.com"),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
-            if credentials {
-                "https://panel.example.com"
-            } else {
-                "*"
-            }
-        );
-        assert_eq!(
-            response
-                .headers()
-                .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
-            credentials
-        );
-        assert_eq!(
-            response.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS],
-            "x-request-id, content-length"
-        );
-        assert_eq!(body(response).await, "called");
+async fn any_origin_without_credentials_sends_the_wildcard() {
+    let response = send(
+        app(config(policy(CorsAllowedOrigins::Any))),
+        request("GET", "https://panel.example.com"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+    );
+    assert_eq!(
+        response.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS],
+        "x-request-id, content-length"
+    );
+    assert_eq!(body(response).await, "called");
+}
+
+/// `Any` with credentials is an invalid policy, rejected fail-closed: no CORS grant headers
+/// reach the browser, the error goes to the mapper as `InvalidPolicy`. A listed origin with
+/// credentials keeps reflecting (see the preflight test above).
+#[tokio::test]
+async fn any_origin_with_credentials_is_an_invalid_policy() {
+    let invalid = || {
+        app(config(RuntimeCorsPolicy {
+            allow_credentials: true,
+            ..policy(CorsAllowedOrigins::Any)
+        }))
+    };
+    for builder in [
+        request("GET", "https://panel.example.com"),
+        request("OPTIONS", "https://panel.example.com")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET"),
+    ] {
+        let response = send(invalid(), builder).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body(response).await, "InvalidPolicy");
+        for name in [
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        ] {
+            assert!(
+                !response.headers().contains_key(name),
+                "{name}: {response:?}"
+            );
+        }
     }
+    // The policy validator refuses the same combination for configuration parsing.
+    let error = RuntimeCorsPolicy {
+        allow_credentials: true,
+        ..policy(CorsAllowedOrigins::Any)
+    }
+    .validate()
+    .expect_err("the combination is invalid");
+    assert_eq!(error.kind(), CorsMiddlewareErrorKind::InvalidPolicy);
+    assert_eq!(
+        error.to_string(),
+        "the runtime CORS policy allows any origin with credentials"
+    );
 }
 
 #[tokio::test]

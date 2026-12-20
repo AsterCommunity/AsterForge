@@ -91,7 +91,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - `from_fn_with_state(config, handler)` 的 `State` 是该中间件的配置，独立于产品 Router 的 `State<AppState>`。resolver 可以捕获 `Arc<AppState>`，按请求读取最新 snapshot。
 - Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → client address → request ID → security headers → CORS → IP limit → handler。短路响应仍经过外层 request ID、安全头和 metrics。
 - 需要从 extensions 读取产品状态或 recorder 时，把 `Extension(...)` 放在相应 middleware 外层。metrics 从 `SharedMetricsRecorder` extension 读取 recorder；缺失或 disabled 时透传。使用 `Router::layer` 可以同时统计 fallback 请求；matched pattern 优先，未知路径使用低基数标签。
-- `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` + credentials 会反射具体 origin，不发送 `*`。
+- `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` 只能与 `allow_credentials = false` 组合（发送 `*`）：`Any` + credentials 是无效策略，`RuntimeCorsPolicy::validate` 在解析配置时以 `InvalidPolicy` 拒绝它，引擎在请求路径上也不再发放任何 CORS 头（错误交给 `map_error`，5xx），任何 Origin 都不会被反射携带 credentials。
 - 同源放行只看策略的 `public_origins`（产品配置的公开地址，`PublicSiteOrigins::contains`，默认端口等于不写）：从不和请求自己的 `Host` 或 `RequestOrigin` 比较（DNS rebinding 的页面能让 `Origin` 和 `Host` 一致），没配置公开地址时没有同源放行，由策略决定。
 - CORS policy 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CORS 校验错误交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - `client_ip::axum::client_address` 从 `ConnectInfo<SocketAddr>` 读 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。IP 限流按它存下的 `ClientAddress` 计数（见下文 Client address），没装这个中间件时 IP 限流回 500。
@@ -485,10 +485,11 @@ Forge 负责产品无关的 Actix CORS 机械行为：
 - 可选的额外 origin scheme 解析规则；这只扩展语法，最终仍需精确 origin 白名单匹配。
 - `CorsMiddlewareError` 到产品错误类型的映射。
 
-`CorsMiddlewareErrorKind` 区分两类边界：
+`CorsMiddlewareErrorKind` 区分三类边界：
 
 - `InvalidRequest`：客户端传入了非法 `Origin` 或 preflight header，通常映射为产品的 `400` validation error。
 - `InvalidResponse`：下游响应或 middleware 生成的 header 无法序列化，通常映射为产品的 `500` internal error。
+- `InvalidPolicy`：运行时 CORS 策略本身无效（`Any` + `allow_credentials = true`）。请求不会带任何 CORS grant 头，错误照 `InvalidResponse` 映射为 `500`：这是配置问题，不是客户端错误。产品应在解析配置时调用 `RuntimeCorsPolicy::validate` 提前拒绝同一组合。
 
 这样产品可以保留稳定错误码，而不需要根据错误字符串猜测来源。
 
@@ -515,7 +516,8 @@ fn runtime_cors() -> RuntimeCors {
                     CorsMiddlewareErrorKind::InvalidRequest => {
                         AsterError::validation_error(error.message()).into()
                     }
-                    CorsMiddlewareErrorKind::InvalidResponse => {
+                    CorsMiddlewareErrorKind::InvalidResponse
+                    | CorsMiddlewareErrorKind::InvalidPolicy => {
                         AsterError::internal_error(error.message()).into()
                     }
                 }
