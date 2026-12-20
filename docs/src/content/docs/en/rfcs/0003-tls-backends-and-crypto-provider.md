@@ -13,9 +13,9 @@ title: "RFC 0003: TLS backends and the rustls crypto provider"
 
 ## Summary
 
-A Forge crate that wraps a TLS library is a **driver crate**: `aster_forge_http` (reqwest), `aster_forge_mail` (lettre), `aster_forge_db` (sqlx through sea-orm) and `aster_forge_redis` (redis-rs). Each driver crate **chooses its TLS backend at compile time**, exactly one of `rustls-aws-lc-rs`, `rustls-ring` or `native-tls`. Two in the same crate are a `compile_error!`; different crates may choose different backends. Nothing is chosen at runtime.
+A Forge crate that wraps a TLS library is a **driver crate**: `aster_forge_http` (reqwest), `aster_forge_mail` (lettre), `aster_forge_db` (sqlx through sea-orm) and `aster_forge_redis` (redis-rs). Each driver crate **chooses its TLS backend at compile time**, at most one of `rustls-aws-lc-rs` (the default) or `native-tls`. Two in the same crate are a `compile_error!`; different crates may choose different backends. Nothing is chosen at runtime. `rustls-ring` was a third choice until the 2026-12-08 [Amendment: ring removed](#amendment-2026-12-08-ring-removed) removed it, after rustls deprecated the provider.
 
-The rustls **crypto provider** (aws-lc-rs or ring) must be the same across the whole product. A new L0 crate, `aster_forge_tls`, makes the providers mutually exclusive at compile time. **aws-lc-rs is the default, and it is what AsterCommunity products use.** ring stays supported for compatibility, for other projects that depend on Forge.
+The rustls **crypto provider** is aws-lc-rs, the same across the whole product. The L0 crate `aster_forge_tls` fails the build at compile time when any dependency enables a second provider on rustls directly. **aws-lc-rs is the default, and it is what AsterCommunity products use**; the former ring option is gone, as that amendment records, and is no longer a choice anywhere in Forge.
 
 Intermediate crates (external_auth, metrics, cache, events, config, audit and others) never choose TLS for the product. Only the product chooses.
 

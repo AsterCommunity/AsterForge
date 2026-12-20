@@ -13,9 +13,9 @@ title: "RFC 0003：TLS 后端与 rustls 加密实现"
 
 ## 摘要
 
-Forge 中凡是包装了 TLS 库的 crate，我们称为**驱动 crate**，包括 `aster_forge_http`（reqwest）、`aster_forge_mail`（lettre）、`aster_forge_db`（sqlx，经 sea-orm）和 `aster_forge_redis`（redis-rs）。每个驱动 crate **在编译期自己选择** TLS 后端，三选一：`rustls-aws-lc-rs`、`rustls-ring`、`native-tls`。同一个 crate 开了两个就报 `compile_error!`；不同的 crate 可以选不同的后端。运行时没有任何选择。
+Forge 中凡是包装了 TLS 库的 crate，我们称为**驱动 crate**，包括 `aster_forge_http`（reqwest）、`aster_forge_mail`（lettre）、`aster_forge_db`（sqlx，经 sea-orm）和 `aster_forge_redis`（redis-rs）。每个驱动 crate **在编译期自己选择** TLS 后端，至多选一个：`rustls-aws-lc-rs`（默认）或 `native-tls`。同一个 crate 开了两个就报 `compile_error!`；不同的 crate 可以选不同的后端。运行时没有任何选择。`rustls-ring` 曾是第三个选项，rustls 弃用该 provider 后，2026-12-08 的「修订（2026-12-08）：移除 ring」将其删除。
 
-rustls 的**加密实现**（aws-lc-rs 或 ring）在整个产品内必须统一，由一个新的 L0 crate `aster_forge_tls` 在编译期保证互斥。**默认、也是 AsterCommunity 产品使用的加密实现是 aws-lc-rs**；ring 只作为兼容选项保留，留给其他依赖 Forge 的项目。
+rustls 的**加密实现**是 aws-lc-rs，并在整个产品内保持统一；L0 crate `aster_forge_tls` 在编译期检查，任何依赖直接给 rustls 打开第二个 provider 都会让构建失败。**默认、也是 AsterCommunity 产品使用的加密实现是 aws-lc-rs**；曾经的 ring 选项已随上述修订删除，Forge 中不再可选。
 
 中间 crate（external_auth、metrics、cache、events、config、audit 等）一律不替产品选 TLS，只有产品能选。
 
