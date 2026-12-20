@@ -20,6 +20,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
+mod byte_deletes;
 mod circuit;
 mod deferred_gcra;
 mod fallback;
