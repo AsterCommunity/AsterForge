@@ -319,6 +319,7 @@ where
                 "shutdown signal listener failed"
             );
         }
+        gate.note_signal();
         shutdown_token.cancel();
         // The product stop hook only runs for a service that exists: a signal during
         // startup cancels startup, and there is nothing for the hook to stop. A signal

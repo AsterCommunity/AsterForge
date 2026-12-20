@@ -7,7 +7,7 @@
 //! runs or skips the hook, so neither outcome is lost.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Startup is still running; no decision has been made.
 const UNDECIDED: u8 = 0;
@@ -26,6 +26,7 @@ const ABANDONED: u8 = 3;
 /// state is still undecided, it waits for the runtime's decision instead of guessing.
 pub(crate) struct TakeoverGate {
     state: AtomicU8,
+    signal: AtomicBool,
     notify: tokio::sync::Notify,
 }
 
@@ -33,8 +34,20 @@ impl TakeoverGate {
     pub(crate) fn new() -> Self {
         Self {
             state: AtomicU8::new(UNDECIDED),
+            signal: AtomicBool::new(false),
             notify: tokio::sync::Notify::new(),
         }
+    }
+
+    /// The signal handler woke for a termination trigger. The runtime must let the handler
+    /// finish its decision and stop hook instead of aborting it mid-handover.
+    pub(crate) fn note_signal(&self) {
+        self.signal.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns whether the signal handler woke for a termination trigger.
+    pub(crate) fn saw_signal(&self) -> bool {
+        self.signal.load(Ordering::SeqCst)
     }
 
     /// The startup report was a success and the runtime is about to await the service: a

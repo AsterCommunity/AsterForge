@@ -5,7 +5,7 @@
 )]
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{
     RuntimeTempDirError, RuntimeTempScopeProblem, StartupCoordinator, StartupPhaseFailurePolicy,
@@ -202,6 +202,91 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
             .error()
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<PhasePanicked>)
     );
+}
+
+#[tokio::test]
+async fn a_pre_cancelled_token_skips_phase_constructors() {
+    let constructed = Arc::new(AtomicBool::new(false));
+    let mut coordinator = StartupCoordinator::default();
+    coordinator.phase("constructs", StartupPhaseFailurePolicy::Required, {
+        let constructed = Arc::clone(&constructed);
+        move || {
+            constructed.store(true, Ordering::SeqCst);
+            async { Ok(()) }
+        }
+    });
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    shutdown.cancel();
+
+    let report = coordinator.run(&shutdown).await;
+
+    assert!(report.was_cancelled());
+    assert!(report.phases.is_empty());
+    assert!(
+        !constructed.load(Ordering::SeqCst),
+        "a cancelled startup must not call the next phase constructor"
+    );
+}
+
+#[tokio::test]
+async fn a_completed_future_destructor_panic_follows_the_phase_failure_policy() {
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("destructor panic after the phase completed");
+        }
+    }
+    struct CompletesHoldingGuard {
+        _guard: PanicOnDrop,
+    }
+    impl std::future::Future for CompletesHoldingGuard {
+        type Output = Result<(), crate::PhaseError>;
+        fn poll(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Self::Output> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    let mut optional = StartupCoordinator::default();
+    optional
+        .phase("optional", StartupPhaseFailurePolicy::Optional, || {
+            CompletesHoldingGuard {
+                _guard: PanicOnDrop,
+            }
+        })
+        .phase("next", StartupPhaseFailurePolicy::Required, || async {
+            Ok(())
+        });
+    let report = optional
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
+    assert!(!report.was_cancelled());
+    assert!(!report.aborted());
+    assert_eq!(report.phases.len(), 2);
+    assert!(matches!(
+        &report.phases[0].status,
+        StartupPhaseStatus::SkippedAfterFailure(error)
+            if error.as_ref().is::<PhasePanicked>()
+    ));
+    assert!(report.phases[1].status.is_success());
+
+    let mut required = StartupCoordinator::default();
+    required.phase("required", StartupPhaseFailurePolicy::Required, || {
+        CompletesHoldingGuard {
+            _guard: PanicOnDrop,
+        }
+    });
+    let report = required
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
+    assert!(!report.was_cancelled());
+    assert!(report.aborted());
+    assert!(matches!(
+        &report.phases[0].status,
+        StartupPhaseStatus::Failed(error) if error.as_ref().is::<PhasePanicked>()
+    ));
 }
 
 #[tokio::test]

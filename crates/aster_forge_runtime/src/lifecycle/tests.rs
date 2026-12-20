@@ -390,7 +390,35 @@ fn shutdown_resource_component_registers_dependencies_and_shutdown() {
 async fn completed_panicking_signal_listener_is_joined_and_logged() {
     let task = tokio::spawn(async { panic!("signal callback failed") });
     tokio::task::yield_now().await;
-    super::RuntimeSignalTask(task).cancel_and_join().await;
+    super::RuntimeSignalTask::new(task, Arc::new(crate::takeover::TakeoverGate::new()))
+        .cancel_and_join()
+        .await;
+}
+
+#[tokio::test]
+async fn a_raced_signal_finishes_the_stop_hook_decision_before_the_handler_joins() {
+    let gate = Arc::new(crate::takeover::TakeoverGate::new());
+    gate.note_signal();
+    let hook_ran = Arc::new(AtomicBool::new(false));
+    let task = tokio::spawn({
+        let gate = Arc::clone(&gate);
+        let hook_ran = Arc::clone(&hook_ran);
+        async move {
+            if gate.decide().await {
+                hook_ran.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+    // Let the handler park on the undecided gate before the runtime decides it.
+    tokio::task::yield_now().await;
+    gate.mark_taken_over();
+    super::RuntimeSignalTask::new(task, gate)
+        .cancel_and_join()
+        .await;
+    assert!(
+        hook_ran.load(Ordering::SeqCst),
+        "a signal racing the takeover must run the stop hook before the handler is joined"
+    );
 }
 
 /// An environment that refuses signal handlers fails the run with `SignalInstall` before
@@ -436,12 +464,13 @@ mod shutdown_contracts;
 
 /// Registers the cancellation probe: "first" completes its startup (recording
 /// `first_started`) and registers its cleanup (recording `first_shutdown`), while "second"
-/// hangs forever in its startup phase.
+/// starts its startup phase (recording `second_started`) and hangs forever.
 fn hang_in_second_startup_phase(
     events: &Arc<std::sync::Mutex<Vec<&'static str>>>,
 ) -> impl FnOnce(&mut RuntimeComponentRegistry) + use<> {
     let started = Arc::clone(events);
     let closed = Arc::clone(events);
+    let second_started = Arc::clone(events);
     move |registry: &mut RuntimeComponentRegistry| {
         registry
             .component("first")
@@ -470,7 +499,13 @@ fn hang_in_second_startup_phase(
             .startup(
                 "second_connect",
                 crate::StartupPhaseFailurePolicy::Required,
-                std::future::pending::<Result<(), crate::PhaseError>>,
+                move || {
+                    let second_started = Arc::clone(&second_started);
+                    async move {
+                        second_started.lock().unwrap().push("second_started");
+                        std::future::pending::<Result<(), crate::PhaseError>>().await
+                    }
+                },
             );
     }
 }
@@ -508,12 +543,12 @@ async fn startup_cancellation_returns_startupcancelled_and_cleans_up_completed_p
     });
 
     timeout(Duration::from_secs(1), async {
-        while events.lock().unwrap().is_empty() {
+        while !events.lock().unwrap().contains(&"second_started") {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("the first startup phase should run before the cancellation");
+    .expect("the second startup phase should start before the cancellation");
 
     cancel_for_test.cancel();
 
@@ -554,7 +589,7 @@ async fn startup_cancellation_returns_startupcancelled_and_cleans_up_completed_p
     );
     assert_eq!(
         events.lock().unwrap().as_slice(),
-        ["first_started", "first_shutdown"],
+        ["first_started", "second_started", "first_shutdown"],
         "the completed phase was cleaned up; the product stop hook and the hung phase never ran"
     );
 }

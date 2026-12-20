@@ -29,20 +29,31 @@ fn empty_runtime_hook() -> RuntimeHook {
 }
 
 /// Keeps the internal signal listener owned by its service run, including cancellation paths.
-struct RuntimeSignalTask(JoinHandle<()>);
+struct RuntimeSignalTask {
+    task: JoinHandle<()>,
+    gate: Arc<crate::takeover::TakeoverGate>,
+}
 
 impl Drop for RuntimeSignalTask {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
 impl RuntimeSignalTask {
+    fn new(task: JoinHandle<()>, gate: Arc<crate::takeover::TakeoverGate>) -> Self {
+        Self { task, gate }
+    }
+
     async fn cancel_and_join(mut self) {
-        // Once the service has stopped, its signal callback has no remaining stop work to own.
-        // Join cancellation before component cleanup can release the callback's dependencies.
-        self.0.abort();
-        if let Err(error) = (&mut self.0).await
+        // A received signal decides the takeover gate and may run the product stop hook:
+        // aborting here could drop the handler before it finishes that handover. Without a
+        // signal the handler only waits on the listener, so abort it; join either way before
+        // component cleanup can release the callback's dependencies.
+        if !self.gate.saw_signal() {
+            self.task.abort();
+        }
+        if let Err(error) = (&mut self.task).await
             && error.is_panic()
         {
             aster_forge_logging::error!(
@@ -314,8 +325,9 @@ pub enum AsterRuntimeError {
     /// A termination signal cancelled startup. Components that completed startup were
     /// cleaned up; phases that never ran were tolerated by the shutdown report.
     StartupCancelled {
-        /// Startup report: how far startup got before the signal arrived, including
-        /// phases that completed and the phase that was interrupted.
+        /// Startup report: how far startup got before the signal arrived. It keeps the
+        /// phases that completed before the cancellation; the interrupted phase and phases
+        /// that never ran are absent.
         startup_report: crate::StartupReport,
         /// Cleanup report: completed phases ran their cleanup, cancelled and never-run
         /// phases are tolerated.
@@ -465,12 +477,15 @@ where
         // Dropping a polled run future mid-startup never reaches a decision: the guard
         // abandons the gate so the signal handler does not wait for one.
         let _gate_guard = crate::takeover::TakeoverGuard::new(Arc::clone(&gate));
-        let signal_task = RuntimeSignalTask(spawn_termination_signal_handler(
-            listeners,
-            self.shutdown_token.clone(),
+        let signal_task = RuntimeSignalTask::new(
+            spawn_termination_signal_handler(
+                listeners,
+                self.shutdown_token.clone(),
+                Arc::clone(&gate),
+                self.stop_on_signal,
+            ),
             Arc::clone(&gate),
-            self.stop_on_signal,
-        ));
+        );
 
         let startup_report = self.registry.startup(&self.shutdown_token).await;
         if startup_report.was_cancelled() {
