@@ -108,7 +108,7 @@ impl BackgroundTaskComponent {
     ///
     /// A `config` whose budget is over 24 hours is refused: the consumer does not run, the
     /// component's required startup phase `task_consumer_config` fails, so the runtime does
-    /// not start, and none of the component's groups (its other consumers and [`spawn`]
+    /// not start, and none of the component's groups (its other consumers and `spawn`
     /// workers included) is spawned.
     ///
     /// Not for the mail outbox: `aster_forge_mail::MailOutboxConsumer` gets a runtime component
