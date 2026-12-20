@@ -45,6 +45,16 @@
 //! lock_with_behavior}` and sea-query's `SelectStatement` lock methods take no transaction and
 //! give no witness, so [`LockingSelect`] is the one way to lock a row of an entity.
 //!
+//! That key order covers writes. A multi-row locking read ([`LockingSelect::all_for_update`]
+//! and [`LockingSelect::all_for_share`]) takes its row locks in the order the database's
+//! execution plan visits the rows, which is not key order, so under concurrency it can wait in
+//! a cycle with a [`KeyOrdered`] writer, or with another read the plan orders differently. The
+//! database's deadlock detection breaks such a cycle: one side's statement fails with a
+//! deadlock, a transient locking conflict
+//! ([`crate::DatabaseErrorKind::is_transient_locking`]) that the caller may retry. `SQLite` is
+//! exempt — its single writer queues at `BEGIN IMMEDIATE`, and a locking read locks nothing by
+//! itself.
+//!
 //! # Witnesses
 //!
 //! What a statement locked is returned as a witness that borrows the transaction, so it can
