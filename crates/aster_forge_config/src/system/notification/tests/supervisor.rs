@@ -762,7 +762,14 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
         }
     })
     .await
-    .expect("the second reload must still reach the callback after the first panicked");
+    .unwrap_or_else(|_| {
+        panic!(
+            "the second reload must still reach the callback after the first panicked; \
+             reloads={:?}, logs={}",
+            reloads.load(Ordering::SeqCst),
+            logs.text()
+        )
+    });
     shutdown.cancel();
     timeout(Duration::from_secs(1), worker)
         .await
@@ -931,7 +938,14 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
         }
     })
     .await
-    .expect("the reload must still reach the callback after the observer panicked");
+    .unwrap_or_else(|_| {
+        panic!(
+            "the reload must still reach the callback after the observer panicked; \
+             reloads={:?}, logs={}",
+            reloads.load(Ordering::SeqCst),
+            logs.text()
+        )
+    });
     shutdown.cancel();
     timeout(Duration::from_secs(1), worker)
         .await
