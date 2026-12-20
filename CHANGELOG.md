@@ -2380,6 +2380,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   that wants only the model writes `.into_option().map(Locked::into_row)`. Product adoption:
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
+### Removed
+
+- **`aster_forge_api::deserialize_nullable_patch_option` (breaking, #896)** — the
+  `Option<NullablePatch<T>>` + `deserialize_with` shape was the unsafe half of the PATCH API:
+  serde's `Option` path intercepted an explicit JSON `null` before `NullablePatch`'s own
+  `Deserialize` ran, so a DTO field without the helper attribute silently turned "clear" into
+  "keep" (AsterYggdrasil#236 lost sixteen admin PATCH fields exactly that way). The one API is
+  the bare `NullablePatch<T>` field with `#[serde(default)]`: the omitted/null/value semantics
+  live in the type's `Deserialize` impl, and a missing `default` fails loudly on `{}` instead
+  of silently keeping the old value. Migrate `Option<NullablePatch<T>>` fields to the bare
+  type and match `NullablePatch::Null` / `NullablePatch::Value` (or `is_present()`) in the
+  service; re-exported from `aster_forge_api`'s root is only `NullablePatch` now.
+
 ### Changed
 
 - Upgrade `fuser` to 0.21.0 and `testcontainers` to 0.29 (with bollard 0.22), plus the
