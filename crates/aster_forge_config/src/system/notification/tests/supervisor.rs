@@ -759,7 +759,8 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
     shutdown.cancel();
     timeout(Duration::from_secs(1), worker)
         .await
-        .expect("worker should finish after shutdown");
+        .expect("worker should finish after shutdown")
+        .expect("worker should succeed");
 
     let text = logs.text();
     assert!(
@@ -833,7 +834,8 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
     shutdown.cancel();
     timeout(Duration::from_secs(1), worker)
         .await
-        .expect("worker should finish after shutdown");
+        .expect("worker should finish after shutdown")
+        .expect("worker should succeed");
 
     // WARN is edge-triggered per failure run: the first panic warns, the repeat is DEBUG.
     let events = logs.events();
@@ -919,7 +921,8 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     shutdown.cancel();
     timeout(Duration::from_secs(1), worker)
         .await
-        .expect("worker should finish after shutdown");
+        .expect("worker should finish after shutdown")
+        .expect("worker should succeed");
     let text = logs.text();
     assert!(text.contains("callback_panicked"), "{text}");
 }
