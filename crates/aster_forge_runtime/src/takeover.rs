@@ -7,7 +7,7 @@
 //! runs or skips the hook, so neither outcome is lost.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Startup is still running; no decision has been made.
 const UNDECIDED: u8 = 0;
@@ -18,15 +18,26 @@ const NO_SERVICE: u8 = 2;
 /// The polled `run` future was dropped mid-startup: nobody will decide, skip the hook.
 const ABANDONED: u8 = 3;
 
+/// Neither the signal handler nor the runtime has claimed the handler task yet.
+const HANDOVER_OPEN: u8 = 0;
+/// The runtime decided to abort the idle handler because no signal arrived.
+const HANDOVER_ABORTED: u8 = 1;
+/// The signal handler woke for a termination trigger; the runtime must not abort it.
+const HANDOVER_SIGNALED: u8 = 2;
+
 /// The handover gate shared by the runtime and the termination-signal handler.
 ///
 /// Every `run` path decides the gate right after the startup report is in: taken over on
 /// success, no service on cancellation, abort, or install failure. The signal handler
 /// cancels the shutdown token first and then calls [`TakeoverGate::decide`]; when the
 /// state is still undecided, it waits for the runtime's decision instead of guessing.
+///
+/// The `handover` word is a separate atomic decision so the runtime's "abort the idle
+/// handler" and the handler's "a signal arrived" cannot both win: the loser sees the
+/// other's claim instead of racing between a check and an abort.
 pub(crate) struct TakeoverGate {
     state: AtomicU8,
-    signal: AtomicBool,
+    handover: AtomicU8,
     notify: tokio::sync::Notify,
 }
 
@@ -34,20 +45,37 @@ impl TakeoverGate {
     pub(crate) fn new() -> Self {
         Self {
             state: AtomicU8::new(UNDECIDED),
-            signal: AtomicBool::new(false),
+            handover: AtomicU8::new(HANDOVER_OPEN),
             notify: tokio::sync::Notify::new(),
         }
     }
 
-    /// The signal handler woke for a termination trigger. The runtime must let the handler
-    /// finish its decision and stop hook instead of aborting it mid-handover.
-    pub(crate) fn note_signal(&self) {
-        self.signal.store(true, Ordering::SeqCst);
+    /// The signal handler woke for a termination trigger. Returns `true` when the handler
+    /// owns the decision and stop hook; `false` when the runtime already decided to abort
+    /// the idle handler, so the handler must not start a stop hook it cannot finish.
+    pub(crate) fn note_signal(&self) -> bool {
+        self.handover
+            .compare_exchange(
+                HANDOVER_OPEN,
+                HANDOVER_SIGNALED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
     }
 
-    /// Returns whether the signal handler woke for a termination trigger.
-    pub(crate) fn saw_signal(&self) -> bool {
-        self.signal.load(Ordering::SeqCst)
+    /// The service ended without a signal; returns `true` when the runtime may abort the
+    /// idle handler. `false` means a signal already claimed it: the runtime must join the
+    /// handler and let its decision and stop hook finish.
+    pub(crate) fn claim_abort(&self) -> bool {
+        self.handover
+            .compare_exchange(
+                HANDOVER_OPEN,
+                HANDOVER_ABORTED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
     }
 
     /// The startup report was a success and the runtime is about to await the service: a

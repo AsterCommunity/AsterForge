@@ -111,3 +111,22 @@ async fn dropping_the_guard_after_a_decision_keeps_the_decision() {
         "a decision already made survives the guard being dropped"
     );
 }
+
+#[test]
+fn the_signal_and_abort_claims_are_one_atomic_decision() {
+    // Whichever claim lands first owns the handler: a signal recorded first prevents the
+    // abort, and an abort claimed first prevents the handler from starting a stop hook.
+    let signaled = TakeoverGate::new();
+    assert!(signaled.note_signal(), "the handler claims an idle handler");
+    assert!(
+        !signaled.claim_abort(),
+        "the runtime must not abort a handler that already saw a signal"
+    );
+
+    let aborted = TakeoverGate::new();
+    assert!(aborted.claim_abort(), "the runtime claims an idle handler");
+    assert!(
+        !aborted.note_signal(),
+        "a handler that lost the race must not start a stop hook"
+    );
+}

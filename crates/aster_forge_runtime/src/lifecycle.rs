@@ -46,11 +46,12 @@ impl RuntimeSignalTask {
     }
 
     async fn cancel_and_join(mut self) {
-        // A received signal decides the takeover gate and may run the product stop hook:
-        // aborting here could drop the handler before it finishes that handover. Without a
-        // signal the handler only waits on the listener, so abort it; join either way before
-        // component cleanup can release the callback's dependencies.
-        if !self.gate.saw_signal() {
+        // One atomic claim decides whether this runtime may abort the idle handler: a signal
+        // that claimed the handler first owns the takeover decision and the product stop
+        // hook, so aborting here could cut that hook short. Without a signal the handler only
+        // waits on the listener and is aborted; either way it is joined before component
+        // cleanup can release the callback's dependencies.
+        if self.gate.claim_abort() {
             self.task.abort();
         }
         if let Err(error) = (&mut self.task).await

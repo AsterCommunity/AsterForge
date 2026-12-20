@@ -287,6 +287,15 @@ struct RegisteredStartupPhase {
     phase: Box<StartupPhaseFn>,
 }
 
+/// Aborts a phase task when the startup loop drops its handle before joining it.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Ordered startup phase coordinator.
 ///
 /// The coordinator owns phase ordering, failure policy handling, duration collection, and tracing.
@@ -355,6 +364,10 @@ impl StartupCoordinator {
                     Err(_) => Box::pin(std::future::ready(Err(PhasePanicked.into()))),
                 };
             let policy = phase.failure_policy;
+            // A dropped `run` future (for example a caller abandoning startup) must not leave
+            // the phase task detached and running: abort it when the handle drops. Aborting
+            // drops the future inside the task, where the task's own catch_unwind isolates a
+            // destructor panic the same way cancellation does.
             let joined = tokio::spawn({
                 let shutdown = shutdown.clone();
                 async move {
@@ -385,11 +398,14 @@ impl StartupCoordinator {
                 .with_current_dispatch()
                 .instrument(span)
             });
+            // The task is joined below or aborted on cancellation; a drop of this future
+            // before either must not leave it running detached.
+            let abort_on_drop = AbortOnDrop(joined.abort_handle());
             let stepped = tokio::select! {
                 biased;
-                // Dropping the join handle keeps startup live when the phase task is blocked.
-                // A cancellation that won inside the task, including a destructor panic of
-                // the future it dropped, is still a cancelled startup.
+                // The abort guard cancels the task when this future is dropped; a cancellation
+                // that won inside the task, including a destructor panic of the future it
+                // dropped, is still a cancelled startup.
                 () = shutdown.cancelled() => None,
                 joined = joined => match joined {
                     Ok(step) => step,
@@ -402,6 +418,7 @@ impl StartupCoordinator {
                     )),
                 },
             };
+            drop(abort_on_drop);
             let Some((status, duration)) = stepped else {
                 cancelled = true;
                 break;

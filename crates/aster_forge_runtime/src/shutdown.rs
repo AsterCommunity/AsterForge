@@ -319,7 +319,11 @@ where
                 "shutdown signal listener failed"
             );
         }
-        gate.note_signal();
+        if !gate.note_signal() {
+            // The runtime already decided the service ended without a signal and aborts
+            // this idle handler; it must not start a stop hook nobody will await.
+            return;
+        }
         shutdown_token.cancel();
         // The product stop hook only runs for a service that exists: a signal during
         // startup cancels startup, and there is nothing for the hook to stop. A signal

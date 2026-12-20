@@ -205,6 +205,47 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
 }
 
 #[tokio::test]
+async fn dropping_the_run_future_aborts_the_running_phase_task() {
+    struct MarkDrop(Arc<AtomicBool>);
+    impl Drop for MarkDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let mut coordinator = StartupCoordinator::default();
+    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, {
+        let dropped = Arc::clone(&dropped);
+        let entered = Arc::clone(&entered);
+        move || {
+            let guard = MarkDrop(Arc::clone(&dropped));
+            let entered = Arc::clone(&entered);
+            async move {
+                let _guard = guard;
+                entered.notify_one();
+                std::future::pending::<Result<(), crate::PhaseError>>().await
+            }
+        }
+    });
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let mut run_future = Box::pin(coordinator.run(&shutdown));
+    tokio::select! {
+        () = entered.notified() => {}
+        report = run_future.as_mut() => panic!("run finished before the phase hung: {report:?}"),
+    }
+    // Drop the polled run future: the spawned phase task must be aborted, not detached.
+    drop(run_future);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while !dropped.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dropping the run future aborts the running phase task");
+}
+
+#[tokio::test]
 async fn a_pre_cancelled_token_skips_phase_constructors() {
     let constructed = Arc::new(AtomicBool::new(false));
     let mut coordinator = StartupCoordinator::default();

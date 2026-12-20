@@ -399,6 +399,7 @@ async fn completed_panicking_signal_listener_is_joined_and_logged() {
 async fn a_raced_signal_finishes_the_stop_hook_decision_before_the_handler_joins() {
     let gate = Arc::new(crate::takeover::TakeoverGate::new());
     gate.note_signal();
+    // The runtime has not claimed an abort: the handler is the one waiting on the decision.
     let hook_ran = Arc::new(AtomicBool::new(false));
     let task = tokio::spawn({
         let gate = Arc::clone(&gate);
