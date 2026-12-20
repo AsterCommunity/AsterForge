@@ -263,112 +263,170 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
                 () = shutdown.cancelled() => return Ok(()),
                 () = retry.wait() => {
                     retry.deadline = None;
-                    match await_config_callback(&shutdown, (self.reconcile)()).await {
-                        CallbackOutcome::Shutdown => return Ok(()),
-                        CallbackOutcome::Panicked => {
-                            report_callback_panic(&reload_edge, "reload_retry");
-                            retry.schedule(self.reconnect_policy);
-                        }
-                        CallbackOutcome::Value(result) => {
-                            retry.finish(
-                                &result,
-                                &reload_edge,
-                                "reload_retry",
-                                self.reconnect_policy,
-                            );
-                        }
-                    }
-                    continue;
+                    return match self
+                        .reload_retry_step(&shutdown, &mut retry, &reload_edge)
+                        .await
+                    {
+                        LoopSignal::Continue => continue,
+                        LoopSignal::Shutdown => Ok(()),
+                    };
                 }
                 () = check.due(), if retry.deadline.is_none() => {
-                    let checked = check.run(
-                        &self.config,
-                        &mut self.reload,
-                        self.reload_observer,
-                        &reload_edge,
-                        self.reconnect_policy,
-                    );
-                    match await_config_callback(&shutdown, checked).await {
-                        CallbackOutcome::Shutdown => return Ok(()),
-                        CallbackOutcome::Panicked => {
-                            report_callback_panic(&reload_edge, PERIODIC_CHECK);
-                            retry.schedule(self.reconnect_policy);
-                        }
-                        CallbackOutcome::Value(result) => {
-                            if let Err(error) = result {
-                                report_reload_failure(&reload_edge, &error, PERIODIC_CHECK);
-                                retry.schedule(self.reconnect_policy);
-                            }
-                        }
-                    }
-                    continue;
+                    return match self
+                        .periodic_check_step(&shutdown, &mut check, &mut retry, &reload_edge)
+                        .await
+                    {
+                        LoopSignal::Continue => continue,
+                        LoopSignal::Shutdown => Ok(()),
+                    };
                 }
                 () = &mut supervisor => return Ok(()),
                 update = updates_rx.recv() => update,
             };
-            let operation = match update {
+            let signal = match update {
                 Some(aster_forge_events::EventSubscriptionUpdate::Connection(observation)) => {
-                    observe_config_sync_connection(
-                        self.connection_observer,
-                        observation,
-                        &reload_edge,
-                    );
-                    if !matches!(
-                        observation.state,
-                        EventConnectionState::Connected | EventConnectionState::Recovered
-                    ) {
-                        continue;
-                    }
-                    let Some(result) =
-                        (match await_config_callback(&shutdown, (self.reconcile)()).await {
-                            CallbackOutcome::Shutdown => None,
-                            CallbackOutcome::Panicked => {
-                                report_callback_panic(&reload_edge, "reconcile");
-                                retry.schedule(self.reconnect_policy);
-                                continue;
-                            }
-                            CallbackOutcome::Value(result) => Some(result),
-                        })
-                    else {
-                        return Ok(());
-                    };
-                    retry.finish(&result, &reload_edge, "reconcile", self.reconnect_policy);
-                    if result.is_ok() {
-                        aster_forge_logging::debug!(
-                            "runtime config reconciled after subscription connected"
-                        );
-                    }
-                    continue;
+                    self.connection_step(observation, &shutdown, &mut retry, &reload_edge)
+                        .await
                 }
                 Some(aster_forge_events::EventSubscriptionUpdate::Item(message)) => {
-                    process_config_reload_message(
-                        &self.config,
-                        message,
-                        &mut self.reload,
-                        self.reload_observer,
-                    )
+                    self.reload_step(message, &shutdown, &mut retry, &reload_edge)
+                        .await
                 }
-                None => return Ok(()),
+                None => LoopSignal::Shutdown,
             };
-            let Some(result) = (match await_config_callback(&shutdown, operation).await {
-                CallbackOutcome::Shutdown => None,
-                CallbackOutcome::Panicked => {
-                    report_callback_panic(&reload_edge, "reload");
-                    retry.schedule(self.reconnect_policy);
-                    continue;
-                }
-                CallbackOutcome::Value(result) => Some(result),
-            }) else {
+            if signal == LoopSignal::Shutdown {
                 return Ok(());
-            };
-            // A reload's success ends no failure run: only the reconcile or retry that clears the
-            // pending work does (above).
-            if let Err(error) = result {
-                report_reload_failure(&reload_edge, &error, "reload");
-                retry.schedule(self.reconnect_policy);
             }
         }
     }
+
+    /// The retry arm: reconcile again, then keep or clear the pending work.
+    async fn reload_retry_step(
+        &mut self,
+        shutdown: &CancellationToken,
+        retry: &mut ConfigReloadRetry,
+        reload_edge: &FailureEdge,
+    ) -> LoopSignal {
+        retry.deadline = None;
+        match await_config_callback(shutdown, (self.reconcile)()).await {
+            CallbackOutcome::Shutdown => LoopSignal::Shutdown,
+            CallbackOutcome::Panicked => {
+                report_callback_panic(reload_edge, "reload_retry");
+                retry.schedule(self.reconnect_policy);
+                LoopSignal::Continue
+            }
+            CallbackOutcome::Value(result) => {
+                retry.finish(&result, reload_edge, "reload_retry", self.reconnect_policy);
+                LoopSignal::Continue
+            }
+        }
+    }
+
+    /// The periodic-check arm: compare the live store against the snapshot and reload.
+    async fn periodic_check_step(
+        &mut self,
+        shutdown: &CancellationToken,
+        check: &mut PeriodicCheck<'_>,
+        retry: &mut ConfigReloadRetry,
+        reload_edge: &FailureEdge,
+    ) -> LoopSignal {
+        let checked = check.run(
+            &self.config,
+            &mut self.reload,
+            self.reload_observer,
+            reload_edge,
+            self.reconnect_policy,
+        );
+        match await_config_callback(shutdown, checked).await {
+            CallbackOutcome::Shutdown => LoopSignal::Shutdown,
+            CallbackOutcome::Panicked => {
+                report_callback_panic(reload_edge, PERIODIC_CHECK);
+                retry.schedule(self.reconnect_policy);
+                LoopSignal::Continue
+            }
+            CallbackOutcome::Value(result) => {
+                if let Err(error) = result {
+                    report_reload_failure(reload_edge, &error, PERIODIC_CHECK);
+                    retry.schedule(self.reconnect_policy);
+                }
+                LoopSignal::Continue
+            }
+        }
+    }
+
+    /// The connection arm: observe the transition, and reconcile once the subscription is up.
+    async fn connection_step(
+        &mut self,
+        observation: aster_forge_events::EventConnectionObservation,
+        shutdown: &CancellationToken,
+        retry: &mut ConfigReloadRetry,
+        reload_edge: &FailureEdge,
+    ) -> LoopSignal {
+        observe_config_sync_connection(self.connection_observer, observation, reload_edge);
+        if !matches!(
+            observation.state,
+            EventConnectionState::Connected | EventConnectionState::Recovered
+        ) {
+            return LoopSignal::Continue;
+        }
+        match await_config_callback(shutdown, (self.reconcile)()).await {
+            CallbackOutcome::Shutdown => LoopSignal::Shutdown,
+            CallbackOutcome::Panicked => {
+                report_callback_panic(reload_edge, "reconcile");
+                retry.schedule(self.reconnect_policy);
+                LoopSignal::Continue
+            }
+            CallbackOutcome::Value(result) => {
+                retry.finish(&result, reload_edge, "reconcile", self.reconnect_policy);
+                if result.is_ok() {
+                    aster_forge_logging::debug!(
+                        "runtime config reconciled after subscription connected"
+                    );
+                }
+                LoopSignal::Continue
+            }
+        }
+    }
+
+    /// The reload arm: one remote notification, applied through the product callback.
+    async fn reload_step(
+        &mut self,
+        message: ConfigReloadMessage,
+        shutdown: &CancellationToken,
+        retry: &mut ConfigReloadRetry,
+        reload_edge: &FailureEdge,
+    ) -> LoopSignal {
+        let operation = process_config_reload_message(
+            &self.config,
+            message,
+            &mut self.reload,
+            self.reload_observer,
+        );
+        match await_config_callback(shutdown, operation).await {
+            CallbackOutcome::Shutdown => LoopSignal::Shutdown,
+            CallbackOutcome::Panicked => {
+                report_callback_panic(reload_edge, "reload");
+                retry.schedule(self.reconnect_policy);
+                LoopSignal::Continue
+            }
+            CallbackOutcome::Value(result) => {
+                // A reload's success ends no failure run: only the reconcile or retry that
+                // clears the pending work does (in the retry arm).
+                if let Err(error) = result {
+                    report_reload_failure(reload_edge, &error, "reload");
+                    retry.schedule(self.reconnect_policy);
+                }
+                LoopSignal::Continue
+            }
+        }
+    }
+}
+
+/// What one handled select arm leaves the loop to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoopSignal {
+    Continue,
+    Shutdown,
 }
 
 /// What one product callback invocation ended with.
@@ -552,14 +610,13 @@ fn observe_config_sync_connection(
         reconnect_attempt,
         backoff,
     } = observation;
-    if let Some(observer) = observer {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    if let Some(observer) = observer
+        && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             observer.observe_event_connection(observation);
         }))
         .is_err()
-        {
-            report_callback_panic(edge, "connection_observer");
-        }
+    {
+        report_callback_panic(edge, "connection_observer");
     }
     // The event supervisor reports the outage once, in its `event_subscription` span (WARN at the
     // first failure, INFO at recovery): these transitions are DEBUG only.

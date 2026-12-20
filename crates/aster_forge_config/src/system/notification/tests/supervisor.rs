@@ -696,7 +696,10 @@ async fn repeated_reconcile_failures_warn_once_and_recover_at_info() {
 
 #[tokio::test]
 async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
-    let _logs = aster_forge_logging::test_support::CapturedLogs::capture();
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let logs = CapturedLogs::new();
+    let capture = logs.clone();
     let (sender, _) = broadcast::channel(8);
     let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
         sender.clone(),
@@ -707,27 +710,34 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
     let worker_notifier = notifier.clone();
     let worker_shutdown = shutdown.clone();
 
-    let worker = tokio::spawn(async move {
-        let mut reload = move |message| {
-            let worker_reloads = worker_reloads.clone();
-            let _ = message;
-            async move {
-                if worker_reloads.fetch_add(1, Ordering::SeqCst) == 0 {
-                    panic!("the first reload callback panics on its input");
-                }
-                Ok(())
-            }
-        };
-        let mut reconcile = || async { Ok(()) };
-        with_policy(
-            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
-            quiet_check(),
-            &mut reconcile,
-            &mut reload,
-            zero_reconnect_policy(),
-        )
-        .run(worker_shutdown)
-        .await
+    let worker = tokio::spawn({
+        let capture = capture.clone();
+        async move {
+            capture
+                .capture_future(async move {
+                    let mut reload = move |message| {
+                        let worker_reloads = worker_reloads.clone();
+                        let _ = message;
+                        async move {
+                            if worker_reloads.fetch_add(1, Ordering::SeqCst) == 0 {
+                                panic!("the first reload callback panics on its input");
+                            }
+                            Ok(())
+                        }
+                    };
+                    let mut reconcile = || async { Ok(()) };
+                    with_policy(
+                        &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+                        quiet_check(),
+                        &mut reconcile,
+                        &mut reload,
+                        zero_reconnect_policy(),
+                    )
+                    .run(worker_shutdown)
+                    .await;
+                })
+                .await
+        }
     });
 
     sender
@@ -749,9 +759,153 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
     shutdown.cancel();
     let _ = timeout(Duration::from_secs(1), worker).await;
 
-    let text = _logs.text();
+    let text = logs.text();
     assert!(
         text.contains("callback_panicked"),
         "the panic is reported through its classified reason: {text}"
     );
+}
+
+#[tokio::test]
+async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let logs = CapturedLogs::new();
+    let capture = logs.clone();
+    let (sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
+        sender.clone(),
+    )]));
+    let shutdown = CancellationToken::new();
+    let reloads = Arc::new(AtomicUsize::new(0));
+    let worker_reloads = reloads.clone();
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+
+    let worker = tokio::spawn({
+        let capture = capture.clone();
+        async move {
+            capture
+                .capture_future(async move {
+                    let mut reload = move |message| {
+                        let worker_reloads = worker_reloads.clone();
+                        let _ = message;
+                        async move {
+                            worker_reloads.fetch_add(1, Ordering::SeqCst);
+                            panic!("every reload callback panics");
+                        }
+                    };
+                    let mut reconcile = || async { Ok(()) };
+                    with_policy(
+                        &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+                        quiet_check(),
+                        &mut reconcile,
+                        &mut reload,
+                        zero_reconnect_policy(),
+                    )
+                    .run(worker_shutdown)
+                    .await;
+                })
+                .await
+        }
+    });
+
+    for _ in 0..2 {
+        sender
+            .send(ConfigReloadMessage::new(
+                TEST_NAMESPACE,
+                rid("node-a"),
+                ["feature"],
+            ))
+            .expect("the subscription should still exist for both reloads");
+    }
+    timeout(Duration::from_secs(1), async {
+        while reloads.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both panicking reloads must still reach the callback");
+    shutdown.cancel();
+    let _ = timeout(Duration::from_secs(1), worker).await;
+
+    // WARN is edge-triggered per failure run: the first panic warns, the repeat is DEBUG.
+    let panics = _logs
+        .events()
+        .iter()
+        .filter(|event| event.field("reason") == Some("callback_panicked"))
+        .map(|event| (event.level, event.field("stage").unwrap_or_default()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        panics,
+        [(Level::Warn, "reload"), (Level::Debug, "reload")],
+        "{logs.text()}"
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let logs = CapturedLogs::new();
+    let capture = logs.clone();
+    let (sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
+        sender.clone(),
+    )]));
+    let shutdown = CancellationToken::new();
+    let reloads = Arc::new(AtomicUsize::new(0));
+    let worker_reloads = reloads.clone();
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+    let observer = Arc::new(TestConnectionObserver::default());
+
+    let worker = tokio::spawn({
+        let capture = capture.clone();
+        async move {
+            capture
+                .capture_future(async move {
+                    let mut reload = |_| async { Ok(()) };
+                    let mut reconcile = || async { Ok(()) };
+                    with_policy(
+                        &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+                        quiet_check(),
+                        &mut reconcile,
+                        &mut reload,
+                        zero_reconnect_policy(),
+                    )
+                    .run(worker_shutdown)
+                    .await;
+                })
+                .await
+        }
+    });
+
+    // The connection observer panics on its first observation...
+    timeout(Duration::from_secs(1), async {
+        while observer.snapshot().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the connection observation should reach the observer");
+
+    // ...and the reload delivered afterwards must still reach the callback.
+    sender
+        .send(ConfigReloadMessage::new(
+            TEST_NAMESPACE,
+            rid("node-a"),
+            ["feature"],
+        ))
+        .expect("the subscription should still exist after the observer panicked");
+    timeout(Duration::from_secs(1), async {
+        while reloads.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the reload must still reach the callback after the observer panicked");
+    shutdown.cancel();
+    let _ = timeout(Duration::from_secs(1), worker).await;
+    assert!(logs.text().contains("callback_panicked"), "{logs.text()}");
 }
