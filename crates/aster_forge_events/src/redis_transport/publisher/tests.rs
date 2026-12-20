@@ -213,7 +213,9 @@ async fn a_silent_kept_connection_times_out_and_the_event_is_published_on_a_new_
         .publish()
         .await
         .expect("the timed-out attempt is republished on a new connection");
-    assert_eq!(redis.counts(), (2, 1));
+    // Two connections were opened and both carries a delivered publish: the first before the
+    // peer went silent, the republish on the fresh one after the timeout.
+    assert_eq!(redis.counts(), (2, 2));
 }
 
 /// A peer that never answers on either attempt is a bounded failure, not a hung publish: two

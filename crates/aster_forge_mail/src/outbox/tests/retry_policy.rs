@@ -18,7 +18,12 @@ fn the_retry_policy_requires_at_least_one_attempt() {
     let accepted = MailOutboxRetryPolicy::new(1, DEFAULT_ERROR_MAX_LEN)
         .expect("one attempt is a valid policy");
     assert_eq!(accepted.max_attempts, 1);
-    assert!(!accepted.should_permanently_fail(1), "the one attempt runs");
+    // attempt_count is the post-delivery count: with a budget of one, the first failed
+    // delivery is already terminal, and a later count stays terminal.
+    assert!(
+        accepted.should_permanently_fail(1),
+        "the single attempt's failure is terminal"
+    );
     assert!(
         accepted.should_permanently_fail(2),
         "past the budget the row fails"

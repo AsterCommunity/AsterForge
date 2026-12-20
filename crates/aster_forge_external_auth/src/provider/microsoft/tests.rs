@@ -626,10 +626,11 @@ mod verified_payload_regression {
     async fn serve_mock(fixture: Fixture) -> (String, actix_web::dev::ServerHandle) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server_origin = origin.clone();
         let server = HttpServer::new(move || {
             App::new()
                 .app_data(web::Data::new(fixture))
-                .app_data(web::Data::new(origin.clone()))
+                .app_data(web::Data::new(server_origin.clone()))
                 .service(
                     web::scope("/{tenant}/v2.0")
                         .route(
