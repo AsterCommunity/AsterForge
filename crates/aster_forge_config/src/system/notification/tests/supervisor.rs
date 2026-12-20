@@ -757,7 +757,30 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
     // The first reload panics; the subscription survives, so the second reload still reaches
     // the same callback.
     timeout(Duration::from_secs(1), async {
-        while reloads.load(Ordering::SeqCst) < 2 {
+        while reloads.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the first reload must reach the callback; reloads={:?}, logs={}",
+            reloads.load(Ordering::SeqCst),
+            logs.text()
+        )
+    });
+    // The panicked reload is retried through reconcile; the callback itself reruns on the
+    // NEXT notification. The subscription survived the panic, so the second reload
+    // reaches the same callback.
+    sender
+        .send(ConfigReloadMessage::new(
+            TEST_NAMESPACE,
+            rid("node-b"),
+            ["feature"],
+        ))
+        .expect("the subscription should still exist after the first reload panicked");
+    timeout(Duration::from_secs(1), async {
+        while reloads.load(Ordering::SeqCst) != 2 {
             tokio::task::yield_now().await;
         }
     })
@@ -900,6 +923,7 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
                         &mut reload,
                         zero_reconnect_policy(),
                     )
+                    .connection_observer(observer.as_ref())
                     .run(worker_shutdown)
                     .await
                     .expect("the supervisor run should end cleanly");
