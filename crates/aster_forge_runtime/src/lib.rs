@@ -91,8 +91,8 @@ pub use lifecycle::{
 };
 pub use phase::{PhaseError, PhasePanicked};
 pub(crate) use shutdown::{
-    InstallTerminationSignals, SignalListeners, install_termination_signal_listeners,
-    log_shutdown_report, spawn_termination_signal_handler,
+    InstallTerminationSignals, install_termination_signal_listeners, log_shutdown_report,
+    spawn_termination_signal_handler,
 };
 pub use shutdown::{ShutdownPhaseReport, ShutdownPhaseStatus, ShutdownReport};
 pub(crate) use startup::StartupCoordinator;
