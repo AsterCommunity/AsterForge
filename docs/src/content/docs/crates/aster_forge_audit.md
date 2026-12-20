@@ -58,7 +58,7 @@ aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", feat
 | `store` | `aster_forge_audit_logs` 表：`AuditLogStore`（`ForgeStore`）、facade 类型、缓冲 `AuditWriter` 和流式 CSV 导出（`AuditLogStore::export_csv`）。只读写、不跑迁移的消费方只开这个，依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（CI 的 `check-db-runtime-isolation.py` 检查）。 |
 | `migrations` | 依赖 `store`；本领域的迁移集合 `migrations()` 和旧表导入 `legacy`。 |
 | `tasks` | 依赖 `store`；审计日志的 upkeep `AuditLogStore::upkeep`（#706），一个产品注册进 leased group 的 scheduled task。 |
-| `test-support` | 测试专用：保留期删除本身 `AuditLogRetention`，给需要自己传 `limit` 的测试。 |
+| `test-support` | 测试专用（只在 `[dev-dependencies]` 开；它打开 `aster_forge_db/test-support`，release profile 构建被拒绝）：保留期删除本身 `AuditLogRetention`（给需要自己传 `limit` 的测试），以及 writer 的故障注入控件 `AuditWriter::faults()`（`AuditWriterFault` / `AuditWriterFaults`，见下文“故障注入”）。 |
 | `database-container-tests` | 测试专用：PostgreSQL / MySQL 容器测试，产品不要启用。 |
 
 两个 feature 都不选数据库 TLS 后端（RFC 0001 未决问题 1）：产品在 `aster_forge_db` 上选一次（默认 `rustls`），Cargo 的 feature 合并会让整棵树用上它。这个 crate 不依赖 `aster_forge_mail`：关机顺序由产品显式传入（见下节）。
@@ -337,6 +337,11 @@ direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平
 
 `snapshot()` 返回 `AuditWriterSnapshot`：`writer` 是通用快照（主告警信号 `oldest_pending_age`），另有 `refused_invalid`、
 `refused_clock`、`truncated` 和 `key_conflicts`。停止时仍未写入的记录由产品核对：把 `unconfirmed()` 或恢复文件里的记录交给 `AuditLogStore::create_many`，已提交的条目会被找到；中途失败时之前的块已确认，错误里的 `unconfirmed` 是剩下要再写的。
+
+`snapshot()` 里的计数器是累计值。健康检查需要“自上次检查以来增长了多少”时用增量 API（#914）：`checkpoint()` 返回一个 `AuditWriterCheckpoint`，每次检查调用 `snapshot_since(&mut checkpoint)` 返回 `AuditWriterDelta`。`refused_full`、`refused_not_running`、`refused_invalid`、`refused_clock`、`truncated`、`key_conflicts` 是自上次读取以来的增量（饱和相减），同时带当前 `state` 和两条 lane 当前的失败类别 `batch_failure` / `direct_failure`（`Option<WriteFailureClass>`，不是增量）。调用会把 checkpoint 推进到本次读数，所以连续增量之和等于累计变化，一次历史拒绝不会让健康检查一直停在 degraded；checkpoint 属于产生它的 writer，传给另一个 writer（writer 被重建）时按新 writer 至今的总数计增量并接管它。`snapshot()` 的累计语义不变。
+
+**故障注入（feature `test-support`，只在 `[dev-dependencies]` 开，#913）**：`writer.faults()` 返回可 clone 的 `AuditWriterFaults` 句柄，`arm(AuditWriterFault::{Full, NotRunning, WriteFailure(class)})` 按需注入故障，`clear()` 恢复，`armed()` 查看当前故障。`Full` / `NotRunning` 在 `record` 的 admission 处（校验与时钟之后、入队之前，因此非法记录仍然是 `Invalid`，被拒绝的记录不计 `truncated`）返回对应的 `AuditRecordError`，并计入 `snapshot().writer.refused.full` / `.not_running`（与 buffered writer 自己的拒绝数相加，`snapshot_since` 的增量同样包含它们；注入的拒绝不发送 observer 事件）。`WriteFailure(NotCommitted | UnknownCommit)` 让每次写入尝试在到达数据库之前以该 class 失败（`reason` 为 `injected_fault`），已接受的记录留在 writer 里由后台重试，`batch_failure` / `direct_failure`（以及 overflow 记录的 `DirectFailed`）随之出现，不触碰 `aster_forge_audit_logs`。没有 arm 故障时 writer 和生产完全一致。
+
 `unconfirmed()` 返回 `AuditRecord`：原始请求加上 writer 接受它时 store 时钟的读数（`request()`、`created_at()`；没有公开构造函数，只有 writer 和 `recovered` 生成，调用方不再传时间。行的时间来自 store 配置的时钟，而时钟由产品在生成 `ForgeReady` 时传入，所以这只是让请求不带时间，不是防篡改保证），stop 后快照稳定；恢复文件同样记下这个时间。
 
 手工生命周期调用使用 Tokio `Instant` deadline：

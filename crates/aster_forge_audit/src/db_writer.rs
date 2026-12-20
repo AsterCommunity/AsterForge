@@ -22,9 +22,17 @@ use crate::{
     AuditRecord,
 };
 
+mod checkpoint;
 mod connection;
+#[cfg(feature = "test-support")]
+mod faults;
 
+pub use checkpoint::{AuditWriterCheckpoint, AuditWriterDelta};
 use connection::WriterConnection;
+#[cfg(feature = "test-support")]
+use faults::FaultState;
+#[cfg(feature = "test-support")]
+pub use faults::{AuditWriterFault, AuditWriterFaults};
 
 /// Why [`AuditWriter::record`] did not accept a record.
 ///
@@ -199,8 +207,10 @@ pub struct AuditWriterSnapshot {
 }
 
 /// What the writer counts itself.
-#[derive(Default)]
 struct Counters {
+    /// Identifies this writer instance ([`AuditWriterCheckpoint`] belongs to it), so a checkpoint
+    /// held across a rebuilt writer is not mistaken for this writer's baseline.
+    id: u128,
     refused_invalid: AtomicU64,
     refused_clock: AtomicU64,
     truncated: AtomicU64,
@@ -209,6 +219,17 @@ struct Counters {
 }
 
 impl Counters {
+    fn new() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().as_u128(),
+            refused_invalid: AtomicU64::new(0),
+            refused_clock: AtomicU64::new(0),
+            truncated: AtomicU64::new(0),
+            key_conflicts: AtomicU64::new(0),
+            key_conflict_logged: Mutex::new(None),
+        }
+    }
+
     /// Counts a batch's key conflicts; an ERROR at the first one, then every five minutes at most.
     fn count_key_conflicts(&self, conflicts: u64) {
         const ERROR_EVERY: Duration = Duration::from_mins(5);
@@ -296,6 +317,8 @@ pub struct AuditWriter {
     store: AuditLogStore,
     connection: Arc<WriterConnection>,
     counters: Arc<Counters>,
+    #[cfg(feature = "test-support")]
+    faults: Arc<FaultState>,
 }
 
 impl AuditWriter {
@@ -326,8 +349,12 @@ impl AuditWriter {
             store.connection().clone(),
             store.handles().clone(),
         ));
-        let counters = Arc::new(Counters::default());
+        let counters = Arc::new(Counters::new());
+        #[cfg(feature = "test-support")]
+        let faults = Arc::new(FaultState::default());
         let (sink_connection, sink_counters) = (connection.clone(), counters.clone());
+        #[cfg(feature = "test-support")]
+        let sink_faults = faults.clone();
         let writer = ManagedBatchWriter::new(
             BufferedBatchConfig::new(
                 config.queue_capacity,
@@ -340,7 +367,15 @@ impl AuditWriter {
             events,
             move |records: Vec<AuditRecord>| {
                 let (connection, counters) = (sink_connection.clone(), sink_counters.clone());
+                #[cfg(feature = "test-support")]
+                let faults = sink_faults.clone();
                 async move {
+                    // Test support (#913): an armed write fault fails the attempt before the
+                    // database sees it.
+                    #[cfg(feature = "test-support")]
+                    if let Some(failure) = faults.sink_failure() {
+                        return Err(failure);
+                    }
                     // One transaction per batch makes failure atomic and exposes uncertain commit
                     // outcomes. No retries here: the buffered writer retries.
                     let outcome = connection
@@ -359,7 +394,18 @@ impl AuditWriter {
             store,
             connection,
             counters,
+            #[cfg(feature = "test-support")]
+            faults,
         }
+    }
+
+    /// The fault control of this writer (feature `test-support`, #913; enable it in
+    /// `[dev-dependencies]` only): a handle that arms [`AuditWriterFault::Full`],
+    /// [`AuditWriterFault::NotRunning`] or a failing write on demand.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn faults(&self) -> AuditWriterFaults {
+        AuditWriterFaults::new(self.faults.clone())
     }
 
     /// Starts the owned worker exactly once; normally called by the runtime component.
@@ -406,6 +452,12 @@ impl AuditWriter {
             self.counters.refused_clock.fetch_add(1, Ordering::Relaxed);
             AuditRecordError::Clock(problem)
         })?;
+        // Test support (#913): an armed refusal fault answers admission like the buffered writer
+        // would, counted in the injected refusal counters `snapshot` adds to its own.
+        #[cfg(feature = "test-support")]
+        if let Some(refusal) = self.faults.refuse() {
+            return Err(refusal);
+        }
         let record = AuditRecord::accepted(request, created_at);
         let truncated = !record.truncated().is_empty();
         let result = self.writer.record(record).await;
@@ -449,16 +501,55 @@ impl AuditWriter {
         report
     }
     /// Returns per-instance state, counters, the original failures and their scheduled retries.
+    ///
+    /// Every counter is cumulative since the writer was built; [`Self::snapshot_since`] reports
+    /// how much each grew since a [`AuditWriterCheckpoint`] (#914). With the `test-support`
+    /// feature, refusal faults injected through the writer's `faults()` handle count in
+    /// `writer.refused.full` and `writer.refused.not_running` exactly like the buffered writer's
+    /// own refusals.
     #[must_use]
     pub fn snapshot(&self) -> AuditWriterSnapshot {
         let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        #[cfg(feature = "test-support")]
+        let writer = {
+            let mut writer = self.writer.snapshot();
+            let injected = self.faults.injected_refusals();
+            writer.refused.full = writer.refused.full.saturating_add(injected.full);
+            writer.refused.not_running = writer
+                .refused
+                .not_running
+                .saturating_add(injected.not_running);
+            writer
+        };
+        #[cfg(not(feature = "test-support"))]
+        let writer = self.writer.snapshot();
         AuditWriterSnapshot {
-            writer: self.writer.snapshot(),
+            writer,
             refused_invalid: count(&self.counters.refused_invalid),
             refused_clock: count(&self.counters.refused_clock),
             truncated: count(&self.counters.truncated),
             key_conflicts: count(&self.counters.key_conflicts),
         }
+    }
+    /// Captures the writer's counters as a baseline for [`Self::snapshot_since`] (#914): a health
+    /// check keeps one checkpoint and reads only what changed since.
+    #[must_use]
+    pub fn checkpoint(&self) -> AuditWriterCheckpoint {
+        AuditWriterCheckpoint::new(self.counters.id, &self.snapshot())
+    }
+    /// Reads what changed since `checkpoint`: the growth (saturating) of each of these
+    /// [`Self::snapshot`] counters — `writer.refused.full`, `writer.refused.not_running`,
+    /// `refused_invalid`, `refused_clock`, `truncated` and `key_conflicts` — with the writer's
+    /// current state and lane failures ([`AuditWriterDelta`]). Each event is counted in exactly
+    /// one delta: `checkpoint` advances to this read, so consecutive deltas add up to the
+    /// cumulative change without the consumer diffing snapshots itself (#914).
+    ///
+    /// A `checkpoint` from another writer (the product rebuilt the writer) counts that writer's
+    /// totals so far from zero and adopts it, instead of treating a foreign baseline as this
+    /// writer's history.
+    #[must_use]
+    pub fn snapshot_since(&self, checkpoint: &mut AuditWriterCheckpoint) -> AuditWriterDelta {
+        checkpoint.advance(self.counters.id, &self.snapshot())
     }
     /// Copies unacknowledged records for product-controlled reconciliation, each with the time it
     /// was accepted. Stop the writer first for a stable recovery snapshot; these records must not

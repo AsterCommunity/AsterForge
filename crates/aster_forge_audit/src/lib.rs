@@ -32,6 +32,11 @@
 //!   ([`AuditLogStore::export_csv`]). Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
+//! - `tasks` (implies `store`): the domain's upkeep (`AuditLogStore::upkeep`), a scheduled task
+//!   the product registers in its leased group.
+//! - `test-support` (implies `store`; `[dev-dependencies]` only): the retention cleanup
+//!   (`AuditLogRetention`) and the writer's fault control (`AuditWriter::faults`), so product
+//!   tests can drive refusals and write failures without touching the table.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -102,9 +107,9 @@ pub use csv_export::{
 };
 #[cfg(feature = "store")]
 pub use db_writer::{
-    AuditFinishError, AuditLogBufferConfig, AuditRecordError, AuditWriter, AuditWriterSnapshot,
-    DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
-    DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, finish_audit,
+    AuditFinishError, AuditLogBufferConfig, AuditRecordError, AuditWriter, AuditWriterCheckpoint,
+    AuditWriterDelta, AuditWriterSnapshot, DEFAULT_AUDIT_LOG_BATCH_SIZE,
+    DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER, DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, finish_audit,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
@@ -120,3 +125,6 @@ pub use store::{
 // The retention cleanup the upkeep runs; tests pass their own budget.
 #[cfg(feature = "test-support")]
 pub use store::retention::AuditLogRetention;
+// Deterministic refusal and write-failure faults for product tests (#913).
+#[cfg(feature = "test-support")]
+pub use db_writer::{AuditWriterFault, AuditWriterFaults};
