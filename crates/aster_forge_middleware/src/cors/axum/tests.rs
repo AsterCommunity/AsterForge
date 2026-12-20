@@ -222,6 +222,62 @@ async fn any_origin_with_credentials_is_an_invalid_policy() {
     );
 }
 
+/// An invalid policy refuses a request that carries `Origin` before the handler runs, so the
+/// endpoint commits nothing while the grant is withheld. A request the adapters pass straight
+/// through (no `Origin`) still reaches the handler — it can never receive a grant.
+#[tokio::test]
+async fn an_invalid_policy_refuses_origin_requests_before_the_handler_runs() {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&calls);
+    let app = Router::new()
+        .fallback(any(move || {
+            let counted = std::sync::Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                "called"
+            }
+        }))
+        .layer(middleware::from_fn_with_state(
+            config(RuntimeCorsPolicy {
+                allow_credentials: true,
+                ..policy(CorsAllowedOrigins::Any)
+            }),
+            runtime_cors,
+        ));
+    let response = send(app, request("GET", "https://panel.example.com")).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the handler never runs for a refused origin request"
+    );
+
+    let counted = std::sync::Arc::clone(&calls);
+    let app = Router::new()
+        .fallback(any(move || {
+            let counted = std::sync::Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                "called"
+            }
+        }))
+        .layer(middleware::from_fn_with_state(
+            config(RuntimeCorsPolicy {
+                allow_credentials: true,
+                ..policy(CorsAllowedOrigins::Any)
+            }),
+            runtime_cors,
+        ));
+    let response = send(app, Request::builder().method("GET")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, "called");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a request without Origin reaches the handler: it can never receive a grant"
+    );
+}
+
 #[tokio::test]
 async fn inactive_policy_absent_origin_and_exempt_path_pass_through_without_parsing() {
     for mut policy in [

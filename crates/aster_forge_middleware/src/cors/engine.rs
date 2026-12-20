@@ -23,11 +23,13 @@ pub(crate) fn evaluate(
     policy: &RuntimeCorsPolicy,
     config: &CorsSettings,
 ) -> Result<CorsDecision, CorsMiddlewareError> {
-    // An invalid policy refuses every request the middleware sees, before the handler runs: a
-    // policy that would reflect any origin with credentials must not let the endpoint's side
-    // effects happen while the grant is withheld on the response path, and a partial refusal
-    // (cross-origin requests fail, same-origin pass) hides the misconfiguration behind
-    // per-page symptoms. The response-path check in `apply_origin_headers` stays as the
+    // The adapters reach `evaluate` only for requests that carry `Origin`, sit outside the
+    // exempt paths, and run an enforcing policy — the population a CORS decision exists for.
+    // For exactly that population an invalid policy refuses before the handler runs: a policy
+    // that would reflect any origin with credentials must not let the endpoint's side effects
+    // happen while the grant is withheld on the response path. Requests the adapters pass
+    // straight through (no `Origin`, exempt paths) can never receive a grant, so their
+    // handlers keep running. The response-path check in `apply_origin_headers` stays as the
     // second gate.
     policy.validate()?;
     let Some(origin) = headers.get(header::ORIGIN) else {

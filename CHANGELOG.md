@@ -2406,10 +2406,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   credentials. This is a breaking change: exhaustive `CorsMiddlewareErrorKind` matches gain
   the `InvalidPolicy` arm.
 - `aster_forge_runtime`: `AsterRuntime::run()` now installs the termination signal
-  listeners before startup and returns the new `AsterRuntimeError::SignalInstall` when the
-  platform refuses them (a seccomp profile, a hardened container). Previously the failure
-  was logged, the runtime shut down immediately, and `run()` returned `Ok`, so an
-  orchestrator saw a graceful exit with status 0 and restarted in a loop. Exhaustive
+  listeners before startup (Unix) and returns the new `AsterRuntimeError::SignalInstall`
+  when the platform refuses them (a seccomp profile, a hardened container). Previously the
+  failure was logged, the runtime shut down immediately, and `run()` returned `Ok`, so an
+  orchestrator saw a graceful exit with status 0 and restarted in a loop. Windows has no
+  synchronous install point: registration happens in the background wait task there, and a
+  registration failure is logged and triggers the stop flow, so `SignalInstall` is not a
+  full startup check on Windows. Exhaustive
   `AsterRuntimeError` matches gain the `SignalInstall` arm.
 - `aster_forge_mail`: `MailOutboxRetryPolicy::new(max_attempts, max_error_len)` now
   validates its attempt budget and returns `Result<Self, MailOutboxRetryPolicyError>`
