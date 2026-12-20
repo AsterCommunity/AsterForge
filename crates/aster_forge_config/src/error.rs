@@ -380,14 +380,21 @@ pub enum ConfigSettingProblem {
     Invalid,
 }
 
-/// Why a reload notification could not be published or received: the transport's own error,
-/// passed through unchanged. Neither variant's text shows a URL, a credential or Redis's reply.
+/// Why a reload notification could not be published or received. Neither variant's text shows a
+/// URL, a credential or Redis's reply.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigNotificationError {
-    /// The in-memory notifier's channel closed, or the subscriber fell behind and missed
-    /// notifications.
-    #[error(transparent)]
-    Channel(tokio::sync::broadcast::error::RecvError),
+    /// The in-memory notifier's channel closed: the notifier that owned the sender is gone, so
+    /// no further notification can arrive on it.
+    #[error("the notification channel is closed")]
+    ChannelClosed,
+    /// The subscriber fell behind: the channel dropped `skipped` notifications before this
+    /// receive. The periodic reconcile covers what was missed.
+    #[error("the notification channel is lagged by {skipped} messages")]
+    ChannelLagged {
+        /// The number of notifications the channel dropped before this receive.
+        skipped: u64,
+    },
     /// The Redis Pub/Sub transport failed. A Redis driver failure inside it says whether Redis
     /// was unreachable
     /// ([`RedisDriverError::is_unavailable`](aster_forge_redis::RedisDriverError::is_unavailable)).

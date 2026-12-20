@@ -103,10 +103,7 @@ impl ConfigChangeNotifier for ScriptedConfigNotifier {
             .pop_front()
             .unwrap_or(SubscribeStep::Pending);
         match step {
-            SubscribeStep::Fail => Err(crate::ConfigNotificationError::Channel(
-                broadcast::error::RecvError::Closed,
-            )
-            .into()),
+            SubscribeStep::Fail => Err(crate::ConfigNotificationError::ChannelClosed.into()),
             SubscribeStep::Channel(sender) => {
                 Ok(super::ConfigNotification::new(sender.subscribe()))
             }

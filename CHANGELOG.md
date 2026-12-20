@@ -2420,6 +2420,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   strictness as the logging configuration). A misspelled `[cache]` key fails the startup and
   names the refused key instead of silently falling back to the field's default; the legacy
   `redis_url` alias is still accepted.
+- `aster_forge_config`: `ConfigNotificationError::Channel(tokio::sync::broadcast::error::RecvError)`
+  is replaced by the typed variants `ChannelClosed` and `ChannelLagged { skipped }` (the
+  transparent passthrough wrapped a driver type that is not a Forge redacting type). The
+  `Display` texts are fixed; the lagged variant reports the number of dropped notifications.
+  Exhaustive `ConfigNotificationError` matches gain the two arms.
 - Upgrade `fuser` to 0.21.0 and `testcontainers` to 0.29 (with bollard 0.22), plus the
   compatible-range refresh pulled in alongside (`actix-web` 4.24, `actix-service` 2.1,
   `chrono` 0.4.46, `cookie` 0.18.4, `lettre` 0.11.26, `process-wrap` 11.1, `rand` 0.10.5,

@@ -45,7 +45,13 @@ impl ConfigNotification {
             ConfigNotificationReceiver::InMemory(receiver) => receiver
                 .recv()
                 .await
-                .map_err(|error| ConfigNotificationError::Channel(error).into()),
+                .map_err(|error| match error {
+                    broadcast::error::RecvError::Closed => ConfigNotificationError::ChannelClosed,
+                    broadcast::error::RecvError::Lagged(skipped) => {
+                        ConfigNotificationError::ChannelLagged { skipped }
+                    }
+                })
+                .into(),
             #[cfg(feature = "redis-pubsub")]
             ConfigNotificationReceiver::Redis(subscription) => loop {
                 let payload = subscription

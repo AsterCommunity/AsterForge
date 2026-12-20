@@ -68,7 +68,7 @@ use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds};
 use common::{Backend, NoProduct, lock, migrate_config, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::SchemaManager;
-use tokio::sync::{broadcast::error::RecvError, oneshot};
+use tokio::sync::oneshot;
 
 const TABLE: &str = "aster_forge_system_config";
 /// How long a coordinated two-connection scenario may take before the test fails.
