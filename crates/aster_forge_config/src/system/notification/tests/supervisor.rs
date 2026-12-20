@@ -733,7 +733,8 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
                         zero_reconnect_policy(),
                     )
                     .run(worker_shutdown)
-                    .await;
+                    .await
+                    .expect("the supervisor run should end cleanly");
                 })
                 .await
         }
@@ -806,7 +807,8 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
                         zero_reconnect_policy(),
                     )
                     .run(worker_shutdown)
-                    .await;
+                    .await
+                    .expect("the supervisor run should end cleanly");
                 })
                 .await
         }
@@ -883,7 +885,8 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
                         zero_reconnect_policy(),
                     )
                     .run(worker_shutdown)
-                    .await;
+                    .await
+                    .expect("the supervisor run should end cleanly");
                 })
                 .await
         }
