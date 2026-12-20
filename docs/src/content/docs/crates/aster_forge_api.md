@@ -10,7 +10,6 @@ title: "aster_forge_api"
 
 ## 适用场景
 
-- limit/offset 分页。
 - `{code,msg,data?,error?}` 响应容器及可选强类型诊断。
 - cursor 分页。
 - 常见 cursor 参数解析。
@@ -88,7 +87,7 @@ let failure = ApiResponse::<(), ProductCode>::error(ProductCode::ValidationFaile
 
 diagnostic 泛型只承载产品定义的结构。AD 的 `kind/message/field/scope`、AG 的诊断可见性和错误脱敏都留在产品；共享容器不判断可重试性，不自动重试，也不生成诊断消息。普通 `error()` 使用保守的不可重试默认，产品需要其他策略时显式调用 `error_with_details()`。
 
-`ApiResponse` 实现 Serde，不实现 Actix `Responder` / Axum `IntoResponse`。产品 handler 在自己选定的状态与 headers 上附加 JSON；业务权限、认证、cookie、Retry-After、i18n 和协议响应不由 Forge 接管。OAuth/OIDC、SAML、WebDAV 等协议端点不强制使用 REST envelope。产品把 `OffsetPage` / `CursorPage` 直接作为数据类型，不新增分页模型。
+`ApiResponse` 实现 Serde，不实现 Actix `Responder` / Axum `IntoResponse`。产品 handler 在自己选定的状态与 headers 上附加 JSON；业务权限、认证、cookie、Retry-After、i18n 和协议响应不由 Forge 接管。OAuth/OIDC、SAML、WebDAV 等协议端点不强制使用 REST envelope。产品把 `CursorPage` 直接作为数据类型，不新增分页模型。
 
 ## Envelope OpenAPI
 
@@ -130,10 +129,8 @@ let document = ApiDoc::openapi();
 
 常用类型：
 
-- `LimitOffsetQuery`
 - `LimitQuery`
 - `PageLimit`
-- `OffsetPage<T>`
 - `CursorPage<T, C>`
 
 `PageLimit` 是游标页的页大小（#818）：至少 1、至多这个端点的上限，夹取只在这一个类型里做。唯一的构造是 `PageLimit::new(requested, max)`（`max` 为 0 时按 1 算）；请求里的 `?limit=` 由 `LimitQuery` 反序列化（`limit: Option<u64>`，OpenAPI 里仍是整数参数），`LimitQuery::limit_or(default, max)` 给出 `PageLimit`（默认值也会被夹）。store 用 `at_most(store 的上限)` 收紧到自己的上限，用 `overfetch()`（页大小加一）取行，再交给 `from_overfetch`。产品不再写 `NonZeroU64::new(limit.clamp(1, MAX)).unwrap_or(NonZeroU64::MIN)`。
@@ -178,8 +175,6 @@ aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
 `problem` 是 `Incomplete { components }`、`IdNotPositive` 或 `Empty { component }`，`Display` 不含 cursor 的值。
 产品侧应在 handler/service 边界把 `ApiError` 映射为自己的 bad request 错误。
 
-`load_offset_page(limit, offset, max_limit, fetch)` 对 `fetch` 的错误类型是泛型的，直接返回调用方自己的错误，
-产品不需要再为分页包一层自己的 `load_offset_page`。
 
 ## 排序
 

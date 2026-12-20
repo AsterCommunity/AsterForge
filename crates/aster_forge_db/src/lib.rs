@@ -1,7 +1,7 @@
 //! Shared database utilities for Aster services.
 //!
-//! This crate contains framework-neutral `SeaORM` helpers: connection setup, retry policy, offset
-//! pagination, full-text search query helpers, whitelisted sorting, transaction wrappers with
+//! This crate contains framework-neutral `SeaORM` helpers: connection setup, retry policy,
+//! full-text search query helpers, whitelisted sorting, transaction wrappers with
 //! outcome-aware side effects and read snapshots, backend-aware row locking with the lock
 //! witnesses a store's clock reads after (`lock`, `clock`), and the per-backend bind-parameter
 //! limit that batch statements are split by.
@@ -34,7 +34,6 @@ mod connection;
 mod driver;
 pub mod lock;
 mod metrics;
-pub mod pagination;
 mod pause_point;
 pub mod retention;
 pub mod retry;
