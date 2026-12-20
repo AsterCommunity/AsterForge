@@ -60,12 +60,10 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
     let limit = RateLimiterConfig::with_clock(
         &memory_limiter().await,
         tier(),
-        ClientAddressKeyExtractor::default().with_rejection_response(
-            move |rejection, mut response| {
-                let retry_after = rejection.retry_after_seconds();
-                response.body(format!("retry in {retry_after}s"))
-            },
-        ),
+        ClientAddressKeyExtractor::new(move |rejection, mut response| {
+            let retry_after = rejection.retry_after_seconds();
+            response.body(format!("retry in {retry_after}s"))
+        }),
         clock,
     );
     let server = HttpServer::new(move || {
@@ -155,7 +153,7 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
     let limit = RateLimiterConfig::new(
         &memory_limiter().await,
         tier(),
-        ClientAddressKeyExtractor::default(),
+        ClientAddressKeyExtractor::new(|_rejection, mut response| response.finish()),
     );
     let cors = RuntimeCorsConfig::new(
         |_| {

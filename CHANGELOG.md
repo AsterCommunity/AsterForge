@@ -2425,6 +2425,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   transparent passthrough wrapped a driver type that is not a Forge redacting type). The
   `Display` texts are fixed; the lagged variant reports the number of dropped notifications.
   Exhaustive `ConfigNotificationError` matches gain the two arms.
+- `aster_forge_middleware`: the Actix `ClientAddressKeyExtractor` no longer falls back to a
+  hardcoded English 429 body ("Too many requests, retry in Ns"). Its rejection response is
+  now required at construction: `ClientAddressKeyExtractor::new(rejection_response)` replaces
+  `Default` + `with_rejection_response`, with the same contract the Axum limiter already
+  enforces — the builder arrives preset with `429 Too Many Requests` and `Retry-After`, the
+  implementation writes the body. The `RateLimitKeyExtractor` trait documents the contract;
+  implementors that relied on the default body must supply their own envelope.
 - Upgrade `fuser` to 0.21.0 and `testcontainers` to 0.29 (with bollard 0.22), plus the
   compatible-range refresh pulled in alongside (`actix-web` 4.24, `actix-service` 2.1,
   `chrono` 0.4.46, `cookie` 0.18.4, `lettre` 0.11.26, `process-wrap` 11.1, `rand` 0.10.5,
