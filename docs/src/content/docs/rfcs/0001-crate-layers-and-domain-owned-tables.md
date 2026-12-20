@@ -226,7 +226,8 @@ let forge = ForgeMigrations::new()
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 
 // store 只能拿 ready 构造；只在内存里核对，不查数据库
-let audit = AuditLogStore::connect(&ready, ())?;
+// audit store 的配置是产品的 `DbHandles`（`DbWriter::attach_reader` 的产物）
+let audit = AuditLogStore::connect(&ready, db_handles.clone())?;
 let mail = MailOutboxStore::connect(&ready, RuntimeId::generate())?;
 ```
 
