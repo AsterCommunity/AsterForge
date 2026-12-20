@@ -323,33 +323,43 @@ impl StartupCoordinator {
             // A termination signal interrupts a hung phase mid-await: the phase future is
             // dropped, the phase and everything after it stay absent from the report (the
             // shutdown phases tolerate phases that never ran), and the caller sees the
-            // cancelled marker.
-            let stepped = async {
-                tokio::select! {
-                    biased;
-                    () = shutdown.cancelled() => None,
-                    result = async {
+            // cancelled marker. The phase future runs in its own task so that a
+            // destructor panic while the signal drops it stays isolated in that task
+            // instead of unwinding through `run` and skipping component cleanup.
+            let future = (phase.phase)();
+            let policy = phase.failure_policy;
+            let joined = tokio::spawn(
+                async move {
                     aster_forge_logging::debug!("starting startup phase");
                     let started_at = Instant::now();
-                    let result = AssertUnwindSafe(async { (phase.phase)().await })
+                    let result = AssertUnwindSafe(future)
                         .catch_unwind()
                         .await
                         .unwrap_or_else(|_| Err(PhasePanicked.into()));
                     let duration = started_at.elapsed();
                     let status = match result {
                         Ok(()) => StartupPhaseStatus::Succeeded,
-                        Err(error) if phase.failure_policy == StartupPhaseFailurePolicy::Optional => {
+                        Err(error) if policy == StartupPhaseFailurePolicy::Optional => {
                             StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
                         }
                         Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
                     };
-                        log_startup_phase_status(duration, &status);
-                        Some((status, duration))
-                    } => result,
+                    log_startup_phase_status(duration, &status);
+                    Some((status, duration))
                 }
-            }
-            .instrument(span)
-            .await;
+                .instrument(span),
+            );
+            let stepped = tokio::select! {
+                biased;
+                // An `Err(handle)` here only happens for a join after `abort`, which is
+                // exactly the cancelled case below: a phase panic is caught inside the
+                // task by the `catch_unwind` above.
+                () = shutdown.cancelled() => {
+                    joined.abort();
+                    None
+                }
+                joined = joined => joined.ok(),
+            };
             let Some((status, duration)) = stepped else {
                 cancelled = true;
                 break;

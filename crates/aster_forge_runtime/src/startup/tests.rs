@@ -202,3 +202,40 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<PhasePanicked>)
     );
 }
+
+#[tokio::test]
+async fn cancellation_isolates_a_phase_destructor_panic() {
+    // The phase future owns a guard that panics when dropped: when the cancellation
+    // drops the hung future, the destructor panic must stay isolated in the phase task
+    // instead of unwinding through the coordinator and skipping component cleanup.
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("destructor panic while the cancellation drops the phase");
+        }
+    }
+
+    let mut coordinator = StartupCoordinator::default();
+    coordinator.phase("hangs", StartupPhaseFailurePolicy::Required, || {
+        let guard = PanicOnDrop;
+        async move {
+            let _alive = guard;
+            std::future::pending::<Result<(), crate::PhaseError>>().await
+        }
+    });
+
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let runner = tokio::spawn(coordinator.run(&shutdown));
+    tokio::task::yield_now().await;
+    shutdown.cancel();
+
+    let report = tokio::time::timeout(std::time::Duration::from_secs(1), runner)
+        .await
+        .expect("the coordinator should survive the destructor panic and finish")
+        .expect("the coordinator task should not panic");
+    assert!(report.was_cancelled());
+    assert!(
+        !report.phases.iter().any(|phase| phase.name == "hangs"),
+        "the hung phase never completed and never entered the report"
+    );
+}
