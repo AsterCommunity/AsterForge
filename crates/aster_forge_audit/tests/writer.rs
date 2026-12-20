@@ -656,6 +656,11 @@ fn contains_word(message: &[u8], word: &str) -> bool {
     })
 }
 
+#[path = "writer/checkpoint.rs"]
+mod checkpoint;
+#[cfg(feature = "test-support")]
+#[path = "writer/faults.rs"]
+mod faults;
 #[path = "writer/holding.rs"]
 mod holding;
 #[path = "writer/lifecycle.rs"]

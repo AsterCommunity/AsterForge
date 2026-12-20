@@ -32,6 +32,13 @@
 //!   ([`AuditLogStore::export_csv`]). Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
+//! - `tasks` (implies `store`): the domain's upkeep (`AuditLogStore::upkeep`), a scheduled task
+//!   the product registers in its leased group.
+//! - `test-support` (implies `store`; `[dev-dependencies]` only): the `testing` module, holding
+//!   the retention cleanup (`testing::AuditLogRetention`) and the writer's fault control
+//!   (`testing::AuditWriterFaults`, from `AuditWriter::faults`), so product tests can drive
+//!   refusals and write failures without touching the table. It also enables
+//!   `aster_forge_db/test-support`, so a release-profile build that enables it fails.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -86,6 +93,8 @@ mod migrations;
 mod recovery;
 #[cfg(feature = "store")]
 mod store;
+#[cfg(feature = "test-support")]
+pub mod testing;
 #[cfg(feature = "tasks")]
 mod upkeep;
 
@@ -102,9 +111,9 @@ pub use csv_export::{
 };
 #[cfg(feature = "store")]
 pub use db_writer::{
-    AuditFinishError, AuditLogBufferConfig, AuditRecordError, AuditWriter, AuditWriterSnapshot,
-    DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
-    DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, finish_audit,
+    AuditFinishError, AuditLogBufferConfig, AuditRecordError, AuditWriter, AuditWriterCheckpoint,
+    AuditWriterDelta, AuditWriterSnapshot, DEFAULT_AUDIT_LOG_BATCH_SIZE,
+    DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER, DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, finish_audit,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
@@ -117,6 +126,3 @@ pub use store::{
     AuditLogOrder, AuditLogQuery, AuditLogQueryError, AuditLogSortKey, AuditLogSortValue,
     AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN, PAGE_LIMIT_MAX,
 };
-// The retention cleanup the upkeep runs; tests pass their own budget.
-#[cfg(feature = "test-support")]
-pub use store::retention::AuditLogRetention;
