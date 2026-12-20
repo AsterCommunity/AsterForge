@@ -12,7 +12,10 @@ async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconcil
     ]));
     let shutdown = CancellationToken::new();
     let reconciles = Arc::new(AtomicUsize::new(0));
-    let observer = Arc::new(TestConnectionObserver::default());
+    let observer = Arc::new(PanickingFirstObserver {
+        calls: AtomicUsize::new(0),
+        observations: Mutex::new(Vec::new()),
+    });
     let worker_notifier = notifier.clone();
     let worker_shutdown = shutdown.clone();
     let worker_reconciles = reconciles.clone();
@@ -212,7 +215,10 @@ async fn stable_subscription_resets_reconnect_attempt_sequence() {
     let worker_notifier = notifier.clone();
     let reconciles = Arc::new(AtomicUsize::new(0));
     let worker_reconciles = reconciles.clone();
-    let observer = Arc::new(TestConnectionObserver::default());
+    let observer = Arc::new(PanickingFirstObserver {
+        calls: AtomicUsize::new(0),
+        observations: Mutex::new(Vec::new()),
+    });
     let worker_observer = observer.clone();
     let policy = ConfigReloadReconnectPolicy {
         initial_delay: Duration::ZERO,
@@ -282,7 +288,10 @@ async fn reload_supervisor_reconnects_after_subscription_closes_and_reconciles_a
     ]));
     let shutdown = CancellationToken::new();
     let reconciles = Arc::new(AtomicUsize::new(0));
-    let observer = Arc::new(TestConnectionObserver::default());
+    let observer = Arc::new(PanickingFirstObserver {
+        calls: AtomicUsize::new(0),
+        observations: Mutex::new(Vec::new()),
+    });
     let worker_notifier = notifier.clone();
     let worker_shutdown = shutdown.clone();
     let worker_reconciles = reconciles.clone();
@@ -420,7 +429,10 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
 async fn reload_supervisor_shutdown_interrupts_reconnect_backoff() {
     let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Fail]));
     let shutdown = CancellationToken::new();
-    let observer = Arc::new(TestConnectionObserver::default());
+    let observer = Arc::new(PanickingFirstObserver {
+        calls: AtomicUsize::new(0),
+        observations: Mutex::new(Vec::new()),
+    });
     let worker_shutdown = shutdown.clone();
     let worker_observer = observer.clone();
     let policy = ConfigReloadReconnectPolicy {
@@ -919,7 +931,25 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
 async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     use aster_forge_logging::test_support::CapturedLogs;
 
+    /// A connection observer whose first call panics: the isolation must keep the
+    /// subscription alive so later observations and reloads still reach it.
+    struct PanickingFirstObserver {
+        calls: AtomicUsize,
+        observations: Mutex<Vec<aster_forge_events::EventConnectionObservation>>,
+    }
+    impl aster_forge_events::EventConnectionObserver for PanickingFirstObserver {
+        fn observe_event_connection(
+            &self,
+            observation: aster_forge_events::EventConnectionObservation,
+        ) {
+            let nth = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.observations.lock().unwrap().push(observation);
+            assert!(nth != 0, "the first connection observation panics");
+        }
+    }
+
     let logs = CapturedLogs::new();
+    let capture = logs.clone();
     let capture = logs.clone();
     let (sender, _) = broadcast::channel(8);
     let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
@@ -929,7 +959,10 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     let reloads = Arc::new(AtomicUsize::new(0));
     let worker_notifier = notifier.clone();
     let worker_shutdown = shutdown.clone();
-    let observer = Arc::new(TestConnectionObserver::default());
+    let observer = Arc::new(PanickingFirstObserver {
+        calls: AtomicUsize::new(0),
+        observations: Mutex::new(Vec::new()),
+    });
 
     let observer_for_worker = Arc::clone(&observer);
     let worker = tokio::spawn({
