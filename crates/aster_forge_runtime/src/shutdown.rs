@@ -232,6 +232,7 @@ pub(crate) type InstallTerminationSignals = fn() -> Result<SignalListeners, Runt
 /// # Errors
 ///
 /// Returns [`RuntimeSignalError::Install`] when the platform refuses to register the handlers.
+#[cfg_attr(windows, expect(clippy::unnecessary_wraps))]
 pub(crate) fn install_termination_signal_listeners() -> Result<SignalListeners, RuntimeSignalError>
 {
     #[cfg(unix)]

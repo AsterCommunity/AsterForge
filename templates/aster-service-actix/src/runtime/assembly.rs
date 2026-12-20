@@ -58,7 +58,7 @@ pub async fn prepare_state(
         aster_forge_mail::MailSendTimeout::DEFAULT,
     );
 
-    Ok(crate::runtime::AppState::new(
+    crate::runtime::AppState::new(
         config,
         database,
         cache,
@@ -66,7 +66,7 @@ pub async fn prepare_state(
         metrics,
         mail_sender,
         metrics_auth,
-    )?)
+    )
 }
 
 /// Assembles and runs the Forge runtime.
