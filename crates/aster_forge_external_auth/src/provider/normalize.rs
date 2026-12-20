@@ -168,6 +168,13 @@ fn normalize_optional_url(
     }
     let parsed = parse_external_auth_url(trimmed, field)?;
     // `http` is the operator's choice (a self-hosted provider on a LAN), never refused.
+    //
+    // Trust boundary: the generic OIDC and OAuth2 drivers trust the operator-configured issuer,
+    // discovery document and endpoint URLs, and apply no private-network policy of their own.
+    // Keeping provider endpoints out of internal networks is a deployment and product
+    // responsibility; a product that needs to pin addresses injects a trusted transport
+    // (`provider::ExternalAuthProviderConfig::outbound_http_client`, built with
+    // `aster_forge_http`'s `resolve_to_addrs` and `no_proxy`).
     if !aster_forge_utils::url::has_http_scheme(&parsed) {
         return Err(ExternalAuthError::invalid(field, Problem::NotHttpScheme));
     }
