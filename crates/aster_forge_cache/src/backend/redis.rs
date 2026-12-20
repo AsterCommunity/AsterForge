@@ -21,6 +21,8 @@ use async_trait::async_trait;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+mod byte_deletes;
+mod byte_pending;
 mod circuit;
 mod client;
 mod gcra_checks;
@@ -30,6 +32,7 @@ mod pending;
 mod scripts;
 mod startup;
 
+use byte_pending::BytePendingDeletes;
 use circuit::{CircuitEpoch, RedisAvailability, RedisFailure};
 use client::{RedisClient, RedisConnectionManager};
 use gcra_checks::{DeferredGcraChecks, FallbackReason, GcraReadiness};
@@ -89,6 +92,10 @@ struct RedisCacheInner<R> {
     pending: PendingDeletes,
     /// Whether kept group deletes collapsed into their roots (WARN once per run).
     pending_collapse: aster_forge_logging::FailureEdge,
+    /// Byte-key deletes Redis did not confirm.
+    byte_pending: BytePendingDeletes,
+    /// Whether kept byte deletes evicted their oldest (WARN once per run).
+    byte_pending_evicted: aster_forge_logging::FailureEdge,
     metrics: CacheMetrics,
     /// What an unreachable Redis at startup does: refuse, or start on the local fallback (and
     /// defer GCRA's checks, see `gcra_checks`).
@@ -131,6 +138,8 @@ where
             command_errors: CommandErrorEdges::default(),
             pending: PendingDeletes::default(),
             pending_collapse: aster_forge_logging::FailureEdge::new(),
+            byte_pending: BytePendingDeletes::default(),
+            byte_pending_evicted: aster_forge_logging::FailureEdge::new(),
             metrics,
             failure_policy: CacheBackendFailurePolicy::ReturnError,
             gcra_checks: DeferredGcraChecks::default(),
@@ -387,6 +396,12 @@ where
     }
 
     async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        self.flush_byte_deletes().await;
+        if self.byte_pending.contains(key.as_bytes()) {
+            // This instance's delete of the key has not landed on Redis: reading Redis would
+            // serve the value the delete should have hidden. The local shadow only.
+            return self.get_local_bytes(key).await;
+        }
         match self
             .redis_operation(RedisOperation::Get, self.redis.get(key))
             .await
@@ -405,6 +420,12 @@ where
     }
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        self.flush_byte_deletes().await;
+        if self.byte_pending.contains(key.as_bytes()) {
+            // Same as `get_bytes`: the delete inside the take has not landed on Redis, so the
+            // value there is one this instance should not serve. The local shadow only.
+            return self.local.take_bytes(key).await;
+        }
         match self
             .redis_operation(RedisOperation::Take, self.redis.take(key))
             .await
@@ -695,23 +716,31 @@ where
     }
 
     async fn delete(&self, key: &str) {
+        self.flush_byte_deletes().await;
         self.delete_local(key).await;
-        let _: Option<()> = self
+        if self
             .redis_operation(RedisOperation::Delete, self.redis.delete(key))
             .await
-            .ok();
+            .is_err()
+        {
+            self.record_byte_deletes(&[key.to_owned()]);
+        }
     }
 
     async fn delete_many(&self, keys: &[String]) {
+        self.flush_byte_deletes().await;
         for key in keys {
             self.delete_local(key).await;
         }
         if !keys.is_empty() {
             let keys: Vec<&[u8]> = keys.iter().map(String::as_bytes).collect();
-            let _: Option<()> = self
+            if self
                 .redis_operation(RedisOperation::DeleteMany, self.redis.delete_keys(&keys))
                 .await
-                .ok();
+                .is_err()
+            {
+                self.record_byte_deletes(keys);
+            }
         }
     }
 }
