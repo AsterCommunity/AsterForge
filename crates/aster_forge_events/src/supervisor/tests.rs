@@ -221,10 +221,8 @@ fn an_observer_panicking_on_its_first_call_is_isolated_per_call() {
     }
     let calls = std::sync::atomic::AtomicU32::new(0);
     let observer = |_: EventConnectionObservation| {
-        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if calls.load(std::sync::atomic::Ordering::SeqCst) == 1 {
-            panic!("the first observation panics");
-        }
+        let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(call != 0, "the first observation panics");
     };
     observer.observe_event_connection(observation());
     observer.observe_event_connection(observation());

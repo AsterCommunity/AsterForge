@@ -719,9 +719,8 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
                         let worker_reloads = worker_reloads.clone();
                         let _ = message;
                         async move {
-                            if worker_reloads.fetch_add(1, Ordering::SeqCst) == 0 {
-                                panic!("the first reload callback panics on its input");
-                            }
+                            let first = worker_reloads.fetch_add(1, Ordering::SeqCst);
+                            assert!(first != 0, "the first reload callback panics on its input");
                             Ok(())
                         }
                     };
@@ -757,7 +756,9 @@ async fn a_panicking_reload_callback_does_not_take_the_subscription_down() {
     .await
     .expect("the second reload must still reach the callback after the first panicked");
     shutdown.cancel();
-    let _ = timeout(Duration::from_secs(1), worker).await;
+    timeout(Duration::from_secs(1), worker)
+        .await
+        .expect("worker should finish after shutdown");
 
     let text = logs.text();
     assert!(
@@ -828,7 +829,9 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
     .await
     .expect("both panicking reloads must still reach the callback");
     shutdown.cancel();
-    let _ = timeout(Duration::from_secs(1), worker).await;
+    timeout(Duration::from_secs(1), worker)
+        .await
+        .expect("worker should finish after shutdown");
 
     // WARN is edge-triggered per failure run: the first panic warns, the repeat is DEBUG.
     let events = logs.events();
@@ -857,7 +860,6 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     )]));
     let shutdown = CancellationToken::new();
     let reloads = Arc::new(AtomicUsize::new(0));
-    let worker_reloads = reloads.clone();
     let worker_notifier = notifier.clone();
     let worker_shutdown = shutdown.clone();
     let observer = Arc::new(TestConnectionObserver::default());
@@ -912,7 +914,9 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     .await
     .expect("the reload must still reach the callback after the observer panicked");
     shutdown.cancel();
-    let _ = timeout(Duration::from_secs(1), worker).await;
+    timeout(Duration::from_secs(1), worker)
+        .await
+        .expect("worker should finish after shutdown");
     let text = logs.text();
     assert!(text.contains("callback_panicked"), "{text}");
 }
