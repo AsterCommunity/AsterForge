@@ -2431,6 +2431,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   registered shutdown phase ran, and each component had to tolerate its startup never having
   executed (#911); components that relied on that tolerance for never-started shutdowns no
   longer receive them.
+- `aster_forge_tasks`: a `BackgroundTaskComponent` whose `TaskConsumerConfig` was refused now
+  spawns none of its groups (its other `.spawn` workers and consumers included). Its required
+  `task_consumer_config` startup phase always fails, so the runtime never starts; with #937 a
+  startup cancelled or aborted before that phase skips the unstarted component's shutdown, and
+  spawning workers at registration would have left them running while its dependents shut down.
 - `aster_forge_middleware`: the CORS combination `CorsAllowedOrigins::Any` +
   `allow_credentials = true` is now an invalid runtime policy (previously the middleware
   reflected every request origin with `Access-Control-Allow-Credentials: true`). Reject it

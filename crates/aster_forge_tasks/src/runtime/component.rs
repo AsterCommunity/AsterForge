@@ -46,7 +46,8 @@ type SpawnGroup = Box<dyn FnOnce(CancellationToken) -> BackgroundTasks + Send>;
 ///
 /// Then register it with `AsterRuntime::builder().component(..)`, or with
 /// `RuntimeComponentRegistry::register_bundle` in a test of the component graph. Its workers start
-/// when it is added.
+/// when it is added; a component whose [`consumer`](Self::consumer) config was refused spawns no
+/// group at all, because its required startup phase always fails.
 ///
 /// Shutdown: the group's stop token is the runtime's shutdown token, cancelled when the service
 /// stops (with [`after_service`](Self::after_service), a token of its own, cancelled in the
@@ -105,9 +106,10 @@ impl BackgroundTaskComponent {
     /// Adds a consumer, run by Forge's runner with `config`'s shutdown budget. The runner owns a
     /// new [`TaskRuntimeStatus`], which [`consumer_statuses`](Self::consumer_statuses) returns.
     ///
-    /// A `config` whose budget is over 24 hours is refused: the consumer does not run, and the
+    /// A `config` whose budget is over 24 hours is refused: the consumer does not run, the
     /// component's required startup phase `task_consumer_config` fails, so the runtime does
-    /// not start.
+    /// not start, and none of the component's groups (its other consumers and [`spawn`]
+    /// workers included) is spawned.
     ///
     /// Not for the mail outbox: `aster_forge_mail::MailOutboxConsumer` gets a runtime component
     /// of its own, `MAIL_OUTBOX_COMPONENT` (#605), which runs it, stops its claiming and then
@@ -162,6 +164,10 @@ impl BackgroundTaskComponent {
     }
 
     /// Spawns every group from `stop`: what the registry then owns.
+    ///
+    /// A refused consumer config leaves no group to spawn: the component's required startup phase
+    /// always fails, and a startup cancelled or aborted before that phase begins skips the
+    /// unstarted component's shutdown (#937), so a worker spawned here would never be joined.
     fn spawn_with(self, stop: &CancellationToken) -> SpawnedComponent {
         let Self {
             name,
@@ -169,12 +175,17 @@ impl BackgroundTaskComponent {
             refused,
             ..
         } = self;
-        SpawnedComponent {
-            name,
-            groups: groups
+        let groups = if refused.is_some() {
+            Vec::new()
+        } else {
+            groups
                 .into_iter()
                 .map(|spawn| spawn(stop.clone()))
-                .collect(),
+                .collect()
+        };
+        SpawnedComponent {
+            name,
+            groups,
             refused,
         }
     }
@@ -223,10 +234,12 @@ impl RuntimeComponentBundle for SpawnedComponent {
     }
 }
 
-/// The group's workers start when it is registered (for a runtime, when the runtime is built).
-/// They stop on the registry's [`shutdown_token`](RuntimeComponentRegistry::shutdown_token), the
-/// runtime's, unless the group runs [`after_service`](BackgroundTaskComponent::after_service);
-/// either way the shutdown phase stops and joins them.
+/// The group's workers start when it is registered (for a runtime, when the runtime is built),
+/// unless a consumer config was refused: then no group spawns and the required startup phase
+/// fails. They stop on the registry's
+/// [`shutdown_token`](RuntimeComponentRegistry::shutdown_token), the runtime's, unless the group
+/// runs [`after_service`](BackgroundTaskComponent::after_service); either way the shutdown phase
+/// stops and joins them.
 impl RuntimeComponentBundle for BackgroundTaskComponent {
     fn register(
         self,

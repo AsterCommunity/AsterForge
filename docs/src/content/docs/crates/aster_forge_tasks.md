@@ -227,6 +227,10 @@ let component = tasks
   `background_task_component*` 构造器及其四个类型已删除（#607）。
 - 注册到 `AsterRuntime::builder().component(..)` 时 worker 立即启动，停止 token 是 runtime 的 shutdown token；
   `.after_service()` 换成组件自己的 token，到组件关机阶段才取消，给服务停止期间仍要运行的进程维护任务用。
+  某个 `.consumer(..)` 的 `TaskConsumerConfig` 被拒绝时，组件注册必需的 startup phase
+  `task_consumer_config` 并在启动时失败（运行时不会启动），且该组件的任何 group（包括其他有效的 worker 和
+  consumer）都不生成；因此启动在这个 phase 开始前被取消时，不会留下未 join 的 worker 越过依赖组件的关机阶段
+  继续运行。
   产品测试可以把同一个组件 `register_bundle` 进一个 `RuntimeComponentRegistry` 来检查组件图，没有服务，
   worker 在关机阶段停止。
 - periodic task 的记录逻辑由产品传入 hook。
