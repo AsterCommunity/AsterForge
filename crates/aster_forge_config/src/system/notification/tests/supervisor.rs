@@ -819,12 +819,12 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
     )]));
     let shutdown = CancellationToken::new();
     let reloads = Arc::new(AtomicUsize::new(0));
-    let worker_reloads = reloads.clone();
     let worker_notifier = notifier.clone();
     let worker_shutdown = shutdown.clone();
 
     let worker = tokio::spawn({
         let capture = capture.clone();
+        let worker_reloads = reloads.clone();
         async move {
             capture
                 .capture_future(async move {
@@ -832,8 +832,8 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
                         let worker_reloads = worker_reloads.clone();
                         let _ = message;
                         async move {
-                            worker_reloads.fetch_add(1, Ordering::SeqCst);
-                            panic!("every reload callback panics");
+                            let nth = worker_reloads.fetch_add(1, Ordering::SeqCst);
+                            panic!("reload {nth} panics");
                         }
                     };
                     let mut reconcile = || async { Ok(()) };
@@ -852,29 +852,50 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
         }
     });
 
-    for _ in 0..2 {
+    timeout(Duration::from_secs(1), async {
+        while notifier.subscribe_attempts() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the worker should subscribe before the reloads");
+
+    // One message at a time, each panic observed before the next send: the loop is alive
+    // between panics, and the WARN is edge-triggered per failure run (first WARN, then DEBUG).
+    for delivered in 1..=3 {
         sender
             .send(ConfigReloadMessage::new(
                 TEST_NAMESPACE,
                 rid("node-b"),
                 ["feature"],
             ))
-            .expect("the subscription should still exist for both reloads");
+            .unwrap_or_else(|error| {
+                panic!(
+                    "reload {delivered} should reach the live subscription; reloads={:?}, \
+                     logs={}",
+                    reloads.load(Ordering::SeqCst),
+                    logs.text()
+                )
+            });
+        timeout(Duration::from_secs(1), async {
+            while reloads.load(Ordering::SeqCst) != delivered {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "reload {delivered} should be isolated and counted; reloads={:?}, logs={}",
+                reloads.load(Ordering::SeqCst),
+                logs.text()
+            )
+        });
     }
-    timeout(Duration::from_secs(1), async {
-        while reloads.load(Ordering::SeqCst) < 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("both panicking reloads must still reach the callback");
     shutdown.cancel();
     timeout(Duration::from_secs(1), worker)
         .await
-        .expect("worker should finish after shutdown")
-        .expect("worker should succeed");
+        .expect("worker should finish after shutdown");
 
-    // WARN is edge-triggered per failure run: the first panic warns, the repeat is DEBUG.
     let events = logs.events();
     let panics = events
         .iter()
@@ -884,7 +905,11 @@ async fn a_repeating_panicking_callback_warns_once_per_failure_run() {
     let text = logs.text();
     assert_eq!(
         panics,
-        [(Level::Warn, "reload"), (Level::Debug, "reload")],
+        [
+            (Level::Warn, "reload"),
+            (Level::Debug, "reload"),
+            (Level::Debug, "reload"),
+        ],
         "{text}"
     );
 }
