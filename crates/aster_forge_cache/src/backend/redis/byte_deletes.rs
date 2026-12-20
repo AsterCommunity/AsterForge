@@ -5,7 +5,7 @@
 //! byte-key counterpart of the group path's `settle_pending`/`delete_group_keys` (`groups.rs`).
 
 use super::byte_pending::Recorded;
-use super::{RedisCacheInner, RedisOperation};
+use super::{RedisCacheInner, RedisClient, RedisOperation};
 
 impl<R> RedisCacheInner<R>
 where
