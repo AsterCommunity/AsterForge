@@ -2,8 +2,9 @@ use aster_forge_utils::setting::{
     Bounded, Bounds, CountBounds, FiniteF32, NonNegative, Positive, SettingError, SettingProblem,
     Switch,
 };
+use std::error::Error;
 
-use super::{RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry};
+use super::{ConfigReadError, RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry};
 use crate::{
     ConfigCoreError,
     system::{CheckedValue, ConfigKey, ConfigSource, ConfigValueType, ConfigVisibility},
@@ -192,6 +193,32 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
         assert!(chain.contains("supersampling"), "{chain}");
     }
     assert!(SWITCH_STRICT.read(&lookup).is_err(), "bool is strict");
+}
+
+/// A build function's cross-key refusal names the key, carries the given source and quotes no
+/// stored value in its `Display` or `Debug`.
+#[test]
+fn a_build_functions_refused_names_the_key_and_hides_the_value() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("credentials with every origin is refused")]
+    struct Combining;
+
+    let refused = ConfigReadError::refused("cors_allow_credentials", Combining);
+    assert_eq!(refused.key(), "cors_allow_credentials");
+    assert_eq!(
+        refused.to_string(),
+        "the stored value of cors_allow_credentials is invalid"
+    );
+    let chain = format!(
+        "{refused}: {}; {refused:?}",
+        Error::source(&refused).unwrap()
+    );
+    assert!(chain.contains("credentials with every origin"), "{chain}");
+    assert!(!chain.contains("stored-input"), "{chain}");
+
+    let boxed: Box<dyn Error + Send + Sync> = Box::new(Combining);
+    let refused = ConfigReadError::refused("cors_allow_credentials", boxed);
+    assert_eq!(refused.key(), "cors_allow_credentials");
 }
 
 crate::define_config_registry! {
