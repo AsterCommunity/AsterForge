@@ -465,6 +465,74 @@ fn if_header_rejects_ambiguous_or_empty_grammar() {
 }
 
 #[test]
+fn if_header_etag_conditions_scan_to_the_closing_quote() {
+    // RFC 9110 §8.8.3: etagc is every visible character except DQUOTE, so `]` is a value
+    // character; RFC 4918 §10.4.2 makes the condition "[" entity-tag "]". Splitting at the
+    // first `]` truncated the condition and 400ed every conditional request for a resource
+    // whose tag held one (#907).
+    let parsed = parsed_if(r#"(["abc]def"])"#);
+    assert_eq!(
+        parsed.groups[0].lists[0].conditions,
+        [IfStateCondition::Etag {
+            value: r#""abc]def""#.to_string(),
+            sense: IfConditionSense::Matches,
+        }]
+    );
+
+    let lone_bracket = parsed_if(r#"(["]])"#);
+    assert_eq!(
+        lone_bracket.groups[0].lists[0].conditions,
+        [IfStateCondition::Etag {
+            value: r#""]""#.to_string(),
+            sense: IfConditionSense::Matches,
+        }]
+    );
+}
+
+#[test]
+fn if_header_etag_conditions_keep_their_evaluation_across_a_bracket() {
+    let target = request_target("/current.txt");
+    let resolver = MockIfStateResolver {
+        states: HashMap::from([(
+            "/current.txt".to_string(),
+            DavIfResourceState {
+                etag: Some(
+                    aster_forge_webdav::ports::backend::DavEntityTag::new("abc]def")
+                        .expect("entity tag"),
+                ),
+                lock_tokens: vec![],
+            },
+        )]),
+        ..MockIfStateResolver::default()
+    };
+    let matching = parsed_if(r#"(["abc]def"])"#);
+    evaluate(&resolver, &target, Some(&matching))
+        .expect("the tag with a `]` should match its own resource");
+
+    let mismatched = parsed_if(r#"(["abc]other"])"#);
+    let error = evaluate(&resolver, &target, Some(&mismatched))
+        .expect_err("a different tag still fails the precondition");
+    assert!(matches!(
+        error,
+        DavIfEvaluationError::Protocol(error)
+            if error.kind() == DavProtocolErrorKind::PreconditionFailed
+    ));
+}
+
+#[test]
+fn if_header_etag_conditions_reject_non_condition_shapes() {
+    // RFC 4918 §10.4.2: the condition is "[" entity-tag "]". An unquoted name was tolerated
+    // before and could only ever fail to match silently; a 400 at the parse is the honest
+    // answer for a shape that is not a condition.
+    for value in [r#"([abc])"#, r#"(["abc]"#, r#"(["v1""#] {
+        assert!(
+            parse_if_header(&headers("If", value)).is_err(),
+            "{value} is not an entity-tag condition"
+        );
+    }
+}
+
+#[test]
 fn if_header_accepts_case_insensitive_not_and_groups_tagged_lists() {
     let parsed = parse_if_header(&headers(
         "If",

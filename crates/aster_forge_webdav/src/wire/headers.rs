@@ -760,23 +760,13 @@ impl<'a> IfHeaderParser<'a> {
         Ok(IfStateList { conditions })
     }
 
+    /// A coded-URL token: `<` + URI + `>` (RFC 4918 §10.4.2). `>` is not a URI character, so
+    /// the first `>` is the token's end and a plain split is exact.
     fn parse_angle_value(&mut self) -> Result<String, DavProtocolError> {
-        self.parse_delimited('<', '>')
-    }
-
-    fn parse_bracket_value(&mut self) -> Result<String, DavProtocolError> {
-        self.parse_delimited('[', ']')
-    }
-
-    fn parse_delimited(
-        &mut self,
-        opening: char,
-        closing: char,
-    ) -> Result<String, DavProtocolError> {
-        self.expect_char(opening)?;
+        self.expect_char('<')?;
         let (value, after) = self
             .rest
-            .split_once(closing)
+            .split_once('>')
             .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
         self.rest = after;
         let value = value.trim();
@@ -784,6 +774,34 @@ impl<'a> IfHeaderParser<'a> {
             return Err(DavProtocolError::bad_request("Invalid If header"));
         }
         Ok(value.to_string())
+    }
+
+    /// An entity-tag condition: `[` entity-tag `]`, with no linear whitespace between the
+    /// bracket, the tag and the closing bracket (RFC 4918 §10.4.1). The tag is
+    /// `[ weak ] DQUOTE *etagc DQUOTE` (RFC 9110 §8.8.3), so a `]` inside the quotes is a value
+    /// character: scanning to the closing DQUOTE is what keeps `["abc]def"]` one condition
+    /// instead of a truncated, always-failing one (#907). The weak `W/` prefix is not accepted
+    /// yet. The value keeps its quotes — that is the name the evaluation compares.
+    fn parse_bracket_value(&mut self) -> Result<String, DavProtocolError> {
+        self.expect_char('[')?;
+        self.skip_linear_whitespace();
+        let quoted = self.parse_quoted_etag()?;
+        self.skip_linear_whitespace();
+        self.expect_char(']')?;
+        Ok(quoted)
+    }
+
+    /// A DQUOTE, the value up to the next DQUOTE, and the closing DQUOTE, returned with the
+    /// quotes. Only an unterminated value is rejected here: the value is opaque, and an
+    /// `etagc` violation can only ever fail to match, the same as any other name.
+    fn parse_quoted_etag(&mut self) -> Result<String, DavProtocolError> {
+        self.expect_char('"')?;
+        let Some(end) = self.rest.find('"') else {
+            return Err(DavProtocolError::bad_request("Invalid If header"));
+        };
+        let quoted = format!("\"{}\"", &self.rest[..end]);
+        self.rest = &self.rest[end + 1..];
+        Ok(quoted)
     }
 
     fn consume_not(&mut self) -> IfConditionSense {
