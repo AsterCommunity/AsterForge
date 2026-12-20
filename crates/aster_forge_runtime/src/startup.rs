@@ -12,6 +12,8 @@ use aster_forge_logging::Instrument as _;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use futures::FutureExt;
 
+use tokio_util::sync::CancellationToken;
+
 use crate::{PhaseError, PhasePanicked};
 
 type StartupFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
@@ -189,6 +191,8 @@ pub struct StartupPhaseReport {
 pub struct StartupReport {
     /// Phase reports in execution order.
     pub phases: Vec<StartupPhaseReport>,
+    /// Whether a termination signal cancelled startup before all phases ran.
+    cancelled: bool,
 }
 
 /// Logs a phase's status inside its `startup_phase` span, which carries the phase name.
@@ -219,7 +223,21 @@ impl StartupReport {
     /// Returns a report from phase entries.
     #[must_use]
     pub fn new(phases: Vec<StartupPhaseReport>) -> Self {
-        Self { phases }
+        Self {
+            phases,
+            cancelled: false,
+        }
+    }
+
+    /// Marks the report: a termination signal cancelled startup before all phases ran.
+    pub(crate) fn mark_cancelled(&mut self) {
+        self.cancelled = true;
+    }
+
+    /// Returns whether a termination signal cancelled startup before all phases ran.
+    #[must_use]
+    pub fn was_cancelled(&self) -> bool {
+        self.cancelled
     }
 
     /// Returns whether startup was aborted by a required phase failure.
@@ -296,31 +314,46 @@ impl StartupCoordinator {
     /// the report while later phases continue.
     /// Callback construction and polling panics follow the same required/optional policy. This
     /// lets the runtime clean up components that started before a product startup hook panicked.
-    pub(crate) async fn run(&mut self) -> StartupReport {
+    pub(crate) async fn run(&mut self, shutdown: &CancellationToken) -> StartupReport {
         let mut reports = Vec::with_capacity(self.phases.len());
+        let mut cancelled = false;
 
         for phase in &mut self.phases {
             let span = startup_phase_span(phase.name, phase.failure_policy);
-            let (status, duration) = async {
-                aster_forge_logging::debug!("starting startup phase");
-                let started_at = Instant::now();
-                let result = AssertUnwindSafe(async { (phase.phase)().await })
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(|_| Err(PhasePanicked.into()));
-                let duration = started_at.elapsed();
-                let status = match result {
-                    Ok(()) => StartupPhaseStatus::Succeeded,
-                    Err(error) if phase.failure_policy == StartupPhaseFailurePolicy::Optional => {
-                        StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
-                    }
-                    Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
-                };
-                log_startup_phase_status(duration, &status);
-                (status, duration)
+            // A termination signal interrupts a hung phase mid-await: the phase future is
+            // dropped, the phase and everything after it stay absent from the report (the
+            // shutdown phases tolerate phases that never ran), and the caller sees the
+            // cancelled marker.
+            let stepped = async {
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => None,
+                    result = async {
+                    aster_forge_logging::debug!("starting startup phase");
+                    let started_at = Instant::now();
+                    let result = AssertUnwindSafe(async { (phase.phase)().await })
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| Err(PhasePanicked.into()));
+                    let duration = started_at.elapsed();
+                    let status = match result {
+                        Ok(()) => StartupPhaseStatus::Succeeded,
+                        Err(error) if phase.failure_policy == StartupPhaseFailurePolicy::Optional => {
+                            StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
+                        }
+                        Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
+                    };
+                        log_startup_phase_status(duration, &status);
+                        Some((status, duration))
+                    } => result,
+                }
             }
             .instrument(span)
             .await;
+            let Some((status, duration)) = stepped else {
+                cancelled = true;
+                break;
+            };
 
             let should_abort = matches!(status, StartupPhaseStatus::Failed(_));
             reports.push(StartupPhaseReport {
@@ -334,7 +367,11 @@ impl StartupCoordinator {
             }
         }
 
-        StartupReport::new(reports)
+        let mut report = StartupReport::new(reports);
+        if cancelled {
+            report.mark_cancelled();
+        }
+        report
     }
 }
 

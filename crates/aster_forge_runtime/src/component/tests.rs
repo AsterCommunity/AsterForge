@@ -61,7 +61,9 @@ async fn registry_runs_component_startup_and_records_task_descriptors() {
             }
         });
 
-    let report = registry.startup().await;
+    let report = registry
+        .startup(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(!report.aborted());
     assert_eq!(

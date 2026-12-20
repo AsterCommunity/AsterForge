@@ -88,6 +88,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A termination signal interrupts a hung startup (`aster_forge_runtime`, #912)** —
+  `AsterRuntime::run` installs the signal handler before startup and checkpoints every startup
+  phase on the runtime's shutdown token: a signal mid-startup drops the hung phase future, skips
+  every later phase, cleans the components that already started (their shutdown phases run; the
+  product stop hook does not, and phases that never ran are tolerated) and returns
+  `AsterRuntimeError::StartupCancelled { startup_report, shutdown_report }` — how far startup got
+  and what was cleaned up. `StartupReport::was_cancelled` reports the cancellation to direct
+  registry users. Breaking: `AsterRuntimeError::StartupCancelled` is a new variant, so products
+  matching the error exhaustively add an arm.
+
 - **A product upgrade preflight under the migration lock, before any Forge entry
   (`aster_forge_db_migration`, #874)** — `MigrationLockOptions::with_preflight(ProductPreflight)`
   declares the one place a product refuses an upgrade its data cannot take.

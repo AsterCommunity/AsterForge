@@ -311,6 +311,16 @@ pub enum AsterRuntimeError {
         /// Complete ordered report, including failures and dependency cleanup results.
         report: crate::ShutdownReport,
     },
+    /// A termination signal cancelled startup. Components that completed startup were
+    /// cleaned up; phases that never ran were tolerated by the shutdown report.
+    StartupCancelled {
+        /// Startup report: how far startup got before the signal arrived, including
+        /// phases that completed and the phase that was interrupted.
+        startup_report: crate::StartupReport,
+        /// Cleanup report: completed phases ran their cleanup, cancelled and never-run
+        /// phases are tolerated.
+        shutdown_report: crate::ShutdownReport,
+    },
     /// The platform refused to install the termination signal listeners. The runtime stops
     /// before startup: a process that cannot observe termination signals would otherwise exit
     /// "gracefully" with status 0 the moment its orchestration asks it to stop.
@@ -338,6 +348,9 @@ impl fmt::Display for AsterRuntimeError {
                 f,
                 "runtime shutdown completed with failed phases, first failed phase {phase}"
             ),
+            Self::StartupCancelled { .. } => {
+                f.write_str("runtime startup cancelled by a termination signal")
+            }
             Self::SignalInstall { .. } => {
                 f.write_str("runtime could not install the termination signal listeners")
             }
@@ -355,7 +368,8 @@ impl Error for AsterRuntimeError {
                 ..
             }
             | Self::SignalInstall { source } => Some(source.as_ref()),
-            Self::MissingService
+            Self::StartupCancelled { .. }
+            | Self::MissingService
             | Self::DuplicateService
             | Self::Service { .. }
             | Self::BeforeShutdown { .. }
@@ -443,13 +457,38 @@ where
             (self.install_signals)().map_err(|error| AsterRuntimeError::SignalInstall {
                 source: Arc::new(error),
             })?;
-        let startup_report = self.registry.startup().await;
+        // The handler drives the shutdown token from the first moment, so a signal
+        // interrupts a hung startup. The product stop hook only runs once startup
+        // completed: a signal during startup cancels startup, and there is no service to
+        // stop yet (#912).
+        let service_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal_task = RuntimeSignalTask(spawn_termination_signal_handler(
+            listeners,
+            self.shutdown_token.clone(),
+            service_started.clone(),
+            self.stop_on_signal,
+        ));
+
+        let startup_report = self.registry.startup(&self.shutdown_token).await;
+        if startup_report.was_cancelled() {
+            self.shutdown_token.cancel();
+            self.service_shutdown_token.cancel();
+            let shutdown_report = self.registry.shutdown().await;
+            log_shutdown_report(&shutdown_report);
+            signal_task.cancel_and_join().await;
+            aster_forge_logging::info!("startup cancelled by a termination signal");
+            return Err(AsterRuntimeError::StartupCancelled {
+                startup_report,
+                shutdown_report,
+            });
+        }
         if let Some((phase, source)) = startup_report.abort_cause() {
             let source = Arc::clone(source);
             self.shutdown_token.cancel();
             self.service_shutdown_token.cancel();
             let shutdown_report = self.registry.shutdown().await;
             log_shutdown_report(&shutdown_report);
+            signal_task.cancel_and_join().await;
             return Err(AsterRuntimeError::Startup {
                 phase,
                 source,
@@ -457,12 +496,7 @@ where
                 shutdown_report,
             });
         }
-
-        let signal_task = RuntimeSignalTask(spawn_termination_signal_handler(
-            listeners,
-            self.shutdown_token.clone(),
-            self.stop_on_signal,
-        ));
+        service_started.store(true, std::sync::atomic::Ordering::SeqCst);
 
         // Own the await inside the boundary so destruction of a completed service future is
         // covered as well as its poll. Destruction after catch_unwind would bypass cleanup.

@@ -206,7 +206,7 @@ async fn optional_startup_panic_is_reported_and_later_phases_continue() {
             .startup("next", StartupPhaseFailurePolicy::Required, || async {
                 Ok(())
             });
-        let report = tokio::spawn(async move { registry.startup().await })
+        let report = tokio::spawn(async move { registry.startup(&CancellationToken::new()).await })
             .await
             .expect("optional startup panic must be isolated");
         assert!(!report.aborted());

@@ -100,7 +100,9 @@ async fn startup_coordinator_runs_required_phases_in_order() {
             Ok(())
         });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(!report.has_failures());
     assert!(!report.aborted());
@@ -133,7 +135,9 @@ async fn startup_coordinator_aborts_after_required_failure() {
             Ok(())
         });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(report.has_failures());
     assert!(report.aborted());
@@ -164,7 +168,9 @@ async fn startup_coordinator_continues_after_optional_failure() {
             Ok(())
         });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(report.has_failures());
     assert!(!report.aborted());
@@ -184,7 +190,9 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
         panic!("startup hook failed")
     });
 
-    let report = coordinator.run().await;
+    let report = coordinator
+        .run(&tokio_util::sync::CancellationToken::new())
+        .await;
 
     assert!(report.aborted());
     assert!(

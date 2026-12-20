@@ -295,6 +295,7 @@ impl SignalListeners {
 pub(crate) fn spawn_termination_signal_handler<F, Fut>(
     listeners: SignalListeners,
     shutdown_token: CancellationToken,
+    service_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     on_signal: F,
 ) -> JoinHandle<()>
 where
@@ -309,7 +310,11 @@ where
             );
         }
         shutdown_token.cancel();
-        on_signal().await;
+        // The product stop hook only runs for a service that exists: a signal during
+        // startup cancels startup, and there is nothing for the hook to stop (#912).
+        if service_started.load(std::sync::atomic::Ordering::SeqCst) {
+            on_signal().await;
+        }
     })
 }
 

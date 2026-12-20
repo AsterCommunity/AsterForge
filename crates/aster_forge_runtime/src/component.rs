@@ -278,9 +278,9 @@ impl RuntimeComponentRegistry {
         self.health.run_scope(scope).await
     }
 
-    /// Runs registered startup phases.
-    pub(crate) async fn startup(&mut self) -> StartupReport {
-        self.startup.run().await
+    /// Runs registered startup phases, interruptible by a termination signal.
+    pub(crate) async fn startup(&mut self, shutdown: &CancellationToken) -> StartupReport {
+        self.startup.run(shutdown).await
     }
 
     /// Validates the registrations and that the component dependency graph is resolvable.
