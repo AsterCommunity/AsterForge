@@ -147,3 +147,90 @@ async fn acquisition_failures_warn_once_and_lease_events_run_in_the_lease_span()
     assert_eq!(stopped.level, Level::Debug);
     assert_eq!(stopped.field("exit"), Some("shutdown"));
 }
+
+/// Fails the first `failures` renewals, then keeps the lease.
+struct RenewFailures {
+    failures: usize,
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::lease::supervisor::RuntimeLeaseStore for Arc<RenewFailures> {
+    type Error = Unavailable;
+
+    async fn try_acquire(
+        &self,
+        _: RuntimeLeaseClaim<'_>,
+    ) -> Result<RuntimeLeaseAcquire, Unavailable> {
+        Ok(RuntimeLeaseAcquire::Acquired { generation: 1 })
+    }
+
+    async fn renew(&self, _: &RuntimeLeaseFence, _: Duration) -> Result<FencedWrite, Unavailable> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) < self.failures {
+            Err(Unavailable)
+        } else {
+            Ok(FencedWrite::Applied)
+        }
+    }
+
+    async fn release(&self, _: &RuntimeLeaseFence) -> Result<(), Unavailable> {
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn renewal_failures_warn_once_retry_at_debug_and_log_recovery() {
+    let store = Arc::new(RenewFailures {
+        failures: 2,
+        calls: AtomicUsize::new(0),
+    });
+    let config = RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.scheduler"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(30))
+    .renew_interval(Duration::from_secs(10))
+    .standby_retry_interval(Duration::from_secs(1));
+    let shutdown = CancellationToken::new();
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        tokio::join!(
+            crate::lease::supervisor::supervise(
+                store.clone(),
+                config,
+                shutdown.clone(),
+                |_, _| (),
+                |()| async {},
+            ),
+            async {
+                tokio::time::sleep(Duration::from_secs(13)).await;
+                shutdown.cancel();
+            }
+        );
+    })
+    .await;
+
+    let events = logs.events();
+    let failures = events
+        .iter()
+        .filter(|event| {
+            event.message == "runtime lease renewal failed; retrying until the local deadline"
+        })
+        .map(|event| event.level)
+        .collect::<Vec<_>>();
+    assert_eq!(failures, [Level::Warn, Level::Debug], "{}", logs.text());
+    let recovered = events
+        .iter()
+        .filter(|event| event.message == "runtime lease renewal recovered")
+        .collect::<Vec<_>>();
+    assert_eq!(recovered.len(), 1, "{}", logs.text());
+    assert_eq!(recovered[0].level, Level::Info);
+    assert_eq!(store.calls.load(Ordering::SeqCst), 3);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.message == "runtime lease renewal failed; stopping workload"),
+        "{}",
+        logs.text()
+    );
+}
