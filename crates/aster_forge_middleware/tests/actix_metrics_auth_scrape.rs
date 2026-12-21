@@ -40,7 +40,10 @@ fn provider() -> MetricsProvider {
         ])
         .unwrap()
         .remove(0);
-    ProductCounter::from_handle(handle).unwrap().inc(&[], 3);
+    ProductCounter::from_handle(handle)
+        .unwrap()
+        .bind(&[])
+        .inc(3);
     provider
 }
 

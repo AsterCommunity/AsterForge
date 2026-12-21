@@ -235,6 +235,45 @@ async fn http_status_attributes_are_integers_for_completed_and_failed_streams() 
     }
 }
 
+/// Equivalent spellings of an integer label (`"200"` and `"0200"`) resolve to one series:
+/// one exported attribute set holding the parsed value and both observations counted.
+#[cfg(feature = "backend-prometheus")]
+#[tokio::test]
+async fn equivalent_integer_label_spellings_share_one_series() {
+    use crate::{MetricsRecorder, StreamFailure};
+    let provider = crate::MetricsProvider::builder()
+        .with_prometheus()
+        .unwrap()
+        .build()
+        .unwrap();
+    let recorder = crate::InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
+    for status in ["200", "0200"] {
+        recorder.record_http_stream_failure(
+            "GET",
+            "https",
+            "/route",
+            status.parse().unwrap(),
+            0.125,
+            StreamFailure::Transport,
+        );
+    }
+    let raw = provider
+        .export_prometheus(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let lines: Vec<_> = raw
+        .lines()
+        .filter(|line| line.starts_with("http_server_request_duration_seconds_count{"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{raw}");
+    assert!(
+        lines[0].contains("http_response_status_code=\"200\""),
+        "{raw}"
+    );
+    assert!(lines[0].ends_with(" 2"), "{raw}");
+    provider.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
 #[tokio::test]
 async fn otlp_only_and_dual_readers_export_one_cumulative_schema() {
     for pull in [false, true] {
@@ -257,8 +296,8 @@ async fn otlp_only_and_dual_readers_export_one_cumulative_schema() {
             ])
             .unwrap();
         let counter = ProductCounter::from_handle(handles[0].clone()).unwrap();
-        counter.inc(&["ingress"], 5);
-        counter.inc(&["ingress"], 7);
+        counter.bind(&["ingress"]).inc(5);
+        counter.bind(&["ingress"]).inc(7);
         provider.force_flush(Duration::from_secs(2)).await.unwrap();
         let request =
             ExportMetricsServiceRequest::decode(received.join().unwrap().as_slice()).unwrap();
@@ -314,7 +353,10 @@ async fn rejection_is_locally_observable_without_secret_details() {
         )])
         .unwrap()
         .remove(0);
-    ProductCounter::from_handle(handle).unwrap().inc(&[], 1);
+    ProductCounter::from_handle(handle)
+        .unwrap()
+        .bind(&[])
+        .inc(1);
     let _ = provider.force_flush(Duration::from_secs(2)).await;
     received.join().unwrap();
     assert_eq!(diagnostics.snapshot().failures, 1);
@@ -382,13 +424,14 @@ async fn overflowing_u64_sum_points_are_skipped_per_point_and_counted() {
         .unwrap();
     let mixed = ProductCounter::from_handle(handles[0].clone()).unwrap();
     let limit = u64::try_from(i64::MAX).unwrap();
-    mixed.inc(&["fits"], 5);
-    mixed.inc(&["max"], limit);
-    mixed.inc(&["over"], limit + 1);
-    mixed.inc(&["max_u64"], u64::MAX);
+    mixed.bind(&["fits"]).inc(5);
+    mixed.bind(&["max"]).inc(limit);
+    mixed.bind(&["over"]).inc(limit + 1);
+    mixed.bind(&["max_u64"]).inc(u64::MAX);
     ProductCounter::from_handle(handles[1].clone())
         .unwrap()
-        .inc(&[], u64::MAX);
+        .bind(&[])
+        .inc(u64::MAX);
 
     provider
         .force_flush(Duration::from_secs(2))

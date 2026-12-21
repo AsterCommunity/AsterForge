@@ -66,7 +66,10 @@ mod tests {
             ])
             .unwrap()
             .remove(0);
-        ProductCounter::from_handle(handle).unwrap().inc(&[], 2);
+        ProductCounter::from_handle(handle)
+            .unwrap()
+            .bind(&[])
+            .inc(2);
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(provider.clone()))

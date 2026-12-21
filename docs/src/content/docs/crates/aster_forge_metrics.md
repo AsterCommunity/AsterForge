@@ -72,18 +72,20 @@ fn create() -> MetricResult<(MetricsProvider, InfrastructureMetricsRecorder, Pro
     let provider = MetricsProvider::builder().with_prometheus()?.build()?;
     let shared = InfrastructureMetricsRecorder::new(provider.clone())?;
     let product = ProductMetrics::register(&provider)?;
-    product.bytes.inc(&["ingress"], 1024);
+    product.bytes.bind(&["ingress"]).inc(1024);
     Ok((provider, shared, product))
 }
 ```
 
 一个 metric set 先校验全部描述，再一次注册。重复名称、histogram 派生名称冲突、错误 kind、重复/非法 label、非法 unit/buckets 和资源超限返回 `MetricError`，失败不留下半套 schema。handles 直接绑定创建它们的实例；没有通过名称查全局 registry 的记录路径。
 
-`inc`、`set`、`add`、`observe` 在观测失败时跳过该次记录；需要断言错误的边界使用 `try_*`。未知、高基数 label 不自动合并进一个误导性的正常系列。`MetricsLimits` 默认限制 512 instruments、每 instrument 4096 系列、全实例 16384 系列、单 label 256 bytes、exposition 16 MiB。
+记录只有 `bind(labels)` 一个入口：它解析（或创建）一次 series 并返回绑定句柄（`BoundCounter` 等），之后在句柄上调用 `inc`/`set`/`add`/`observe` 或 `try_*`。`bind` 本身不失败；标签错误（`InvalidLabels`）、系列预算（`SeriesLimit`）、整数标签解析失败或 provider 已关闭（`Closed`）保存在句柄里：`try_*` 返回该错误，`inc`/`set`/`add`/`observe` 把它计为一次观测失败（`observation_failures`）并跳过该次记录。未知、高基数 label 不自动合并进一个误导性的正常系列。`MetricsLimits` 默认限制 512 instruments、每 instrument 4096 系列、全实例 16384 系列、单 label 256 bytes、exposition 16 MiB。
 
 计数器在内核中用 `u64`（不承诺累计溢出时的拒绝行为）；gauge 使用有限 `f64`，支持有序 add/set；histogram 接受有限非负值。Prometheus 的数值格式存在 IEEE-754 精度边界，超过 2^53 的整数可能近似表示。OTLP 整数样本是 i64；超过 `i64::MAX` 的 `u64` data point 不进入导出（不会被转换成 0 或负数），同一快照的其余 data point 照常导出，被跳过的点计入 `OtlpExportSnapshot::dropped_data_points`。没有承诺无限精度。
 
-系列首次出现时分配 label 和绑定状态；预热后的记录复用借用查询和 OTel bound instruments。typed handle 记录路径不执行 exporter 网络调用，也不为预热系列复制标签字符串；上层 adapter 自身构造标签的成本仍需单独评估。系列在 provider 生命周期内保留，SDK 不提供 unregister；不能靠删除产品侧 handle 来回收 SDK 的系列预算。
+系列首次出现时（第一次 `bind`）分配 label 和绑定状态；预热后 `bind` 复用借用查询，绑定句柄的 counter/up-down/histogram 复用 OTel bound instruments，gauge 与 snapshot 由采集回调读取原子值。typed handle 记录路径不执行 exporter 网络调用，也不为预热系列复制标签字符串；上层 adapter 自身构造标签的成本仍需单独评估。系列在 provider 生命周期内保留，SDK 不提供 unregister；不能靠删除产品侧 handle 来回收 SDK 的系列预算。
+
+**绑定 series（#454）**：记录只有一个入口：`ProductCounter::bind(labels)`（以及 `ProductGauge`、`ProductHistogram`、`ProductUpDownCounter`、`ProductSnapshotCounter`、`ProductSnapshotUpDownCounter` 的 `bind`）解析（或创建）一次系列，返回 `BoundCounter` / `BoundGauge` / `BoundHistogram` / `BoundUpDownCounter` / `BoundSnapshotCounter` / `BoundSnapshotUpDownCounter`；旧的带 labels 参数的一次性观测方法（`Product*::inc(labels, value)` 等）已删除。`bind` 时一次性校验标签（`InvalidLabels`、`SeriesLimit`、整数标签解析）并占用一次系列预算；禁用（noop）实例上不校验、不分配；provider 关闭后句柄的 `try_*` 返回 `Closed`，`inc`/`set`/`add`/`observe` 计数。标签固定时 `bind` 一次并在热路径复用句柄：之后 `inc`/`set`/`add`/`observe` 不再查表、不拿锁，只做原子状态更新（counter/histogram/up-down 记录到 OTel bound instrument，gauge/snapshot 由采集回调从原子读取），句柄可 clone 跨线程共享；标签每次变化时每次调用 `bind(labels)` 再记录，解析只拿一次系列表（成本与旧路径相同）。gauge 与 snapshot 都不写入同步 SDK gauge：值保存在本 crate 的 `AtomicU64`，采集回调从原子读取最新值（`set` 用 Release 发布，`add` 用 CAS 累加，首次更新前不导出），并发写入不会留下落后的 SDK 值；累计 snapshot 的只增规则在句柄上同样执行。`examples/recording_cost.rs` 测量单线程、每次 bind 的多线程争用与预绑定句柄的多线程成本。
 
 ## Provider、resource 与产品配置
 
@@ -128,11 +130,11 @@ provider 的 clone 共享实例，创建第二个 provider 才有独立系列和
 
 | 类型 | 记录 API | 值的边界与含义 |
 | --- | --- | --- |
-| Counter | `inc` / `try_inc` | `u64` 非负增量（累计溢出时行为未定义，不承诺拒绝） |
-| Gauge | `set`、`add` / `try_set`、`try_add` | 有限 `f64`；可升可降，set/add 按系列同步 |
-| Histogram | `observe` / `try_observe` | 有限非负 `f64`；显式递增桶边界 |
+| Counter | `bind` → `BoundCounter::inc` / `try_inc` | `u64` 非负增量（累计溢出时行为未定义，不承诺拒绝） |
+| Gauge | `bind` → `BoundGauge::set`、`add` / `try_set`、`try_add` | 有限 `f64`；可升可降，set/add 按系列同步 |
+| Histogram | `bind` → `BoundHistogram::observe` / `try_observe` | 有限非负 `f64`；显式递增桶边界 |
 
-macro 中 labels 是有序 schema，值按相同顺序和数量传入。 默认属性为字符串；descriptor 或 macro 链式调用 `.with_integer_labels(&["http.response.status_code"])` 将指定 key 声明为整数类型，记录时解析为 i64，非法值拒绝且不占系列预算。整数 key 必须是 labels 的唯一子集；空值仍省略。OTLP 保留整数，Prometheus 将属性呈现为标签文本。subsystem 非空时 OTel 名为 `subsystem.name`；属性允许点分 key。Prometheus 自动转换下划线、单位和 Counter 后缀，公开 `descriptor.prometheus_name()` 供消费端验证。转换后属性、指标和 histogram 派生名冲突在整批注册时拒绝。
+macro 中 labels 是有序 schema，`bind` 的值按相同顺序和数量传入。 默认属性为字符串；descriptor 或 macro 链式调用 `.with_integer_labels(&["http.response.status_code"])` 将指定 key 声明为整数类型，记录时解析为 i64，非法值拒绝且不占系列预算；整数标签按解析后的值归并 series（`"200"` 与 `"0200"` 指向同一 series），空值仍省略并按缺失处理（不同于 0）。整数 key 必须是 labels 的唯一子集。OTLP 保留整数，Prometheus 将属性呈现为标签文本。subsystem 非空时 OTel 名为 `subsystem.name`；属性允许点分 key。Prometheus 自动转换下划线、单位和 Counter 后缀，公开 `descriptor.prometheus_name()` 供消费端验证。转换后属性、指标和 histogram 派生名冲突在整批注册时拒绝。
 
 | `MetricsLimits` 字段 | 默认值 | 构建时上限 |
 | --- | --- | --- |
@@ -304,6 +306,8 @@ convenience API 跳过失败观测并累计 provider 本地失败数，采样为
 
 旧全局实现直接删除，不保留平行 registry 或双写。AsterDrive 已合并实例级消费迁移；其他外部产品需要按本表升级，不能将 Forge 库内通过当作已经接入所有消费者。
 
+多线程记录成本（`recording_cost` 的 threaded 部分）用于判断系列表锁的争用：每次调用 `bind` 的路径每次观测拿每 instrument 的 `Mutex<HashMap<标签, Series>>`，2–8 线程下每观测成本随线程数上升、吞吐不随核数线性增长；预绑定句柄走原子，各线程绑定自己 series 时 1→8 线程每观测成本不上升，共享同一 series 时受硬件原子争用限制（与直接用 OTel SDK bound instrument 的测量一致），仍不经过任何锁。
+
 ## 验证入口
 
 ```bash
@@ -314,7 +318,7 @@ cargo test -p aster_forge_metrics --all-features
 cargo run --release -p aster_forge_metrics --features backend-prometheus --example recording_cost
 ```
 
-测试覆盖实例隔离、整批注册、schema、数值/基数、并发记录、Noop、关闭、真实本地 OTLP receiver 和双导出；微基准只测预热后记录成本，不代表产品端到端吞吐损失。
+测试覆盖实例隔离、整批注册、schema、数值/基数、并发记录、Noop、关闭、真实本地 OTLP receiver 和双导出；微基准只测预热后记录成本（单线程、每次 bind 的多线程争用、预绑定句柄多线程），不代表产品端到端吞吐损失。
 
 参考消费者为 AsterDrive `crates/aster_drive_metrics` 和 bundled Actix template；产品 upload、quota、blob cleanup 和 remote 语义不进入 Forge。
 

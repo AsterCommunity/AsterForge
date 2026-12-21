@@ -96,7 +96,10 @@ mod tests {
             ])
             .unwrap()
             .remove(0);
-        ProductCounter::from_handle(handle).unwrap().inc(&[], 3);
+        ProductCounter::from_handle(handle)
+            .unwrap()
+            .bind(&[])
+            .inc(3);
         let router = prometheus_router("/custom").layer(axum::Extension(provider.clone()));
         let response = router
             .clone()

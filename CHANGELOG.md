@@ -88,6 +88,32 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **Bound series handles replace label-argument recording on the typed instruments
+  (`aster_forge_metrics`, #454)** — **Breaking:** the typed handles no longer record with labels
+  as an argument: `ProductCounter::{inc, try_inc}`, `ProductGauge::{set, add, try_set, try_add}`,
+  `ProductHistogram::{observe, try_observe}`, `ProductUpDownCounter::{add, try_add}`,
+  `ProductSnapshotCounter::{set, try_set}` and `ProductSnapshotUpDownCounter::{set, try_set}`
+  with `(labels, value)` are removed. The one recording entry is `bind(labels)`, returning
+  `BoundCounter`, `BoundGauge`, `BoundHistogram`, `BoundUpDownCounter`, `BoundSnapshotCounter` or
+  `BoundSnapshotUpDownCounter`; those handles carry `inc`/`set`/`add`/`observe` and `try_*` with
+  the value only and are `Clone` for sharing across threads. `bind` never fails: it resolves (or
+  creates) the series once with the label and budget validation, and a refusal
+  (`InvalidLabels`, `SeriesLimit`, an integer label that does not parse, `Closed` after shutdown)
+  stays on the handle — `try_*` returns it and the infallible records count it as an observation
+  failure, with `Closed` checked first. Bind once per fixed label set to record with no series
+  lookup and no lock (atomics and the OTel bound instrument only), or bind per call for changing
+  labels (the old one-lookup cost). Gauge and snapshot values are kept in atomics on this
+  side and published by the observable collection callback (gauges register as observable
+  gauges, so there is no synchronous SDK gauge write that can fall behind a concurrent one):
+  gauge `set` stores and `add` accumulates with compare-exchange (Release/Acquire), cumulative
+  snapshots check with compare-exchange, and a series is exported only after its first update.
+  Integer labels are keyed by their parsed value, so equivalent spellings (`"200"` and `"0200"`)
+  resolve to one series and one exported attribute; an empty integer label stays absent from
+  the export and distinct from a parsed zero. The infrastructure recorder binds its fixed HTTP
+  outcome and active-request series once at startup, and rate-limit metrics bind each tier's
+  decision series on first use. A disabled (noop)
+  instance validates and allocates nothing at `bind`. `examples/recording_cost.rs` measures the
+  single-threaded, per-call-bind multi-threaded and pre-bound multi-threaded paths.
 - **Sink health counters and stderr edge reports for the non-blocking outputs
   (`aster_forge_logging`, #900)** — `LoggingGuard::sink_health()` returns a `SinkHealth` with
   cumulative `dropped_lines` (lines a full non-blocking queue refused; 128,000 buffered) and

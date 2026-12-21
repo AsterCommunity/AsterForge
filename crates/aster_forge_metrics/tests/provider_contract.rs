@@ -191,7 +191,10 @@ async fn profile_resource_merge_retains_all_explicit_identity_and_omits_empty_fi
             ])
             .unwrap()
             .remove(0);
-        ProductCounter::from_handle(handle).unwrap().inc(&[], 1);
+        ProductCounter::from_handle(handle)
+            .unwrap()
+            .bind(&[])
+            .inc(1);
         let raw = provider
             .export_prometheus(Duration::from_secs(1))
             .await

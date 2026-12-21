@@ -39,8 +39,8 @@ async fn cumulative_snapshots_are_not_added_again_and_unknown_is_absent() {
         .await
         .unwrap();
     assert!(!before.contains("test_cpu_time"));
-    cpu.set(&[], 12.5);
-    memory.set(&[], 1024.0);
+    cpu.bind(&[]).set(12.5);
+    memory.bind(&[]).set(1024.0);
     for _ in 0..2 {
         let output = provider
             .export_prometheus(Duration::from_secs(1))
@@ -51,10 +51,10 @@ async fn cumulative_snapshots_are_not_added_again_and_unknown_is_absent() {
         assert!(output.contains("test_memory_usage_bytes 1024"));
     }
     assert!(matches!(
-        cpu.try_set(&[], 12.0),
+        cpu.bind(&[]).try_set(12.0),
         Err(MetricError::InvalidValue)
     ));
-    memory.set(&[], 512.0);
+    memory.bind(&[]).set(512.0);
     assert!(
         provider
             .export_prometheus(Duration::from_secs(1))
@@ -134,7 +134,10 @@ async fn descriptor_translation_matches_actual_exporter_for_supported_units() {
         let descriptor =
             MetricDescriptor::counter("units", name, "Unit translation.", &[]).with_unit(unit);
         let handle = provider.register_batch(&[descriptor]).unwrap().remove(0);
-        ProductCounter::from_handle(handle).unwrap().inc(&[], 1);
+        ProductCounter::from_handle(handle)
+            .unwrap()
+            .bind(&[])
+            .inc(1);
         let raw = provider
             .export_prometheus(Duration::from_secs(1))
             .await
@@ -155,7 +158,7 @@ async fn unknown_snapshot_never_creates_a_false_zero_after_invalid_input() {
     let handle = provider.register_batch(&[descriptor]).unwrap().remove(0);
     let counter = ProductSnapshotCounter::from_handle(handle).unwrap();
     assert!(matches!(
-        counter.try_set(&["invalid"], f64::NAN),
+        counter.bind(&["invalid"]).try_set(f64::NAN),
         Err(MetricError::InvalidValue)
     ));
     let raw = provider
@@ -163,7 +166,7 @@ async fn unknown_snapshot_never_creates_a_false_zero_after_invalid_input() {
         .await
         .unwrap();
     assert!(!raw.contains("test_snapshot_total"));
-    counter.set(&["empty"], 0.0);
+    counter.bind(&["empty"]).set(0.0);
     assert!(
         provider
             .export_prometheus(Duration::from_secs(1))

@@ -70,15 +70,17 @@ impl CacheMetricsRecorder for CacheClientMetrics {
                     // outage until it gets its own label.
                     RedisCircuitReason::Unavailable | _ => "unavailable",
                 };
-                metrics.circuit_transitions.inc(&["opened", reason], 1);
+                metrics.circuit_transitions.bind(&["opened", reason]).inc(1);
             }
-            CacheEvent::RedisCircuitClosed => metrics.circuit_transitions.inc(&["closed", ""], 1),
+            CacheEvent::RedisCircuitClosed => {
+                metrics.circuit_transitions.bind(&["closed", ""]).inc(1);
+            }
             CacheEvent::RedisCommandFailed { operation } => {
-                metrics.command_failures.inc(&[operation], 1);
+                metrics.command_failures.bind(&[operation]).inc(1);
             }
-            CacheEvent::StartedOnLocalFallback => metrics.startup_fallbacks.inc(&[], 1),
-            CacheEvent::GroupDeletesCollapsed => metrics.group_delete_collapses.inc(&[], 1),
-            CacheEvent::ByteDeletesEvicted => metrics.byte_delete_evictions.inc(&[], 1),
+            CacheEvent::StartedOnLocalFallback => metrics.startup_fallbacks.bind(&[]).inc(1),
+            CacheEvent::GroupDeletesCollapsed => metrics.group_delete_collapses.bind(&[]).inc(1),
+            CacheEvent::ByteDeletesEvicted => metrics.byte_delete_evictions.bind(&[]).inc(1),
             CacheEvent::Gcra(event) => {
                 let (event, source) = match event {
                     GcraEvent::RedisUnavailable => ("redis_unavailable", ""),
@@ -95,7 +97,7 @@ impl CacheMetricsRecorder for CacheClientMetrics {
                     ),
                     _ => ("other", ""),
                 };
-                metrics.gcra_events.inc(&[event, source], 1);
+                metrics.gcra_events.bind(&[event, source]).inc(1);
             }
             _ => {}
         }

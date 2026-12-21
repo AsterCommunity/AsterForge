@@ -1,5 +1,8 @@
 //! Shared infrastructure schema, instance recorder and one system sampler.
-use crate::{MetricResult, MetricsProvider, MetricsRecorder, RoleReadiness, StreamFailure};
+use crate::{
+    BoundCounter, BoundUpDownCounter, MetricResult, MetricsProvider, MetricsRecorder,
+    RoleReadiness, StreamFailure,
+};
 use aster_forge_logging::FailureEdge;
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -50,31 +53,77 @@ crate::product_metrics! {
         exporter_last_success: gauge("", "aster.telemetry.export.last_success", "aster.telemetry.export.last_success under astercosm-metrics/v1.", &["exporter"]).with_unit("s"),
     }
 }
+const HTTP_METHODS: [&str; 10] = [
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "OPTIONS", "TRACE", "_OTHER",
+];
+const HTTP_OTHER_METHOD: usize = 9;
+const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
+const HTTP_OUTCOMES: [&str; 6] = [
+    "completed",
+    "rejected",
+    "auth_rejected",
+    "server_error",
+    "canceled",
+    "transport_error",
+];
+
+/// The HTTP label sets fixed at startup, bound once so request recording takes no series-table
+/// lock: the outcome counter and active-requests gauge. The request-duration histogram also
+/// carries the route and status code and binds per call.
+struct HttpBoundSeries {
+    requests: [BoundCounter; 6],
+    active: [[BoundUpDownCounter; 2]; 10],
+}
+
+impl HttpBoundSeries {
+    fn bind(metrics: &InfrastructureMetricSet) -> Self {
+        let requests = HTTP_OUTCOMES.map(|outcome| metrics.http_requests_total.bind(&[outcome]));
+        let active = HTTP_METHODS
+            .map(|method| HTTP_SCHEMES.map(|scheme| metrics.http_active.bind(&[method, scheme])));
+        Self { requests, active }
+    }
+
+    fn request(&self, outcome: &str) -> &BoundCounter {
+        let slot = HTTP_OUTCOMES
+            .iter()
+            .position(|known| *known == outcome)
+            .unwrap_or(0);
+        self.requests.get(slot).unwrap_or(&self.requests[0])
+    }
+
+    fn active(&self, method: &str, scheme: &str) -> &BoundUpDownCounter {
+        let method_slot = HTTP_METHODS
+            .iter()
+            .position(|known| *known == method)
+            .unwrap_or(HTTP_OTHER_METHOD);
+        let scheme_slot = HTTP_SCHEMES
+            .iter()
+            .position(|known| *known == scheme)
+            .unwrap_or(0);
+        self.active
+            .get(method_slot)
+            .and_then(|schemes| schemes.get(scheme_slot))
+            .unwrap_or(&self.active[0][0])
+    }
+}
+
 impl InfrastructureMetricSet {
     fn new(provider: &MetricsProvider) -> MetricResult<Self> {
         let metrics = Self::register(provider)?;
-        for method in [
-            "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "OPTIONS", "TRACE",
-            "_OTHER",
-        ] {
-            for scheme in ["http", "https"] {
-                metrics.http_active.add(&[method, scheme], 0);
-            }
+        let http = HttpBoundSeries::bind(&metrics);
+        for request in &http.requests {
+            request.inc(0);
         }
-        for outcome in [
-            "completed",
-            "rejected",
-            "auth_rejected",
-            "server_error",
-            "canceled",
-            "transport_error",
-        ] {
-            metrics.http_requests_total.inc(&[outcome], 0);
+        for methods in &http.active {
+            for active in methods {
+                active.add(0);
+            }
         }
         Ok(metrics)
     }
     fn record_http_request(
         &self,
+        http: &HttpBoundSeries,
         method: &str,
         scheme: &str,
         route: &str,
@@ -90,14 +139,15 @@ impl InfrastructureMetricSet {
             500..=599 => "server_error",
             _ => "completed",
         };
-        metrics.http_requests_total.inc(&[outcome], 1);
+        http.request(outcome).inc(1);
         let status = if status == 0 {
             String::new()
         } else {
             status.to_string()
         };
-        metrics.http_request_duration_seconds.observe(
-            &[
+        metrics
+            .http_request_duration_seconds
+            .bind(&[
                 method,
                 scheme,
                 route,
@@ -107,14 +157,16 @@ impl InfrastructureMetricSet {
                 } else {
                     ""
                 },
-            ],
-            duration_seconds,
-        );
+            ])
+            .observe(duration_seconds);
     }
     fn record_auth_event(&self, action: &'static str, status: &'static str, reason: &'static str) {
         let metrics = self;
 
-        metrics.auth_events_total.inc(&[action, status, reason], 1);
+        metrics
+            .auth_events_total
+            .bind(&[action, status, reason])
+            .inc(1);
     }
 
     fn record_application_event(
@@ -127,7 +179,8 @@ impl InfrastructureMetricSet {
 
         metrics
             .application_events_total
-            .inc(&[category, event, status], 1);
+            .bind(&[category, event, status])
+            .inc(1);
     }
 
     fn record_config_reload(
@@ -142,13 +195,16 @@ impl InfrastructureMetricSet {
 
         metrics
             .config_reloads_total
-            .inc(&[source, decision, status], 1);
+            .bind(&[source, decision, status])
+            .inc(1);
         metrics
             .config_reload_duration_seconds
-            .observe(&[source, decision, status], duration_seconds);
+            .bind(&[source, decision, status])
+            .observe(duration_seconds);
         metrics
             .config_reload_changed_keys
-            .observe(&[source, decision, status], metric_u64(changed_keys));
+            .bind(&[source, decision, status])
+            .observe(metric_u64(changed_keys));
     }
 
     fn record_config_mutation(
@@ -162,26 +218,28 @@ impl InfrastructureMetricSet {
 
         metrics
             .config_mutations_total
-            .inc(&[source, operation, status], 1);
+            .bind(&[source, operation, status])
+            .inc(1);
         metrics
             .config_mutation_changed_keys
-            .observe(&[source, operation, status], metric_u64(changed_keys));
+            .bind(&[source, operation, status])
+            .observe(metric_u64(changed_keys));
     }
 
     fn record_background_task_transition(&self, kind: &'static str, status: &'static str) {
         let metrics = self;
 
-        metrics.background_tasks_total.inc(&[kind, status], 1);
+        metrics.background_tasks_total.bind(&[kind, status]).inc(1);
         if status == "retry" {
-            metrics.background_task_retries_total.inc(&[kind], 1);
+            metrics.background_task_retries_total.bind(&[kind]).inc(1);
         }
     }
 
     fn set_background_tasks_oldest_age_seconds(&self, seconds: f64) {
-        self.background_tasks_oldest_age.set(&[], seconds);
+        self.background_tasks_oldest_age.bind(&[]).set(seconds);
     }
     fn record_task_lease_takeover(&self, kind: &'static str) {
-        self.task_lease_takeovers.inc(&[kind], 1);
+        self.task_lease_takeovers.bind(&[kind]).inc(1);
     }
 
     fn set_background_tasks_pending(&self, pending: u64) {
@@ -189,7 +247,8 @@ impl InfrastructureMetricSet {
 
         metrics
             .background_tasks_pending
-            .set(&[], metric_u64(pending));
+            .bind(&[])
+            .set(metric_u64(pending));
     }
 
     fn record_external_operation(
@@ -203,10 +262,12 @@ impl InfrastructureMetricSet {
 
         metrics
             .external_operations_total
-            .inc(&[system, operation, status], 1);
+            .bind(&[system, operation, status])
+            .inc(1);
         metrics
             .external_operation_duration_seconds
-            .observe(&[system, operation, status], duration_seconds);
+            .bind(&[system, operation, status])
+            .observe(duration_seconds);
     }
 
     /// Records an aggregate health report into the shared Prometheus registry.
@@ -220,10 +281,14 @@ impl InfrastructureMetricSet {
     ) {
         let metrics = self;
 
-        metrics.health_report_status.set(&[scope], status_value);
+        metrics
+            .health_report_status
+            .bind(&[scope])
+            .set(status_value);
         metrics
             .health_report_duration_seconds
-            .observe(&[scope, status_label], duration_seconds);
+            .bind(&[scope, status_label])
+            .observe(duration_seconds);
     }
 
     /// Records one health component into the shared Prometheus registry.
@@ -240,10 +305,12 @@ impl InfrastructureMetricSet {
 
         metrics
             .health_component_status
-            .set(&[scope, component], status_value);
+            .bind(&[scope, component])
+            .set(status_value);
         metrics
             .health_component_duration_seconds
-            .observe(&[scope, component, status_label], duration_seconds);
+            .bind(&[scope, component, status_label])
+            .observe(duration_seconds);
     }
 }
 #[expect(
@@ -260,6 +327,7 @@ fn metric_u64(value: u64) -> f64 {
 pub struct InfrastructureMetricsRecorder {
     provider: MetricsProvider,
     metrics: Arc<InfrastructureMetricSet>,
+    http: Arc<HttpBoundSeries>,
     started_at: Instant,
 }
 impl InfrastructureMetricsRecorder {
@@ -267,9 +335,11 @@ impl InfrastructureMetricsRecorder {
     /// Returns an error if the shared schema cannot be registered atomically on this provider.
     pub fn new(provider: MetricsProvider) -> MetricResult<Self> {
         let metrics = Arc::new(InfrastructureMetricSet::new(&provider)?);
+        let http = Arc::new(HttpBoundSeries::bind(&metrics));
         Ok(Self {
             provider,
             metrics,
+            http,
             started_at: Instant::now(),
         })
     }
@@ -298,8 +368,14 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
         status: u16,
         duration_seconds: f64,
     ) {
-        self.metrics
-            .record_http_request(method, scheme, route, status, duration_seconds);
+        self.metrics.record_http_request(
+            &self.http,
+            method,
+            scheme,
+            route,
+            status,
+            duration_seconds,
+        );
     }
 
     fn record_http_stream_failure(
@@ -315,42 +391,43 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
             StreamFailure::Cancelled => ("canceled", "canceled"),
             StreamFailure::Transport => ("transport_error", "other"),
         };
-        self.metrics.http_requests_total.inc(&[outcome], 1);
+        self.http.request(outcome).inc(1);
         let status = if status == 0 {
             String::new()
         } else {
             status.to_string()
         };
-        self.metrics.http_request_duration_seconds.observe(
-            &[
+        self.metrics
+            .http_request_duration_seconds
+            .bind(&[
                 normalized_http_method(method),
                 scheme,
                 route,
                 &status,
                 error_type,
-            ],
-            duration,
-        );
+            ])
+            .observe(duration);
     }
     fn role_readiness(&self, readiness: RoleReadiness) {
         let value = match readiness {
             RoleReadiness::Ready => 1.0,
             RoleReadiness::NotReady => 0.0,
         };
-        self.metrics.role_ready.set(&[], value);
+        self.metrics.role_ready.bind(&[]).set(value);
     }
     fn task_handler_active(&self, kind: &'static str, delta: i64) {
-        self.metrics.task_handler_active.add(&[kind], delta);
+        self.metrics.task_handler_active.bind(&[kind]).add(delta);
     }
     fn task_handler_finished(&self, kind: &'static str, result: &'static str, seconds: f64) {
         self.metrics
             .task_handler_duration
-            .observe(&[kind, result], seconds);
+            .bind(&[kind, result])
+            .observe(seconds);
     }
     fn http_active(&self, method: &str, scheme: &str, delta: i64) {
-        self.metrics
-            .http_active
-            .add(&[normalized_http_method(method), scheme], delta);
+        self.http
+            .active(normalized_http_method(method), scheme)
+            .add(delta);
     }
     fn record_auth_event(&self, action: &'static str, status: &'static str, reason: &'static str) {
         self.metrics.record_auth_event(action, status, reason);
@@ -520,6 +597,8 @@ fn sample_system_metrics(
 ) {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
 
+    let metrics = &recorder.metrics;
+
     if sampler.system.is_none() {
         match initialize() {
             Ok(initialized) => {
@@ -556,47 +635,47 @@ fn sample_system_metrics(
             ProcessRefreshKind::nothing().with_memory().with_cpu(),
         );
         if let Some(process) = system.process(pid) {
-            recorder
-                .metrics
+            metrics
                 .process_memory_rss_bytes
-                .set(&[], metric_u64(process.memory()));
-            recorder
-                .metrics
+                .bind(&[])
+                .set(metric_u64(process.memory()));
+            metrics
                 .process_cpu_time
-                .set(&[], metric_u64(process.accumulated_cpu_time()) / 1000.0);
+                .bind(&[])
+                .set(metric_u64(process.accumulated_cpu_time()) / 1000.0);
         }
     }
-    recorder.metrics.observation_failures.set(
-        &["metrics", "record"],
-        metric_u64(recorder.provider.observation_failures()),
-    );
-    recorder.metrics.observation_failures.set(
-        &["metrics", "collect"],
-        metric_u64(recorder.provider.collection_failures()),
-    );
-    recorder
-        .metrics
+    metrics
+        .observation_failures
+        .bind(&["metrics", "record"])
+        .set(metric_u64(recorder.provider.observation_failures()));
+    metrics
+        .observation_failures
+        .bind(&["metrics", "collect"])
+        .set(metric_u64(recorder.provider.collection_failures()));
+    metrics
         .uptime_seconds
-        .set(&[], recorder.started_at.elapsed().as_secs_f64());
+        .bind(&[])
+        .set(recorder.started_at.elapsed().as_secs_f64());
     #[cfg(feature = "otlp")]
     if let Some(diagnostics) = recorder.provider.otlp_diagnostics() {
         let snapshot = diagnostics.snapshot();
-        recorder
-            .metrics
+        metrics
             .exporter_successes
-            .set(&["otlp"], metric_u64(snapshot.successes));
-        recorder
-            .metrics
+            .bind(&["otlp"])
+            .set(metric_u64(snapshot.successes));
+        metrics
             .exporter_failures
-            .set(&["otlp"], metric_u64(snapshot.failures));
-        recorder
-            .metrics
+            .bind(&["otlp"])
+            .set(metric_u64(snapshot.failures));
+        metrics
             .exporter_dropped_data_points
-            .set(&["otlp"], metric_u64(snapshot.dropped_data_points));
-        recorder
-            .metrics
+            .bind(&["otlp"])
+            .set(metric_u64(snapshot.dropped_data_points));
+        metrics
             .exporter_last_success
-            .set(&["otlp"], metric_u64(snapshot.last_success_unix_seconds));
+            .bind(&["otlp"])
+            .set(metric_u64(snapshot.last_success_unix_seconds));
     }
     #[cfg(feature = "allocator-metrics")]
     {
@@ -607,10 +686,10 @@ fn sample_system_metrics(
             ("resident", stats.resident_bytes),
         ] {
             if let Some(bytes) = value {
-                recorder
-                    .metrics
+                metrics
                     .process_heap_bytes
-                    .set(&[kind], metric_u64(bytes));
+                    .bind(&[kind])
+                    .set(metric_u64(bytes));
             }
         }
     }
@@ -673,7 +752,7 @@ mod tests {
             Err(crate::MetricError::Export)
         ));
         assert_eq!(diagnostics.snapshot().failures, 1);
-        recorder.metrics.process_cpu_time.set(&[], f64::NAN);
+        recorder.metrics.process_cpu_time.bind(&[]).set(f64::NAN);
         for count in 1..=2 {
             sample_system_metrics(&recorder, &mut SystemSampler::default(), || {
                 Err(sysinfo::Error::Unsupported)
@@ -737,7 +816,8 @@ mod tests {
             .remove(0);
         crate::ProductCounter::from_handle(handle)
             .unwrap()
-            .inc(&[], u64::MAX);
+            .bind(&[])
+            .inc(u64::MAX);
         provider
             .force_flush(Duration::from_secs(2))
             .await

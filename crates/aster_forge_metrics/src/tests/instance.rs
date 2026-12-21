@@ -52,9 +52,9 @@ fn noop_accepts_the_same_schema_without_allocating_series() {
     let provider = MetricsProvider::builder().build().unwrap();
     assert!(!provider.enabled());
     let metrics = TestMetrics::register(&provider).unwrap();
-    metrics.bytes.inc(&["direct"], 42);
-    metrics.active.add(&["direct"], 1.0);
-    metrics.duration.observe(&["direct"], 0.05);
+    metrics.bytes.bind(&["direct"]).inc(42);
+    metrics.active.bind(&["direct"]).add(1.0);
+    metrics.duration.bind(&["direct"]).observe(0.05);
     assert_eq!(provider.descriptors()[0].unit, "{stream}"); // sorted by name
 }
 
@@ -74,10 +74,10 @@ async fn instances_are_isolated_and_compatible_exposition_is_stable_across_scrap
     let second = prometheus_provider();
     let metrics = TestMetrics::register(&first).unwrap();
     TestMetrics::register(&second).unwrap();
-    metrics.bytes.inc(&["direct"], 123);
-    metrics.active.set(&["direct"], 3.0);
-    metrics.active.add(&["direct"], -1.0);
-    metrics.duration.observe(&["direct"], 0.25);
+    metrics.bytes.bind(&["direct"]).inc(123);
+    metrics.active.bind(&["direct"]).set(3.0);
+    metrics.active.bind(&["direct"]).add(-1.0);
+    metrics.duration.bind(&["direct"]).observe(0.25);
     for _ in 0..2 {
         let output = first
             .export_prometheus(Duration::from_secs(1))
@@ -109,7 +109,7 @@ async fn instances_are_isolated_and_compatible_exposition_is_stable_across_scrap
     assert!(!output.contains("123"));
     first.shutdown(Duration::from_secs(1)).await.unwrap();
     assert!(matches!(
-        metrics.bytes.try_inc(&["direct"], 1),
+        metrics.bytes.bind(&["direct"]).try_inc(1),
         Err(MetricError::Closed)
     ));
     first.shutdown(Duration::from_secs(1)).await.unwrap();
@@ -132,25 +132,25 @@ async fn value_labels_cardinality_and_size_boundaries_are_enforced() {
         .unwrap();
     let metrics = TestMetrics::register(&provider).unwrap();
     assert!(matches!(
-        metrics.bytes.try_inc(&[], 1),
+        metrics.bytes.bind(&[]).try_inc(1),
         Err(MetricError::InvalidLabels)
     ));
     assert!(matches!(
-        metrics.bytes.try_inc(&["too-long"], 1),
+        metrics.bytes.bind(&["too-long"]).try_inc(1),
         Err(MetricError::InvalidLabels)
     ));
-    metrics.bytes.try_inc(&["direct"], u64::MAX).unwrap();
-    metrics.bytes.try_inc(&["direct"], 1).unwrap();
+    metrics.bytes.bind(&["direct"]).try_inc(u64::MAX).unwrap();
+    metrics.bytes.bind(&["direct"]).try_inc(1).unwrap();
     assert!(matches!(
-        metrics.bytes.try_inc(&["remote"], 1),
+        metrics.bytes.bind(&["remote"]).try_inc(1),
         Err(MetricError::SeriesLimit)
     ));
     assert!(matches!(
-        metrics.active.try_set(&["direct"], f64::INFINITY),
+        metrics.active.bind(&["direct"]).try_set(f64::INFINITY),
         Err(MetricError::InvalidValue)
     ));
     assert!(matches!(
-        metrics.duration.try_observe(&["direct"], -1.0),
+        metrics.duration.bind(&["direct"]).try_observe(-1.0),
         Err(MetricError::InvalidValue)
     ));
     assert!(matches!(
@@ -170,8 +170,8 @@ async fn concurrent_gauge_updates_and_counters_do_not_lose_observations() {
         let metrics = metrics.clone();
         tasks.push(std::thread::spawn(move || {
             for _ in 0..1000 {
-                metrics.bytes.inc(&["direct"], 1);
-                metrics.active.add(&["direct"], 1.0);
+                metrics.bytes.bind(&["direct"]).inc(1);
+                metrics.active.bind(&["direct"]).add(1.0);
             }
         }));
     }
