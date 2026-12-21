@@ -219,7 +219,7 @@ impl Series {
     /// Sets an observable snapshot's value; a cumulative snapshot refuses to decrease.
     fn set_snapshot(&self, value: f64, kind: SnapshotKind) -> MetricResult<()> {
         let bits = value.to_bits();
-        let mut current = self.value.load(Ordering::Relaxed);
+        let mut current = self.value.load(Ordering::Acquire);
         loop {
             if kind == SnapshotKind::Cumulative && value < f64::from_bits(current) {
                 return Err(MetricError::InvalidValue);
@@ -227,8 +227,8 @@ impl Series {
             match self.value.compare_exchange_weak(
                 current,
                 bits,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
+                Ordering::Release,
+                Ordering::Acquire,
             ) {
                 Ok(_) => break,
                 Err(actual) => current = actual,
@@ -246,12 +246,12 @@ impl Series {
         };
         match update {
             GaugeUpdate::Set => {
-                self.value.store(value.to_bits(), Ordering::Relaxed);
+                self.value.store(value.to_bits(), Ordering::Release);
                 record_gauge(gauge, &self.value, value);
                 Ok(())
             }
             GaugeUpdate::Add => {
-                let mut current = f64::from_bits(self.value.load(Ordering::Relaxed));
+                let mut current = f64::from_bits(self.value.load(Ordering::Acquire));
                 loop {
                     let next = current + value;
                     if !next.is_finite() {
@@ -260,8 +260,8 @@ impl Series {
                     match self.value.compare_exchange_weak(
                         current.to_bits(),
                         next.to_bits(),
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
+                        Ordering::Release,
+                        Ordering::Acquire,
                     ) {
                         Ok(_) => {
                             record_gauge(gauge, &self.value, next);
@@ -277,7 +277,12 @@ impl Series {
 
 /// Records `latest` to the bound SDK gauge and repeats while the atomic value moved, so a
 /// concurrent `set` or `add` that linearized later is never overwritten by an older absolute
-/// value.
+/// value: the SDK's own store is `Relaxed`, so a thread that wrote the newer value into our
+/// atomic may not yet have stored it into the SDK's; the older thread sees the newer atomic
+/// value (Acquire load paired with the Release store after every atomic value change) and
+/// retries with it after the newer thread's store has completed or will still land after this
+/// one. The final store any thread makes is therefore of the newest atomic value it observed,
+/// which is the one that stands.
 fn record_gauge(
     gauge: &opentelemetry::metrics::BoundGauge<f64>,
     value: &AtomicU64,
@@ -285,7 +290,7 @@ fn record_gauge(
 ) {
     loop {
         gauge.record(latest);
-        let current = value.load(Ordering::Relaxed);
+        let current = value.load(Ordering::Acquire);
         if current == latest.to_bits() {
             return;
         }
@@ -354,7 +359,7 @@ impl MetricHandle {
                 let callback = move |observer: &dyn opentelemetry::metrics::AsyncInstrument<f64>| {
                     for series in state.lock().values() {
                         if series.sampled.load(Ordering::Acquire) {
-                            let value = f64::from_bits(series.value.load(Ordering::Relaxed));
+                            let value = f64::from_bits(series.value.load(Ordering::Acquire));
                             observer.observe(value, &series.attributes);
                         }
                     }

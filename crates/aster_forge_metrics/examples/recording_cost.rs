@@ -11,6 +11,12 @@ use aster_forge_metrics::{
 };
 use std::{hint::black_box, sync::Barrier, time::Instant};
 
+/// Aggregate observations per second across all threads, in millions, from the per-observation
+/// wall time the measurements return (already divided by the total observations of the run).
+fn rate_mops(ns_per_observation: f64) -> f64 {
+    1_000.0 / ns_per_observation
+}
+
 /// `count` as `f64` for the rate arithmetic (thread counts fit in `u32`).
 fn count_f64(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
@@ -83,11 +89,10 @@ fn contention(label: &str, record: impl Fn(&str) + Sync) {
         }
         let shared = measure_shared(threads, ITERATIONS, "shared", &record);
         let own = measure_shared(threads, ITERATIONS, "own", &record);
-        let total = count_f64(threads) * f64::from(ITERATIONS);
         println!(
             "{label} threads={threads}: shared {shared:.1} ns/op ({:.2} Mobs/s), own labels {own:.1} ns/op ({:.2} Mobs/s)",
-            total / (shared * 1e-9) / 1e6,
-            total / (own * 1e-9) / 1e6,
+            rate_mops(shared),
+            rate_mops(own),
         );
     }
 }
@@ -139,11 +144,10 @@ fn contention_bound<S: Sync>(label: &str, shared: &S, own: &[S], record: impl Fn
         }
         let shared_ns = measure_bound(threads, &shared_handles, ITERATIONS, &record);
         let own_ns = measure_bound(threads, &own_handles, ITERATIONS, &record);
-        let total = count_f64(threads) * f64::from(ITERATIONS);
         println!(
             "{label} bound threads={threads}: shared {shared_ns:.1} ns/op ({:.2} Mobs/s), own {own_ns:.1} ns/op ({:.2} Mobs/s)",
-            total / (shared_ns * 1e-9) / 1e6,
-            total / (own_ns * 1e-9) / 1e6,
+            rate_mops(shared_ns),
+            rate_mops(own_ns),
         );
     }
 }
