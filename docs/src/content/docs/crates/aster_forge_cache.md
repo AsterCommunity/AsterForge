@@ -213,8 +213,6 @@ match limiter.acquire(&key, config.rate_limit.second_factor, GcraFallback::Local
         GcraDecision::Allowed { remaining } => { /* 放行 */ }
         GcraDecision::Limited { retry_after } => { /* 429 + Retry-After */ }
         GcraDecision::Refused { reason: GcraRefusal::CapacityExhausted } => { /* 不放行，与限流区分 */ }
-        // GcraRefusal 是 #[non_exhaustive]：以后新增的拒绝原因同样不放行。
-        GcraDecision::Refused { .. } => { /* 不放行 */ }
     },
     Err(GcraError::InvalidKey { .. }) => { /* 调用方的 bug：key 超过 512 字节 */ }
     Err(_) => { /* 没有判定：保护凭据的配额按"不放行"处理 */ }

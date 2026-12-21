@@ -38,7 +38,6 @@ mod walk;
 
 /// A value of a task request that [`TaskStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum TaskField {
     /// The operator-facing name.
     DisplayName,

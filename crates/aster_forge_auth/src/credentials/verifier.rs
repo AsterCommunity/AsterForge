@@ -204,7 +204,6 @@ impl CredentialRejection {
 
 /// Audit-only reason of a [`CredentialRejection`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CredentialRejectionReason {
     /// The identifier or password was empty or over its limit.
     InvalidInput,

@@ -61,7 +61,6 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.mail");
 
 /// The value of a [`MailOutboxCreate`] that [`MailOutboxStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum MailOutboxField {
     /// The recipient email address.
     RecipientAddress,

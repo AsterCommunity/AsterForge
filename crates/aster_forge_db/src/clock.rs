@@ -226,6 +226,9 @@ impl std::fmt::Debug for Clock {
 /// What the statements after an unlocked reading ([`Clock::now_unlocked`]) may wait for.
 /// The reading is older than the write it dates by at most that wait, so the comparison it
 /// feeds must stay correct when the reading is stale by it.
+///
+/// `#[non_exhaustive]` on purpose (#915): Forge's callers pass the bound and products only read
+/// it in diagnostics, so a bound added later breaks nothing products branch on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WaitBound {

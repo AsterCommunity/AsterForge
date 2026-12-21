@@ -63,7 +63,6 @@ pub(crate) const AUDIT_LOG_DETAILS_MAX_BYTES: usize = 65_535;
 
 /// The product-controlled value of an [`AuditLogCreate`] that [`AuditLogStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum AuditLogField {
     /// The actor user id.
     UserId,

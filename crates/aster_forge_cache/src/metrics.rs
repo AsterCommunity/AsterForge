@@ -12,6 +12,9 @@ use std::sync::Arc;
 use crate::GcraSource;
 
 /// One cache event worth counting: a runtime degradation, or its end.
+///
+/// `#[non_exhaustive]` on purpose (#915): an event added later is counted by a product's wildcard
+/// arm as a missed count, not a correctness break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CacheEvent {
@@ -48,6 +51,9 @@ pub enum CacheEvent {
 }
 
 /// Why the Redis fallback circuit opened.
+///
+/// `#[non_exhaustive]` on purpose (#915): a reason added later is counted by a product's wildcard
+/// arm as a missed count, not a correctness break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RedisCircuitReason {
@@ -58,6 +64,9 @@ pub enum RedisCircuitReason {
 }
 
 /// One GCRA event worth counting.
+///
+/// `#[non_exhaustive]` on purpose (#915): an event added later is counted by a product's wildcard
+/// arm as a missed count, not a correctness break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GcraEvent {

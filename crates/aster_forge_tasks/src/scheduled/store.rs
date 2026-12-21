@@ -47,7 +47,6 @@ const SCHEDULED_TASK_DISPLAY_NAME_MAX_LEN: usize = 191;
 /// The task's namespace and name are not among them: a [`ScheduledTaskKey`](crate::ScheduledTaskKey)
 /// is valid by construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum ScheduledTaskField {
     /// The operator-facing display name.
     DisplayName,

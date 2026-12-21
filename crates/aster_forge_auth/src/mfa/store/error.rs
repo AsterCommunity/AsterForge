@@ -8,7 +8,6 @@ use crate::mfa::budget::SecondFactorBudgetError;
 
 /// The value an [`MfaStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum MfaField {
     /// The provisioning URI's issuer label.
     Issuer,
