@@ -314,3 +314,44 @@ fn sink_health_counts_dropped_lines_and_refused_writes() {
     drop(queue);
     drop(output);
 }
+
+/// `write_errors` is cumulative and saturating: a failure at `u64::MAX` stays there instead of
+/// wrapping to zero. The step below the maximum still increments by one (and prints one line on
+/// stderr for the run).
+#[test]
+fn write_errors_saturate_at_the_maximum() {
+    use std::io::Write as _;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::sink::{DropWatch, ReportingWriter, Target};
+
+    struct Refuses;
+
+    impl std::io::Write for Refuses {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let counter = Arc::new(AtomicU64::new(u64::MAX.saturating_sub(1)));
+    let target = Target::Stdout;
+    let drops = Arc::new(DropWatch::new(1, target.clone()));
+    let mut writer = ReportingWriter::new(Refuses, target, Arc::clone(&counter), drops);
+    assert!(writer.write_all(b"line\n").is_err());
+    assert_eq!(
+        counter.load(Ordering::Relaxed),
+        u64::MAX,
+        "one below the cap"
+    );
+    assert!(writer.write_all(b"line\n").is_err());
+    assert_eq!(
+        counter.load(Ordering::Relaxed),
+        u64::MAX,
+        "a failure at the cap saturates instead of wrapping to zero"
+    );
+}

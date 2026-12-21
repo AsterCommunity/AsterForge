@@ -89,7 +89,7 @@ impl<W> ReportingWriter<W> {
     }
 
     fn failed(&mut self, error: &io::Error) {
-        let _previous = self.write_errors.fetch_add(1, Ordering::Relaxed);
+        bump(&self.write_errors);
         self.failures = self.failures.saturating_add(1);
         if matches!(self.edge.failed(), FailureRun::Started) {
             report(format_args!(
@@ -134,6 +134,19 @@ impl<W: Write> Write for ReportingWriter<W> {
     }
 }
 
+/// Adds one to `counter`, saturating at `u64::MAX`: `SinkHealth::write_errors` is cumulative and
+/// saturating, and a wrapping `fetch_add` would turn an exhausted counter back to zero.
+fn bump(counter: &AtomicU64) {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.saturating_add(1);
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 /// The full-queue watch one output's layer and worker share. The layer notes the queue's drop
 /// counter rose (atomics only, on the thread calling the logging macros); the worker reports
 /// the first drop ever observed on stderr, on its next write or flush, so stderr I/O never
@@ -157,15 +170,16 @@ impl DropWatch {
         }
     }
 
-    /// Notes `dropped` lines the queue refused, as the layer saw them after a write.
+    /// Notes `dropped` lines the queue refused, as the layer saw them after a write. `pending`
+    /// is a release store so the worker's acquire swap sees the `dropped` written before it.
     fn seen(&self, dropped: usize) {
         self.dropped.store(dropped, Ordering::Relaxed);
-        self.pending.store(true, Ordering::Relaxed);
+        self.pending.store(true, Ordering::Release);
     }
 
     /// On the worker thread: reports the first drop ever observed, once.
     fn report_pending(&self) {
-        if self.pending.swap(false, Ordering::Relaxed)
+        if self.pending.swap(false, Ordering::Acquire)
             && !self.reported.swap(true, Ordering::Relaxed)
         {
             let dropped = self.dropped.load(Ordering::Relaxed);
