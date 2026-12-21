@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::cleanup::prune;
+use super::sink::report;
 use crate::output::fmt::file_names::RotatedName;
 
 /// Opens `path` for appending, creating it, and its directory when missing, as the appender did.
@@ -143,15 +144,6 @@ impl RotatingFile {
             None => Ok(()),
         }
     }
-}
-
-/// A failure goes to stderr: the writer cannot log through the subscriber it serves.
-fn report(message: std::fmt::Arguments<'_>) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "stderr is the last resort: a failed report has nowhere left to go"
-    )]
-    let _ = writeln!(io::stderr(), "aster_forge_logging: {message}");
 }
 
 impl Write for RotatingFile {

@@ -41,10 +41,26 @@ pub struct Logging<'config> {
 #[must_use = "dropping the guard stops the log writers"]
 pub struct LoggingGuard {
     #[cfg(feature = "fmt")]
-    // Held for their Drop, which flushes and stops the writers.
-    writers: Vec<tracing_appender::non_blocking::WorkerGuard>,
+    // Held for their Drop, which flushes and stops the writers; the counters live there too.
+    writers: Vec<crate::output::fmt::sink::Output>,
     #[cfg(feature = "log")]
     log_sink: Option<Sink>,
+}
+
+/// What the non-blocking `fmt` outputs dropped since [`Logging::init`], with no line of it
+/// landing anywhere: lines a full queue refused, and writes or flushes an output refused (a full
+/// disk, a closed pipe). Both are cumulative and saturating, summed over the configured console
+/// and file outputs, and both report on stderr at their edge (each first failure of a run, and
+/// the first write after it recovers, for a refused write; the first drop ever observed, for a
+/// full queue), because the worker cannot log through the subscriber it serves. Zero is healthy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SinkHealth {
+    /// Lines the non-blocking queue refused because it was full (128,000 buffered by default):
+    /// the line was dropped.
+    pub dropped_lines: u64,
+    /// Writes and flushes the output refused (the failing line, or the batch's flush, was
+    /// dropped). Upstream's worker swallows the error; the wrapper around it counts it.
+    pub write_errors: u64,
 }
 
 impl std::fmt::Debug for LoggingGuard {
@@ -52,6 +68,33 @@ impl std::fmt::Debug for LoggingGuard {
         formatter
             .debug_struct("LoggingGuard")
             .finish_non_exhaustive()
+    }
+}
+
+impl LoggingGuard {
+    /// The cumulative counters of the non-blocking `fmt` outputs since `init`, summed over every
+    /// configured console and file output: lines a full queue dropped, and writes or flushes an
+    /// output refused. Zero for a build without `fmt` and for a healthy process. The stderr
+    /// reports when one of them starts are the edge; this is the running total to read or expose
+    /// from a health check.
+    #[must_use]
+    pub fn sink_health(&self) -> SinkHealth {
+        #[cfg(feature = "fmt")]
+        {
+            self.writers
+                .iter()
+                .fold(SinkHealth::default(), |total, output| {
+                    let health = output.health();
+                    SinkHealth {
+                        dropped_lines: total.dropped_lines.saturating_add(health.dropped_lines),
+                        write_errors: total.write_errors.saturating_add(health.write_errors),
+                    }
+                })
+        }
+        #[cfg(not(feature = "fmt"))]
+        {
+            SinkHealth::default()
+        }
     }
 }
 

@@ -88,6 +88,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **Sink health counters and stderr edge reports for the non-blocking outputs
+  (`aster_forge_logging`, #900)** — `LoggingGuard::sink_health()` returns a `SinkHealth` with
+  cumulative `dropped_lines` (lines a full non-blocking queue refused; 128,000 buffered) and
+  `write_errors` (writes or flushes the output refused, which tracing-appender's worker loop
+  swallows), summed over the configured `fmt` outputs and saturating. Each output also reports
+  on stderr at the edge, since the worker cannot log through the subscriber it serves: the
+  first failed write of a run (`writing to the log file "<path>" failed; lines are dropped
+  until it recovers: <error>`, `writing to stdout ...` for the console), its recovery
+  (`... works again after N failed writes`), and the first dropped line ever observed
+  (`log output "file" dropped lines: the queue is full (capacity 128000), dropped_lines=1`).
+  The docs state the file outputs' bounds explicitly: time rotation and file-count retention
+  only, no byte cap (`rotation = "never"` is unbounded); disk limits are the deployment's.
+  No configuration or output format changed.
+
 - **A bearer session minted for product tests (`aster_forge_auth`, feature `test-support`, #920)**
   — `sessions::test_support::issue_bearer(accounts, sessions, auth, account, lifetime, keep)`
   issues a live bearer session for an existing account in the caller's transaction through

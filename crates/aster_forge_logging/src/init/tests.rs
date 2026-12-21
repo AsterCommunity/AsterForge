@@ -462,3 +462,300 @@ fn notes_the_filter_drops_go_to_stderr() {
         assert!(!stderr.contains("readable by other users"), "{stderr}");
     }
 }
+
+/// A healthy init has zero sink health and prints nothing on stderr: a console and a file
+/// output writing events drop no line and refuse no write.
+#[cfg(feature = "fmt")]
+#[test]
+fn a_healthy_init_reports_zero_sink_health() {
+    let stderr = in_child("a_healthy_init_reports_zero_sink_health", None, || {
+        let temp = crate::output::fmt::tests::TempDir::new("init-sink-health");
+        let config = LoggingConfig {
+            outputs: vec![
+                OutputConfig::Console {
+                    format: crate::LogFormat::Text,
+                },
+                OutputConfig::File {
+                    path: temp.path().join("aster.log"),
+                    format: crate::LogFormat::Text,
+                    rotation: crate::Rotation::Never,
+                    retention: None,
+                },
+            ],
+            ..LoggingConfig::default()
+        };
+        let guard = Logging::from_config(&config)
+            .init(StartupNotes::without_config_file())
+            .expect("init");
+        crate::info!(attempt = 1_u32, "service started");
+        assert_eq!(guard.sink_health(), crate::SinkHealth::default());
+        drop(guard);
+    });
+    if std::env::var_os(CHILD).is_none() {
+        assert!(stderr.is_empty(), "no sink report when healthy:\n{stderr}");
+    }
+}
+
+/// `sink_health` sums the counters of every configured fmt output.
+#[cfg(feature = "fmt")]
+#[test]
+fn sink_health_sums_the_fmt_outputs() {
+    use std::io::Write as _;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use crate::SinkHealth;
+    use crate::output::fmt::sink::{Target, spawn};
+
+    struct Refuses(Arc<AtomicU64>);
+
+    impl std::io::Write for Refuses {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(std::io::Error::other("disk full"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (mut queue_a, output_a) = spawn(Refuses(Arc::new(AtomicU64::new(0))), Target::Stdout, 16);
+    let (mut queue_b, output_b) = spawn(
+        Refuses(Arc::new(AtomicU64::new(0))),
+        Target::File(std::path::PathBuf::from("b.log")),
+        16,
+    );
+    queue_a.write_all(b"one\n").expect("queued");
+    queue_b.write_all(b"two\n").expect("queued");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while output_a.health().write_errors < 1 || output_b.health().write_errors < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the workers did not refuse the writes"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let guard = super::LoggingGuard {
+        writers: vec![output_a, output_b],
+        #[cfg(feature = "log")]
+        log_sink: None,
+    };
+    assert_eq!(
+        guard.sink_health(),
+        SinkHealth {
+            dropped_lines: 0,
+            write_errors: 2
+        },
+        "one refused write from each output"
+    );
+    drop(queue_a);
+    drop(queue_b);
+}
+
+/// A refused write reports once when the run starts and once when the sink writes again, with
+/// the run's failed-write count; repeats inside the run print nothing.
+#[cfg(feature = "fmt")]
+#[test]
+fn a_refused_write_reports_on_stderr_at_the_edge() {
+    let stderr = in_child(
+        "a_refused_write_reports_on_stderr_at_the_edge",
+        None,
+        || {
+            use std::io::Write as _;
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            use crate::output::fmt::sink::{DropWatch, ReportingWriter, Target};
+
+            struct Flaky {
+                calls: u32,
+            }
+
+            impl std::io::Write for Flaky {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.calls = self.calls.saturating_add(1);
+                    if self.calls <= 3 {
+                        Err(std::io::Error::other("disk full"))
+                    } else {
+                        Ok(buf.len())
+                    }
+                }
+
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+
+            let errors = Arc::new(AtomicU64::new(0));
+            let target = Target::File(std::path::PathBuf::from("/var/log/aster/aster.log"));
+            let drops = Arc::new(DropWatch::new(16, target.clone()));
+            let mut writer =
+                ReportingWriter::new(Flaky { calls: 0 }, target, Arc::clone(&errors), drops);
+            assert!(writer.write_all(b"line\n").is_err());
+            assert!(writer.write_all(b"line\n").is_err());
+            // A successful flush ends no write-failure run: a file's flush is a no-op on Unix.
+            writer.flush().expect("flush");
+            assert!(writer.write_all(b"line\n").is_err());
+            writer.write_all(b"line\n").expect("the sink writes again");
+            assert_eq!(errors.load(Ordering::Relaxed), 3);
+        },
+    );
+    if std::env::var_os(CHILD).is_none() {
+        let failed = stderr
+            .matches(
+                "writing to the log file \"/var/log/aster/aster.log\" failed; lines are dropped \
+                 until it recovers: disk full",
+            )
+            .count();
+        assert_eq!(
+            failed, 1,
+            "one line for the first failure of the run:\n{stderr}"
+        );
+        let recovered = stderr
+            .matches(
+                "writing to the log file \"/var/log/aster/aster.log\" works again after 3 failed \
+                 writes",
+            )
+            .count();
+        assert_eq!(recovered, 1, "one line for the recovery:\n{stderr}");
+    }
+}
+
+/// A refused flush is an output error like a refused write: it counts in `write_errors`, is
+/// reported once when the run starts (repeats inside the run are silent), and a successful
+/// write ends the run; a later failed flush starts a second run and reports again.
+#[cfg(feature = "fmt")]
+#[test]
+fn a_refused_flush_reports_on_stderr_at_the_edge() {
+    let stderr = in_child(
+        "a_refused_flush_reports_on_stderr_at_the_edge",
+        None,
+        || {
+            use std::io::Write as _;
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            use crate::output::fmt::sink::{DropWatch, ReportingWriter, Target};
+
+            struct RefusesFlush;
+
+            impl std::io::Write for RefusesFlush {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    Ok(buf.len())
+                }
+
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Err(std::io::Error::other("disk full"))
+                }
+            }
+
+            let errors = Arc::new(AtomicU64::new(0));
+            let target = Target::Stdout;
+            let drops = Arc::new(DropWatch::new(16, target.clone()));
+            let mut writer = ReportingWriter::new(RefusesFlush, target, Arc::clone(&errors), drops);
+            assert!(writer.flush().is_err());
+            assert!(writer.flush().is_err());
+            assert_eq!(errors.load(Ordering::Relaxed), 2);
+            writer.write_all(b"line\n").expect("the write succeeds");
+            assert!(writer.flush().is_err());
+            assert!(writer.flush().is_err());
+            assert_eq!(errors.load(Ordering::Relaxed), 4);
+            writer.write_all(b"line\n").expect("the write succeeds");
+        },
+    );
+    if std::env::var_os(CHILD).is_none() {
+        let failures = stderr
+            .matches("writing to stdout failed; lines are dropped until it recovers: disk full")
+            .count();
+        assert_eq!(
+            failures, 2,
+            "one line for the first failed flush of each run:\n{stderr}"
+        );
+        let recoveries = stderr
+            .matches("writing to stdout works again after 2 failed writes")
+            .count();
+        assert_eq!(recoveries, 2, "a successful write ends each run:\n{stderr}");
+    }
+}
+
+/// A full queue reports its first dropped lines once on stderr, with the queue's capacity; a
+/// later drop episode prints nothing more (the counter keeps the running total).
+#[cfg(feature = "fmt")]
+#[test]
+fn a_full_queue_reports_on_stderr_once() {
+    let stderr = in_child("a_full_queue_reports_on_stderr_once", None, || {
+        use std::io::Write as _;
+        use std::sync::mpsc;
+
+        use crate::output::fmt::sink::{Target, spawn};
+
+        /// Blocks the worker inside every write and reports which one it is on, so the queue
+        /// (capacity one) fills deterministically.
+        struct Blocks {
+            entered: mpsc::Sender<u32>,
+            release: mpsc::Receiver<()>,
+            calls: u32,
+        }
+
+        impl std::io::Write for Blocks {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.calls = self.calls.saturating_add(1);
+                self.entered.send(self.calls).expect("entered");
+                self.release.recv().expect("release");
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (mut queue, output) = spawn(
+            Blocks {
+                entered,
+                release: release_rx,
+                calls: 0,
+            },
+            Target::Stdout,
+            1,
+        );
+        queue.write_all(b"one\n").expect("queued");
+        assert_eq!(entered_rx.recv().expect("the first write"), 1);
+        queue.write_all(b"two\n").expect("queued");
+        queue.write_all(b"three\n").expect("lossy queue answers ok");
+        queue.write_all(b"four\n").expect("lossy queue answers ok");
+        assert_eq!(output.health().dropped_lines, 2);
+        release.send(()).expect("release");
+        assert_eq!(
+            entered_rx.recv().expect("the second write"),
+            2,
+            "the worker reports the drop before its next write"
+        );
+        queue.write_all(b"five\n").expect("queued");
+        queue.write_all(b"six\n").expect("lossy queue answers ok");
+        assert_eq!(output.health().dropped_lines, 3);
+        release.send(()).expect("release");
+        assert_eq!(entered_rx.recv().expect("the third write"), 3);
+        release.send(()).expect("release");
+        drop(queue);
+        drop(output);
+    });
+    if std::env::var_os(CHILD).is_none() {
+        let first = stderr
+            .matches(
+                "log output \"console\" dropped lines: the queue is full (capacity 1), \
+                 dropped_lines=2",
+            )
+            .count();
+        assert_eq!(first, 1, "one line for the first drop ever:\n{stderr}");
+        assert_eq!(
+            stderr.matches("dropped lines: the queue is full").count(),
+            1,
+            "the later drop episode prints nothing more:\n{stderr}"
+        );
+    }
+}

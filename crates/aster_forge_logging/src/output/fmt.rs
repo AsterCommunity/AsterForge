@@ -1,26 +1,33 @@
 //! The tracing-subscriber fmt output: text or JSON, to stdout or a (rotating) file, written by a
-//! non-blocking worker whose guard [`LoggingGuard`](crate::LoggingGuard) keeps.
+//! non-blocking worker whose guard [`LoggingGuard`](crate::LoggingGuard) keeps. What the worker
+//! drops (a full queue, a refused write) is counted in [`crate::SinkHealth`] and reported on
+//! stderr at the edge; [`sink`] wraps the queue and the writer.
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
-use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
+use tracing_appender::non_blocking::DEFAULT_BUFFERED_LINES_LIMIT;
 
 use super::BoxedLayer;
 use crate::config::DEFAULT_RETENTION;
 use crate::output::fmt::file_names::RotatedName;
 use crate::{LogFormat, LoggingConfigError, LoggingInitError, Retention, Rotation};
 use rotating::RotatingFile;
+use sink::{Output, Queue, Target};
 
 /// Standard output. Text is coloured only when stdout is a terminal.
-pub(crate) fn console(format: LogFormat) -> (BoxedLayer, WorkerGuard) {
+pub(crate) fn console(format: LogFormat) -> (BoxedLayer, Output) {
     let colour = if format == LogFormat::Text && std::io::stdout().is_terminal() {
         Colour::Ansi
     } else {
         Colour::Plain
     };
-    let (writer, guard) = tracing_appender::non_blocking(std::io::stdout());
-    (layer(format, writer, colour), guard)
+    let (writer, output) = sink::spawn(
+        std::io::stdout(),
+        Target::Stdout,
+        DEFAULT_BUFFERED_LINES_LIMIT,
+    );
+    (layer(format, writer, colour), output)
 }
 
 /// A file, created with its directory, rotated when `rotation` says so.
@@ -29,7 +36,7 @@ pub(crate) fn file(
     format: LogFormat,
     rotation: Rotation,
     retention: Option<Retention>,
-) -> Result<(BoxedLayer, WorkerGuard), LoggingInitError> {
+) -> Result<(BoxedLayer, Output), LoggingInitError> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -44,9 +51,12 @@ pub(crate) fn file(
         path: PathBuf::from(path),
         source,
     };
-    let (writer, guard) = match RotatedName::new(file_name, rotation) {
-        None => tracing_appender::non_blocking(
+    let target = Target::File(path.to_path_buf());
+    let (writer, output) = match RotatedName::new(file_name, rotation) {
+        None => sink::spawn(
             rotating::open_append(&directory.join(file_name)).map_err(error)?,
+            target,
+            DEFAULT_BUFFERED_LINES_LIMIT,
         ),
         // `aster.log` rotates to `aster.<date>.log`; a name without an extension gets
         // `<name>.<date>`. `cleanup` is the one retention path.
@@ -55,12 +65,14 @@ pub(crate) fn file(
                 Retention::All => None,
                 Retention::Files(files) => Some(usize::try_from(files.get()).unwrap_or(usize::MAX)),
             };
-            tracing_appender::non_blocking(
+            sink::spawn(
                 RotatingFile::open(directory.to_path_buf(), name, keep).map_err(error)?,
+                target,
+                DEFAULT_BUFFERED_LINES_LIMIT,
             )
         }
     };
-    Ok((layer(format, writer, Colour::Plain), guard))
+    Ok((layer(format, writer, Colour::Plain), output))
 }
 
 /// Whether text output is coloured with ANSI escapes.
@@ -70,7 +82,7 @@ enum Colour {
     Plain,
 }
 
-fn layer(format: LogFormat, writer: NonBlocking, colour: Colour) -> BoxedLayer {
+fn layer(format: LogFormat, writer: Queue, colour: Colour) -> BoxedLayer {
     let layer = tracing_subscriber::fmt::layer()
         .with_writer(writer)
         .with_ansi(colour == Colour::Ansi);
@@ -94,6 +106,7 @@ fn layer(format: LogFormat, writer: NonBlocking, colour: Colour) -> BoxedLayer {
 mod cleanup;
 mod file_names;
 pub(crate) mod json;
+pub(crate) mod sink;
 
 /// Whether an event names the file and line it was emitted from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
