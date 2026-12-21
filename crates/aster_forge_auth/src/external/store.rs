@@ -53,7 +53,6 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.external_aut
 
 /// The value an [`ExternalAuthStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum ExternalAuthField {
     /// An identity namespace (issuer, `qq:<client id>` or `OAuth2` origin).
     IdentityNamespace,

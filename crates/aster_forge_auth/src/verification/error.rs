@@ -5,7 +5,6 @@ use aster_forge_utils::time::TimestampProblem;
 
 /// The value a [`VerificationStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum VerificationField {
     /// The account of an account subject.
     Account,

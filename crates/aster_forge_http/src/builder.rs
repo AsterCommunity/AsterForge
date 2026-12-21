@@ -46,6 +46,9 @@ impl Default for HttpClientBuilder {
 }
 
 /// Where a client sends requests, as configured on an [`HttpClientBuilder`].
+///
+/// `#[non_exhaustive]` on purpose (#915): a setting added later is absorbed by a wildcard
+/// diagnostics arm instead of failing the build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HttpProxySetting {

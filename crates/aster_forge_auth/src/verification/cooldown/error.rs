@@ -7,7 +7,6 @@ use crate::verification::VerificationFieldProblem;
 
 /// The value a [`CooldownStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum CooldownField {
     /// The subjects of one take.
     Subjects,

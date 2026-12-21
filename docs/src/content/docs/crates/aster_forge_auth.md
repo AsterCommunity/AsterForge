@@ -285,7 +285,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 - **第二次检查是事后约束**：在第一次失败被记录前全部完成第二次检查的并发请求仍各自得到结果。需要严格上限时，按桶串行处理（例如在账号行锁内）。
 - **工作量**：空的、超长的或无法解析的标识符（上限 512 字节 `DEFAULT_MAX_IDENTIFIER_BYTES`，含边界）不检查退避、不 lookup、不哈希、不记录：没有任何账号能匹配它，能否解析只取决于公开规则而不取决于已存账号，所以快速拒绝不泄露信息，也不需要为它单独开一个退避桶。退避时什么都不做。空的或超长的密码（上限 1024 字节 `DEFAULT_MAX_PASSWORD_BYTES`）不 lookup、不哈希，记录一次失败。其他所有情况（未知账号、无本地密码、不可用的 hash、密码错或对）恰好排队取得一个哈希许可，使用排队语义，不用 `try_verify_password`。
 - **记录**：已解析标识符的每个拒绝恰好记录一次失败，包括未知账号；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
-- **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知账号同样会退避，因此不泄露账号是否存在。
+- **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`）。只有 `Backoff` 可区分（429），未知账号同样会退避，因此不泄露账号是否存在。
 - **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名、邮箱或账号名列），verifier 与标识符的 `login_key()`（`LoginIdentifier` 的规范键、`ExactIdentifier` 的原样值）逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶。
 - **不可用的存储 hash**：存储的 hash 为空、损坏、是 bcrypt 等旧格式、过长或超出验证上限时，在**同一个许可、同一个 blocking 任务**里改验 dummy，记录警告并拒绝为 `UnusableStoredHash`，计入退避。它与未知账号一样只排队一次，紧张的哈希预算也无法区分二者。
 - **错误**：`CredentialError::Lookup(E)` 把产品错误作为 `source` 原样携带，`CredentialError::PasswordWork` 表示哈希无法执行（worker 关闭或失败）；两者的 `Display` 都是固定文本，不转发驱动或库的消息。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的许可上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同。

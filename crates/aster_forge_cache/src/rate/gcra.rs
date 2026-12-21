@@ -131,7 +131,6 @@ pub enum GcraFallback {
 
 /// Why an attempt was refused without being rate-limited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum GcraRefusal {
     /// The bucket map is full of live buckets, so a new bucket cannot start. Buckets are never
     /// evicted (that would hand out a fresh budget), so a flood of distinct keys can fill the

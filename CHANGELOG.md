@@ -2444,6 +2444,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Dropped `#[non_exhaustive]` from product-facing enums (breaking, #915)** — `AuditLogField`
+  (`aster_forge_audit`), `CredentialRejectionReason`, `ExternalAuthField`, `MfaField`,
+  `CooldownField` and `VerificationField` (`aster_forge_auth`), `GcraRefusal`
+  (`aster_forge_cache`), `MailOutboxField` (`aster_forge_mail`), `TaskField` and
+  `ScheduledTaskField` (`aster_forge_tasks`). A variant added later is now a breaking change:
+  products match these enums exhaustively, with no wildcard arm. The five signed
+  `#[non_exhaustive]` enums kept are `CacheEvent`, `GcraEvent` and `RedisCircuitReason`
+  (`aster_forge_cache`), `WaitBound` (`aster_forge_db`) and `HttpProxySetting`
+  (`aster_forge_http`).
 - `aster_forge_runtime`: component shutdown phases now run only for components that started
   (`#937`). A component without startup phases always shuts down (its resources exist from
   registration). A component with startup phases shuts down once at least one of them began

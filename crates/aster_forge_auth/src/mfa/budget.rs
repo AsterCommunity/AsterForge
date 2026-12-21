@@ -92,7 +92,7 @@ impl SecondFactorBudget {
         match outcome.decision() {
             GcraDecision::Allowed { .. } => Ok(Admission::Admitted),
             GcraDecision::Limited { retry_after } => Ok(Admission::Limited { retry_after }),
-            // `GcraRefusal` is non-exhaustive; every refusal is "not admitted".
+            // Every refusal is "not admitted".
             GcraDecision::Refused { .. } => Err(SecondFactorBudgetError::CapacityExhausted),
         }
     }

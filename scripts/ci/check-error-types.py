@@ -27,7 +27,7 @@ Scans the library sources under `crates/` and fails on:
 - R7: `#[non_exhaustive]` on an enum named `*Error`, `*Problem`, `*Failure` or `*Rejection`; and
   on any other public enum, unless `(file, enum)` is signed with its reason in
   `R7_NON_EXHAUSTIVE_ALLOWED` (#901). An entry no scanned enum matches any more is stale and
-  fails too, so the table only shrinks; the per-enum keep-or-drop call is #915.
+  fails too, so the table only shrinks; #915 settled each entry's keep-or-drop call.
 
 R1, R5 and R8 are left to review and the compiler (see AGENTS.md).
 
