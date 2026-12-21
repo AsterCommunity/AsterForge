@@ -137,6 +137,35 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 - 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`（按小时滚动是 `aster.2026-12-06-13.log`，UTC）。清理只删除同一目录下名字恰好是 `<主名>.<日期>.<扩展名>`、且日期按滚动格式能解析的普通文件，保留当前打开的文件（按记录下来的确切文件名排除，无论日期，时钟回拨到更新的文件之后也不会删它），其余按日期取最新的补满 `retention` 个；`aster.backup.log`、`aster.log.bak`、日期非法的文件、子目录和其他目录都不会动。启动时清理一次，之后每次轮转成功后再清理。
 - 轮转由 Forge 自己做（`output/fmt/rotating.rs`）：每个周期的文件由它自己打开并记下确切路径，文件名和 tracing-appender 0.2.5 的滚动 appender 逐字节相同，所以它以前写的文件照样被识别和清理。到了滚动边界，第一次写入去打开下一个周期的文件；打不开（权限、只读等）就继续写当前文件，每个失败的周期在 stderr 报一次（时钟回拨回到更早的周期不会重复报），之后每次写入都重试（写入在 non-blocking 的后台线程上，失败的 `open` 不拖慢请求线程，问题修好后下一条日志就恢复轮转），这期间不清理。带日期的文件如果是符号链接就拒绝打开：它可能指向本输出的另一个带日期文件，清理按名字匹配会把正在写的那个删掉。时钟回拨时继续写当前文件，直到时钟再次越过边界。tracing-appender 自带的滚动和清理都不用：它自己读时钟选文件，打不开新文件时悄悄继续写旧文件；它的清理按前缀和后缀匹配，会误删邻居文件。
 
+## 运行期信号与上界（#900）
+
+`fmt` 输出是后台非阻塞写入（tracing-appender 的 non-blocking 队列，每个输出一条）。队列满或写入失败时，日志本身丢在后台、事件路径上看不见；两条信号补上这个盲区：`LoggingGuard::sink_health()` 的累计计数（feature `fmt`），以及输出出问题时 stderr 上的边沿报告。
+
+| 情况 | 计数（`SinkHealth`，累计、饱和、各输出相加） | stderr 边沿报告（`aster_forge_logging: ` 前缀的纯文本行，无论 `format = "json"`；写入失败不能走订阅器本身） |
+| --- | --- | --- |
+| 非阻塞队列满（默认 128,000 行缓冲，lossy，丢行不阻塞请求线程） | `dropped_lines` | 进程里第一次观察到丢弃时打一行：`log output "file" dropped lines: the queue is full (capacity 128000), dropped_lines=1`（console 是 `"console"`）；之后不再重复，总数看计数 |
+| 输出写或 flush 失败（磁盘满、管道断开等；上游 worker 会吞掉这个错误并丢掉这一行） | `write_errors` | 一段失败的第一条打一行：`writing to the log file "<path>" failed; lines are dropped until it recovers: <error>`（stdout 是 `writing to stdout failed; ...`）；同一段重复失败不再打。恢复后第一条成功的写入打一行：`... works again after N failed writes` |
+
+```rust
+let guard = aster_forge_logging::Logging::from_config(&config.logging).init(notes)?;
+// 健康检查里读累计值：全零健康；变大了就是在丢日志
+let health = guard.sink_health();
+```
+
+`LoggingGuard::sink_health()` 只在编译了 `fmt` 时存在有意义的计数（无 `fmt` 时恒为零）。`log` 输出把记录交给产品自己的 `log::Log`，它的丢弃和写失败由那个 logger 负责。
+
+**文件上界的取舍（D1，47 2026-12-22 拍板：不做 size 滚动）**：
+
+| 维度 | 上界 | 说明 |
+| --- | --- | --- |
+| 时间 | `rotation = "hourly" \| "daily"` | 按周期开新文件，UTC |
+| 文件数 | `retention`（默认 5 个，或 `"all"`） | 只数文件个数，不看字节 |
+| 单文件字节 | **无** | 没有按大小滚动，也没有总量上限；`rotation = "never"` 时连时间上界都没有（且禁止配 `retention`），单个文件无限追加 |
+| 缓冲行 | 128,000 | 满时丢行，见 `dropped_lines` |
+| 写失败 | — | 见 `write_errors` 和 stderr 边沿报告 |
+
+磁盘上界交给部署：独立分区/磁盘配额，或外部 logrotate 配合 `rotation = "never"` 的单个文件。
+
 ### 过滤和 `RUST_LOG`
 
 过滤只有 `target=level` 一种语义：默认级别加按模块路径前缀匹配的目标级别，最长匹配优先；不支持 span、字段指令和正则（Q-L3）。

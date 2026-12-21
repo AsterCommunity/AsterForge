@@ -96,7 +96,7 @@
 //!
 //! | Feature | Output |
 //! | --- | --- |
-//! | `fmt` (default) | text or JSON to stdout or a rotating file, written by a non-blocking worker |
+//! | `fmt` (default) | text or JSON to stdout or a rotating file, written by a non-blocking worker; what it drops (full queue, refused write) is in [`LoggingGuard::sink_health`] and on stderr |
 //! | `log` | every event, with its span scope, forwarded to a `log::Log` such as `fast_log` (`LogTarget`) |
 //! | `test-support` | `test_support::CapturedLogs`, scoped capture for tests |
 #![cfg_attr(
@@ -137,7 +137,7 @@ pub use config::{
 pub use escaped_chain::EscapedChain;
 pub use failure_edge::{FailureEdge, FailureRun, Recovery};
 pub use filter::{DirectiveProblem, RustLogError};
-pub use init::{Logging, LoggingGuard, LoggingInitError};
+pub use init::{Logging, LoggingGuard, LoggingInitError, SinkHealth};
 pub use level::{Level, LevelFilter, UnknownLevel};
 #[cfg(feature = "log")]
 pub use output::log::LogTarget;
