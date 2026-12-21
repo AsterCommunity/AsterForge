@@ -12,8 +12,8 @@ use crate::credentials::PasswordWorkError;
 use crate::verification::{CooldownStoreError, VerificationStoreError};
 
 /// Why a request was not queued. Answer [`Self::Disabled`] as the instance's public policy,
-/// [`Self::Malformed`] as any malformed input, and [`Self::WorkerStopped`] as a service failure
-/// (503) for everyone alike.
+/// [`Self::Malformed`] as any malformed input, and [`Self::WorkerStopped`] and [`Self::Full`]
+/// as a service failure (503) for everyone alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RequestRefused {
     /// The policy does not take this flow (password sign-in is off, so there is no reset and no
@@ -32,6 +32,10 @@ pub enum RequestRefused {
     /// draining for a shutdown, say). Nothing was queued.
     #[error("the deferred mail worker is not running")]
     WorkerStopped,
+    /// The deferred queue is full: [`super::DEFERRED_QUEUE_CAPACITY`] requests already wait and
+    /// the worker has not taken one yet. Nothing was queued; the user asks again.
+    #[error("the deferred mail queue is full")]
+    Full,
 }
 
 /// No public site origin is configured: the request is refused

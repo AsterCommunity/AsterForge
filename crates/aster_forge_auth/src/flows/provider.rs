@@ -12,7 +12,10 @@ use aster_forge_validation::identity::username::Username;
 use super::AccountFlows;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
+use super::hooks::{
+    AccountHooks, AuditedAccount, ExternalStepMail, FlowAudit, FlowMail, IdentityAudit,
+    MethodNotice,
+};
 use crate::AuthTxn;
 use crate::accounts::{CreatedRow, Held, NewRow, RowStanding};
 use crate::stage::{NoAccount, Open};
@@ -200,7 +203,8 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// The held account just got an external provider's identity, on the link page: its notice
     /// ([`FlowMail::SignInMethodAdded`], a new way to sign in) and its audit
-    /// ([`AccountEvent::IdentityLinked`]). After the commit, wake the outbox's consumer.
+    /// ([`AccountEvent::IdentityLinked`], naming the identity). After the commit, wake the
+    /// outbox's consumer.
     ///
     /// # Errors
     ///
@@ -210,6 +214,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         held: &Held<'_, S>,
         provider: &str,
         external_account: &str,
+        identity: IdentityAudit<'_>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         let key = fresh_key(AccountEvent::IdentityLinked.as_str())?;
@@ -220,13 +225,50 @@ impl<H: AccountHooks> AccountFlows<H> {
             key: &key,
         });
         self.inner
-            .queue_mail_and_audit(
-                held,
-                &notice,
-                None,
-                AccountEvent::IdentityLinked,
+            .queue_mail_in(held.auth(), &notice, None, context)
+            .await?;
+        self.inner
+            .audit_in(
+                held.auth(),
+                &FlowAudit {
+                    event: AccountEvent::IdentityLinked,
+                    account: AuditedAccount::Live(held.account()),
+                    actor: None,
+                    mailing: None,
+                    identity: Some(&identity),
+                    key: &key,
+                },
                 context,
-                None,
+            )
+            .await
+    }
+
+    /// The held account lost an external provider's identity, on its owner's request
+    /// (`ExternalFlows::unlink_in`): its audit ([`AccountEvent::IdentityUnlinked`], naming the
+    /// identity). No mail: the owner removed a way to sign in they had added.
+    ///
+    /// # Errors
+    ///
+    /// The hook's or the audit store's error; return it so the transaction rolls back.
+    pub(crate) async fn identity_unlinked_in<S>(
+        &self,
+        held: &Held<'_, S>,
+        identity: IdentityAudit<'_>,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let key = fresh_key(AccountEvent::IdentityUnlinked.as_str())?;
+        self.inner
+            .audit_in(
+                held.auth(),
+                &FlowAudit {
+                    event: AccountEvent::IdentityUnlinked,
+                    account: AuditedAccount::Live(held.account()),
+                    actor: None,
+                    mailing: None,
+                    identity: Some(&identity),
+                    key: &key,
+                },
+                context,
             )
             .await
     }

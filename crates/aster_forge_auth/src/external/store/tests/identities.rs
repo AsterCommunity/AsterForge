@@ -148,8 +148,11 @@ async fn unlink(
 ) -> Outcome<Unlink> {
     let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let held = hold(&accounts, auth, account).await;
-        store.unlink_in(held, identity).await
+        let held = hold(&accounts, auth, account).await.advance::<Identity>();
+        Ok(match store.unlink_row_in(&held, identity).await? {
+            Some(_) => Unlink::Unlinked,
+            None => Unlink::NotLinked,
+        })
     })
     .await
 }
@@ -264,6 +267,49 @@ async fn link_and_sign_in_round_trip(backend: Backend) {
     database.cleanup().await;
 }
 
+/// An identity resolves by its id for its own account only: its own account's read returns the
+/// row, another account's or an unknown id returns none, and a deleted id stops resolving.
+async fn an_identity_reads_by_its_id_for_its_own_account_only(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let (store, _) = stores(&db, clock.clone()).await;
+    let alice = linked(&db, &store, ALICE, GITHUB, (ISSUER, "alice-sub")).await;
+    let bob = linked(&db, &store, BOB, GITHUB, (ISSUER, "bob-sub")).await;
+    assert_eq!(
+        store.find_for_account(ALICE, alice.id).await.expect("find"),
+        Some(alice.clone())
+    );
+    assert_eq!(
+        store.find_for_account(BOB, alice.id).await.expect("find"),
+        None,
+        "another account's identity is not readable by its id"
+    );
+    assert_eq!(
+        store
+            .find_for_account(ALICE, IdentityId::new(1_000_000))
+            .await
+            .expect("find"),
+        None,
+        "an unknown id resolves to nothing"
+    );
+    assert_eq!(
+        store.find_for_account(ALICE, bob.id).await.expect("find"),
+        None,
+        "bob's id is not alice's"
+    );
+    assert_eq!(
+        unlink(&db, &store, ALICE, alice.id).await.expect("unlink"),
+        Unlink::Unlinked
+    );
+    assert_eq!(
+        store.find_for_account(ALICE, alice.id).await.expect("find"),
+        None,
+        "a deleted identity stops resolving"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// Each unique key decides its outcome, read back from the row that holds it; nothing is written
 /// but the first link.
 async fn link_outcomes_follow_the_unique_keys(backend: Backend) {
@@ -337,6 +383,7 @@ crate::testing::backend_tests! {
     every: [
         the_set_makes_the_store_ready,
         link_and_sign_in_round_trip,
+        an_identity_reads_by_its_id_for_its_own_account_only,
         link_outcomes_follow_the_unique_keys,
         identity_keys_are_exact,
         key_lengths_are_limited,

@@ -95,7 +95,7 @@ impl Kernel {
 }
 
 /// A sign-in whose provider vouches for `email`, an address an account has: its pending flow.
-async fn to_link(world: &World, subject: &str, email: &str) -> PendingLink {
+pub(super) async fn to_link(world: &World, subject: &str, email: &str) -> PendingLink {
     match finish(world, &profile(subject, Some(email), Verified)).await {
         ExternalSignIn::SignInToLink { link, .. } => link,
         other => panic!("the link page, not {other:?}"),
@@ -105,7 +105,11 @@ async fn to_link(world: &World, subject: &str, email: &str) -> PendingLink {
 /// The completion's answer, its cookies checked: linked, the committed link consumed the flow and
 /// its cookie clears, as for "already linked" (the flow consumed before); "sign in again" and a
 /// rolled-back refusal leave the flow live, and its cookie.
-async fn complete(world: &World, by: &SessionProof, link: &PendingLink) -> LinkCompletion {
+pub(super) async fn complete(
+    world: &World,
+    by: &SessionProof,
+    link: &PendingLink,
+) -> LinkCompletion {
     let answered = world
         .flows
         .complete_link(by, link, browser(), &"link")

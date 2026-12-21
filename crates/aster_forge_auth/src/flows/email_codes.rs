@@ -96,6 +96,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                 account: AuditedAccount::Live(account),
                 actor: None,
                 mailing: None,
+                #[cfg(feature = "external")]
+                identity: None,
                 key: &key,
             };
             match inner
@@ -200,6 +202,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                     account: AuditedAccount::Live(&account),
                     actor: None,
                     mailing: None,
+                    #[cfg(feature = "external")]
+                    identity: None,
                     key: &key,
                 },
                 context,

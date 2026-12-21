@@ -271,6 +271,8 @@ impl<H: AccountHooks> Inner<H> {
                         account: AuditedAccount::Live(account),
                         actor,
                         mailing: None,
+                        #[cfg(feature = "external")]
+                        identity: None,
                         key: &key,
                     };
                     self.audit_in(identity.auth(), &entry, context).await?;
@@ -355,6 +357,8 @@ impl<H: AccountHooks> Inner<H> {
                     account: AuditedAccount::Live(account),
                     actor: None,
                     mailing: None,
+                    #[cfg(feature = "external")]
+                    identity: None,
                     key: &key,
                 };
                 self.audit_in(held.auth(), &entry, context).await?;
@@ -546,6 +550,8 @@ impl<H: AccountHooks> Inner<H> {
                     account: AuditedAccount::Deleted(held.target()),
                     actor: held.actor().account(),
                     mailing: None,
+                    #[cfg(feature = "external")]
+                    identity: None,
                     key: &key,
                 };
                 self.audit_in(held.auth(), &entry, context).await?;
@@ -583,6 +589,8 @@ impl<H: AccountHooks> Inner<H> {
             account: AuditedAccount::NotCreated(new),
             actor: actor.account(),
             mailing: None,
+            #[cfg(feature = "external")]
+            identity: None,
             key: &key,
         };
         self.audit_in(auth, &entry, context).await

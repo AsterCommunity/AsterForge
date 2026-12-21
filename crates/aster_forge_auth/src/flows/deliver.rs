@@ -554,6 +554,8 @@ impl<H: AccountHooks> Inner<H> {
                 } else {
                     None
                 },
+                #[cfg(feature = "external")]
+                identity: None,
                 key: mail.idempotency_key(),
             },
             context,

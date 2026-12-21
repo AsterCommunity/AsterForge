@@ -165,10 +165,12 @@ async fn one_entry_per_waiting_address() {
     database.cleanup().await;
 }
 
-/// With the worker busy and the queue full, a request is answered as accepted and dropped, and
-/// the first such answer of the episode logs one WARN.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_full_queue_answers_alike_and_warns_once() {
+/// With the worker busy and the queue full, a request is refused as `Full`, and the first such
+/// answer of the episode logs one WARN. One thread, so the worker's first poll takes both
+/// requests into its two slots before either delivery runs (and before the exact capacity is
+/// counted), whatever the scheduler would do with more threads.
+#[tokio::test]
+async fn a_full_queue_refuses_and_warns_once() {
     let (database, world) = sqlite_world().await;
     seed(&world.db, 1, "assumed", "active").await;
     seed(&world.db, 2, "assumed", "active").await;
@@ -185,7 +187,7 @@ async fn a_full_queue_answers_alike_and_warns_once() {
     profile_locks_reach(&world.hooks, 1).await;
     let logs = CapturedLogs::new();
     logs.capture(|| {
-        for index in 0..aster_forge_auth::flows::DEFERRED_QUEUE_CAPACITY + 3 {
+        for index in 0..aster_forge_auth::flows::DEFERRED_QUEUE_CAPACITY {
             assert_eq!(
                 flows.request_password_reset(
                     &format!("nobody{index}@example.com"),
@@ -193,16 +195,30 @@ async fn a_full_queue_answers_alike_and_warns_once() {
                     "request"
                 ),
                 Ok(()),
-                "a full queue answers as accepted"
+                "a request with room is queued"
             );
         }
+        for index in 0..3 {
+            assert_eq!(
+                flows.request_password_reset(
+                    &format!("overflow{index}@example.com"),
+                    &REQUEST,
+                    "request"
+                ),
+                Err(RequestRefused::Full),
+                "a full queue refuses"
+            );
+        }
+        assert_eq!(
+            flows.request_activation("overflow@example.com", &REQUEST, "request"),
+            Err(RequestRefused::Full),
+            "a full queue refuses the activation mail too"
+        );
     });
     let warnings = logs
         .events()
         .iter()
-        .filter(|event| {
-            event.message == "account flow queue full: requests are answered but dropped"
-        })
+        .filter(|event| event.message == "account flow queue full: requests are refused")
         .count();
     assert_eq!(warnings, 1, "one WARN per episode");
     gate.add_permits(10);

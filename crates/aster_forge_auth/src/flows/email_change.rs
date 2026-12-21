@@ -550,6 +550,8 @@ impl<H: AccountHooks> Inner<H> {
                 account: AuditedAccount::Live(&account),
                 actor: None,
                 mailing: Some(link.mailing()),
+                #[cfg(feature = "external")]
+                identity: None,
                 key: &key,
             },
             context,

@@ -7,7 +7,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::Username;
 
 use super::AccountFlows;
-use super::error::FlowError;
+use super::error::{FlowError, RequestRefused};
 use super::hooks::{AccountHooks, MailFlow};
 use super::policy::PasswordSignIn;
 use super::queue::Target;
@@ -88,7 +88,8 @@ pub enum Registration<'t> {
 #[must_use]
 pub enum AfterRegistration {
     /// It awaits activation: answer "check your mail" and queue the mail after the commit
-    /// ([`AccountFlows::queue_registration_mail`]).
+    /// ([`AccountFlows::queue_registration_mail`]; its refusal says the mail was not queued, not
+    /// that the registration failed).
     Activation(RegistrationMail),
     /// It may sign in at once (assumed): the password it registered with as a first factor, as a
     /// password sign-in would give, without a second hash. After the commit, sign in with it
@@ -246,14 +247,20 @@ impl<H: AccountHooks> AccountFlows<H> {
     }
 
     /// Queues a registration's mail, after its transaction committed: no database work, no
-    /// `await`, and no answer, so a free address and a taken one are answered alike. A mail
-    /// refused because no worker runs or the queue is full is lost, logged (an ERROR, or a WARN,
-    /// once per episode) and counted like any refused request: the account waits for "send the
-    /// activation mail again", and the owner of a taken address is not told.
-    pub fn queue_registration_mail(&self, mail: RegistrationMail, context: H::Context) {
-        let flow = mail.flow;
-        if !self.enqueue(flow, mail.target, mail.origin, context) {
-            aster_forge_logging::debug!(flow = flow.as_str(), "registration mail lost");
-        }
+    /// `await`, and no database answer, so a free address and a taken one are answered alike.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestRefused::WorkerStopped`] when no worker runs and [`RequestRefused::Full`] when
+    /// the queue is full: the mail was not queued (it is logged once per episode, counted like
+    /// any refused request). The registration itself committed: answer the request as it
+    /// would have been answered; the account waits for "send the activation mail again" within
+    /// its window, and the owner of a taken address is not told.
+    pub fn queue_registration_mail(
+        &self,
+        mail: RegistrationMail,
+        context: H::Context,
+    ) -> Result<(), RequestRefused> {
+        self.enqueue(mail.flow, mail.target, mail.origin, context)
     }
 }
