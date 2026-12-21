@@ -2,14 +2,16 @@
 //! through [`ReportingWriter`] (it counts the writes and flushes the sink refused and reports
 //! the failure run on stderr, because upstream's worker loop swallows write errors), and the
 //! layer writes through [`Queue`] (it notices lines the full queue refused through the queue's
-//! own drop counter and reports the first one on stderr). [`Output::health`] carries both
-//! running totals for [`crate::LoggingGuard::sink_health`].
+//! own drop counter; the worker reports the first one on stderr on its next write or flush).
+//! Every stderr report runs on the worker thread: the thread calling the logging macros never
+//! does I/O. [`Output::health`] carries both running totals for
+//! [`crate::LoggingGuard::sink_health`].
 
 use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::fmt::MakeWriter;
@@ -63,17 +65,24 @@ pub(crate) struct ReportingWriter<W> {
     inner: W,
     target: Target,
     write_errors: Arc<AtomicU64>,
+    drops: Arc<DropWatch>,
     edge: FailureEdge,
     /// Failed writes and flushes since the current failure run began.
     failures: u64,
 }
 
 impl<W> ReportingWriter<W> {
-    pub(crate) fn new(inner: W, target: Target, write_errors: Arc<AtomicU64>) -> Self {
+    pub(crate) fn new(
+        inner: W,
+        target: Target,
+        write_errors: Arc<AtomicU64>,
+        drops: Arc<DropWatch>,
+    ) -> Self {
         Self {
             inner,
             target,
             write_errors,
+            drops,
             edge: FailureEdge::new(),
             failures: 0,
         }
@@ -103,58 +112,89 @@ impl<W> ReportingWriter<W> {
 
 impl<W: Write> Write for ReportingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self.inner.write(buf) {
-            Ok(written) => {
-                self.recovered();
-                Ok(written)
-            }
-            Err(error) => {
-                self.failed(&error);
-                Err(error)
-            }
+        let result = self.inner.write(buf);
+        match &result {
+            Ok(_) => self.recovered(),
+            Err(error) => self.failed(error),
+        }
+        self.drops.report_pending();
+        result
+    }
+
+    /// A flush that succeeds does not end a write-failure run: a file's `flush` is a no-op on
+    /// Unix and says nothing about whether writes can succeed (the worker flushes on shutdown).
+    /// A flush that fails is an output error and counts as one.
+    fn flush(&mut self) -> io::Result<()> {
+        let result = self.inner.flush();
+        if let Err(error) = &result {
+            self.failed(error);
+        }
+        self.drops.report_pending();
+        result
+    }
+}
+
+/// The full-queue watch one output's layer and worker share. The layer notes the queue's drop
+/// counter rose (atomics only, on the thread calling the logging macros); the worker reports
+/// the first drop ever observed on stderr, on its next write or flush, so stderr I/O never
+/// happens on a caller's thread.
+pub(crate) struct DropWatch {
+    capacity: usize,
+    target: Target,
+    dropped: AtomicUsize,
+    pending: AtomicBool,
+    reported: AtomicBool,
+}
+
+impl DropWatch {
+    pub(crate) fn new(capacity: usize, target: Target) -> Self {
+        Self {
+            capacity,
+            target,
+            dropped: AtomicUsize::new(0),
+            pending: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
         }
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        match self.inner.flush() {
-            Ok(()) => {
-                self.recovered();
-                Ok(())
-            }
-            Err(error) => {
-                self.failed(&error);
-                Err(error)
-            }
+    /// Notes `dropped` lines the queue refused, as the layer saw them after a write.
+    fn seen(&self, dropped: usize) {
+        self.dropped.store(dropped, Ordering::Relaxed);
+        self.pending.store(true, Ordering::Relaxed);
+    }
+
+    /// On the worker thread: reports the first drop ever observed, once.
+    fn report_pending(&self) {
+        if self.pending.swap(false, Ordering::Relaxed)
+            && !self.reported.swap(true, Ordering::Relaxed)
+        {
+            let dropped = self.dropped.load(Ordering::Relaxed);
+            report(format_args!(
+                "log output \"{}\" dropped lines: the queue is full (capacity {}), dropped_lines={dropped}",
+                self.target.kind(),
+                self.capacity
+            ));
         }
     }
 }
 
 /// The layer's writer: one clone per event, each pushing the rendered line onto the
 /// non-blocking queue. A push the queue refused in lossy mode still answers `Ok` and only
-/// raises the queue's own [`ErrorCounter::dropped_lines`]; the first drop ever observed is
-/// reported on stderr once (`dropped_lines` in [`crate::SinkHealth`] is the running total).
+/// raises the queue's own [`ErrorCounter::dropped_lines`]; the layer notes the rise on the
+/// shared [`DropWatch`] (no I/O, no blocking) and the worker reports it on stderr.
 #[derive(Clone)]
 pub(crate) struct Queue {
     inner: NonBlocking,
     counter: ErrorCounter,
-    capacity: usize,
-    target: Target,
-    reported: Arc<AtomicBool>,
+    drops: Arc<DropWatch>,
 }
 
 impl Queue {
-    pub(crate) fn new(
-        inner: NonBlocking,
-        counter: ErrorCounter,
-        capacity: usize,
-        target: Target,
-    ) -> Self {
+    fn new(inner: NonBlocking, counter: ErrorCounter, drops: Arc<DropWatch>) -> Self {
         Self {
             inner,
             counter,
-            capacity,
-            target,
-            reported: Arc::new(AtomicBool::new(false)),
+            drops,
         }
     }
 }
@@ -164,12 +204,8 @@ impl Write for Queue {
         let placed = self.inner.write(buf);
         if placed.is_ok() {
             let dropped = self.counter.dropped_lines();
-            if dropped > 0 && !self.reported.swap(true, Ordering::Relaxed) {
-                report(format_args!(
-                    "log output \"{}\" dropped lines: the queue is full (capacity {}), dropped_lines={dropped}",
-                    self.target.kind(),
-                    self.capacity
-                ));
+            if dropped > 0 {
+                self.drops.seen(dropped);
             }
         }
         placed
@@ -215,13 +251,19 @@ pub(crate) fn spawn<W: Write + Send + 'static>(
     capacity: usize,
 ) -> (Queue, Output) {
     let write_errors = Arc::new(AtomicU64::new(0));
-    let reporting = ReportingWriter::new(writer, target.clone(), Arc::clone(&write_errors));
+    let drops = Arc::new(DropWatch::new(capacity, target.clone()));
+    let reporting = ReportingWriter::new(
+        writer,
+        target,
+        Arc::clone(&write_errors),
+        Arc::clone(&drops),
+    );
     let (non_blocking, guard) = NonBlockingBuilder::default()
         .buffered_lines_limit(capacity)
         .finish(reporting);
     let counter = non_blocking.error_counter();
     (
-        Queue::new(non_blocking, counter.clone(), capacity, target),
+        Queue::new(non_blocking, counter.clone(), drops),
         Output {
             _guard: guard,
             write_errors,

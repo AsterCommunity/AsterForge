@@ -567,7 +567,7 @@ fn a_refused_write_reports_on_stderr_at_the_edge() {
             use std::sync::Arc;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            use crate::output::fmt::sink::{ReportingWriter, Target};
+            use crate::output::fmt::sink::{DropWatch, ReportingWriter, Target};
 
             struct Flaky {
                 calls: u32,
@@ -589,14 +589,15 @@ fn a_refused_write_reports_on_stderr_at_the_edge() {
             }
 
             let errors = Arc::new(AtomicU64::new(0));
-            let mut writer = ReportingWriter::new(
-                Flaky { calls: 0 },
-                Target::File(std::path::PathBuf::from("/var/log/aster/aster.log")),
-                Arc::clone(&errors),
-            );
-            for _ in 0..3 {
-                assert!(writer.write_all(b"line\n").is_err());
-            }
+            let target = Target::File(std::path::PathBuf::from("/var/log/aster/aster.log"));
+            let drops = Arc::new(DropWatch::new(16, target.clone()));
+            let mut writer =
+                ReportingWriter::new(Flaky { calls: 0 }, target, Arc::clone(&errors), drops);
+            assert!(writer.write_all(b"line\n").is_err());
+            assert!(writer.write_all(b"line\n").is_err());
+            // A successful flush ends no write-failure run: a file's flush is a no-op on Unix.
+            writer.flush().expect("flush");
+            assert!(writer.write_all(b"line\n").is_err());
             writer.write_all(b"line\n").expect("the sink writes again");
             assert_eq!(errors.load(Ordering::Relaxed), 3);
         },
@@ -622,8 +623,8 @@ fn a_refused_write_reports_on_stderr_at_the_edge() {
     }
 }
 
-/// The first dropped line of a full queue reports once on stderr with the queue's capacity; the
-/// counter keeps the running total.
+/// A full queue reports its first dropped lines once on stderr, with the queue's capacity; a
+/// later drop episode prints nothing more (the counter keeps the running total).
 #[cfg(feature = "fmt")]
 #[test]
 fn a_full_queue_reports_on_stderr_once() {
@@ -631,21 +632,21 @@ fn a_full_queue_reports_on_stderr_once() {
         use std::io::Write as _;
         use std::sync::mpsc;
 
-        use crate::output::fmt::sink::{Queue, Target};
+        use crate::output::fmt::sink::{Target, spawn};
 
+        /// Blocks the worker inside every write and reports which one it is on, so the queue
+        /// (capacity one) fills deterministically.
         struct Blocks {
-            entered: mpsc::Sender<()>,
+            entered: mpsc::Sender<u32>,
             release: mpsc::Receiver<()>,
-            block_first: bool,
+            calls: u32,
         }
 
         impl std::io::Write for Blocks {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                if self.block_first {
-                    self.block_first = false;
-                    self.entered.send(()).expect("entered");
-                    self.release.recv().expect("release");
-                }
+                self.calls = self.calls.saturating_add(1);
+                self.entered.send(self.calls).expect("entered");
+                self.release.recv().expect("release");
                 Ok(buf.len())
             }
 
@@ -656,41 +657,48 @@ fn a_full_queue_reports_on_stderr_once() {
 
         let (entered, entered_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
-        let (non_blocking, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
-            .buffered_lines_limit(1)
-            .finish(Blocks {
+        let (mut queue, output) = spawn(
+            Blocks {
                 entered,
                 release: release_rx,
-                block_first: true,
-            });
-        let counter = non_blocking.error_counter();
-        let mut queue = Queue::new(non_blocking, counter.clone(), 1, Target::Stdout);
-        queue.write_all(b"first\n").expect("queued");
-        entered_rx
-            .recv()
-            .expect("the worker is inside its first write");
-        queue.write_all(b"second\n").expect("queued");
-        queue.write_all(b"third\n").expect("lossy queue answers ok");
-        queue
-            .write_all(b"fourth\n")
-            .expect("lossy queue answers ok");
-        assert_eq!(counter.dropped_lines(), 2);
+                calls: 0,
+            },
+            Target::Stdout,
+            1,
+        );
+        queue.write_all(b"one\n").expect("queued");
+        assert_eq!(entered_rx.recv().expect("the first write"), 1);
+        queue.write_all(b"two\n").expect("queued");
+        queue.write_all(b"three\n").expect("lossy queue answers ok");
+        queue.write_all(b"four\n").expect("lossy queue answers ok");
+        assert_eq!(output.health().dropped_lines, 2);
+        release.send(()).expect("release");
+        assert_eq!(
+            entered_rx.recv().expect("the second write"),
+            2,
+            "the worker reports the drop before its next write"
+        );
+        queue.write_all(b"five\n").expect("queued");
+        queue.write_all(b"six\n").expect("lossy queue answers ok");
+        assert_eq!(output.health().dropped_lines, 3);
+        release.send(()).expect("release");
+        assert_eq!(entered_rx.recv().expect("the third write"), 3);
         release.send(()).expect("release");
         drop(queue);
-        drop(guard);
+        drop(output);
     });
     if std::env::var_os(CHILD).is_none() {
         let first = stderr
             .matches(
                 "log output \"console\" dropped lines: the queue is full (capacity 1), \
-                 dropped_lines=1",
+                 dropped_lines=2",
             )
             .count();
         assert_eq!(first, 1, "one line for the first drop ever:\n{stderr}");
         assert_eq!(
             stderr.matches("dropped lines: the queue is full").count(),
             1,
-            "the fourth dropped line prints nothing more:\n{stderr}"
+            "the later drop episode prints nothing more:\n{stderr}"
         );
     }
 }

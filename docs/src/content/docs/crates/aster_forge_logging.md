@@ -143,8 +143,8 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 
 | 情况 | 计数（`SinkHealth`，累计、饱和、各输出相加） | stderr 边沿报告（`aster_forge_logging: ` 前缀的纯文本行，无论 `format = "json"`；写入失败不能走订阅器本身） |
 | --- | --- | --- |
-| 非阻塞队列满（默认 128,000 行缓冲，lossy，丢行不阻塞请求线程） | `dropped_lines` | 进程里第一次观察到丢弃时打一行：`log output "file" dropped lines: the queue is full (capacity 128000), dropped_lines=1`（console 是 `"console"`）；之后不再重复，总数看计数 |
-| 输出写或 flush 失败（磁盘满、管道断开等；上游 worker 会吞掉这个错误并丢掉这一行） | `write_errors` | 一段失败的第一条打一行：`writing to the log file "<path>" failed; lines are dropped until it recovers: <error>`（stdout 是 `writing to stdout failed; ...`）；同一段重复失败不再打。恢复后第一条成功的写入打一行：`... works again after N failed writes` |
+| 非阻塞队列满（默认 128,000 行缓冲，lossy，丢行不阻塞请求线程） | `dropped_lines` | 第一次观察到丢弃时，由后台写入线程在下一次写或 flush 打一行：`log output "file" dropped lines: the queue is full (capacity 128000), dropped_lines=<当前累计>`（console 是 `"console"`）；之后不再重复，总数看计数。stderr 只在后台写入线程上写，调用日志宏的线程不做任何 I/O（只做原子标记） |
+| 输出写或 flush 失败（磁盘满、管道断开等；上游 worker 会吞掉这个错误并丢掉这一行） | `write_errors` | 一段失败的第一条打一行：`writing to the log file "<path>" failed; lines are dropped until it recovers: <error>`（stdout 是 `writing to stdout failed; ...`）；同一段重复失败不再打。恢复只由第一条成功的**写入**触发：`... works again after N failed writes`；成功的 flush 不算恢复（文件的 `flush` 在 Unix 上是空操作，worker 关闭时也会 flush 一次） |
 
 ```rust
 let guard = aster_forge_logging::Logging::from_config(&config.logging).init(notes)?;
@@ -164,7 +164,7 @@ let health = guard.sink_health();
 | 缓冲行 | 128,000 | 满时丢行，见 `dropped_lines` |
 | 写失败 | — | 见 `write_errors` 和 stderr 边沿报告 |
 
-磁盘上界交给部署：独立分区/磁盘配额，或外部 logrotate 配合 `rotation = "never"` 的单个文件。
+磁盘上界交给部署：独立分区/磁盘配额，或外部 logrotate。用 `rotation = "never"` 配外部 logrotate 时必须用 `copytruncate`：进程持有已打开的文件（`O_APPEND`），不会按路径重开，rename + create 式的轮转会让进程继续写已改名的旧文件、新文件收不到日志，而且这种丢失不会增加 `sink_health()` 的任何计数；`copytruncate` 在复制与截断之间可能丢少量日志。不想用 `copytruncate` 就用 `rotation = "daily"`/`"hourly"` 加 `retention`，由 Forge 自己滚动。
 
 ### 过滤和 `RUST_LOG`
 
