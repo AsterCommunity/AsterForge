@@ -257,8 +257,8 @@ async fn otlp_only_and_dual_readers_export_one_cumulative_schema() {
             ])
             .unwrap();
         let counter = ProductCounter::from_handle(handles[0].clone()).unwrap();
-        counter.inc(&["ingress"], 5);
-        counter.inc(&["ingress"], 7);
+        counter.bind(&["ingress"]).inc(5);
+        counter.bind(&["ingress"]).inc(7);
         provider.force_flush(Duration::from_secs(2)).await.unwrap();
         let request =
             ExportMetricsServiceRequest::decode(received.join().unwrap().as_slice()).unwrap();
@@ -314,7 +314,10 @@ async fn rejection_is_locally_observable_without_secret_details() {
         )])
         .unwrap()
         .remove(0);
-    ProductCounter::from_handle(handle).unwrap().inc(&[], 1);
+    ProductCounter::from_handle(handle)
+        .unwrap()
+        .bind(&[])
+        .inc(1);
     let _ = provider.force_flush(Duration::from_secs(2)).await;
     received.join().unwrap();
     assert_eq!(diagnostics.snapshot().failures, 1);
@@ -382,13 +385,14 @@ async fn overflowing_u64_sum_points_are_skipped_per_point_and_counted() {
         .unwrap();
     let mixed = ProductCounter::from_handle(handles[0].clone()).unwrap();
     let limit = u64::try_from(i64::MAX).unwrap();
-    mixed.inc(&["fits"], 5);
-    mixed.inc(&["max"], limit);
-    mixed.inc(&["over"], limit + 1);
-    mixed.inc(&["max_u64"], u64::MAX);
+    mixed.bind(&["fits"]).inc(5);
+    mixed.bind(&["max"]).inc(limit);
+    mixed.bind(&["over"]).inc(limit + 1);
+    mixed.bind(&["max_u64"]).inc(u64::MAX);
     ProductCounter::from_handle(handles[1].clone())
         .unwrap()
-        .inc(&[], u64::MAX);
+        .bind(&[])
+        .inc(u64::MAX);
 
     provider
         .force_flush(Duration::from_secs(2))

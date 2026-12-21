@@ -1,9 +1,9 @@
 //! Run with `cargo run --release -p aster_forge_metrics --features backend-prometheus --example recording_cost`.
 //!
 //! Single-threaded recording cost per observation, the same series recorded from several threads
-//! at once through the unbound API (its series table is behind a mutex), and the same from
-//! pre-bound handles (`bind`, no series lookup, no lock): wall time per observation and
-//! aggregate records per second show whether the lock contends across cores (#454).
+//! at once binding per call (its series table is behind a mutex), and the same from pre-bound
+//! handles (`bind` once, no series lookup, no lock): wall time per observation and aggregate
+//! records per second show whether the lock contends across cores (#454).
 #![expect(clippy::print_stdout, reason = "a cost probe prints its measurement")]
 use aster_forge_metrics::{
     MetricDescriptor, MetricError, MetricResult, MetricsProvider, ProductCounter, ProductGauge,
@@ -74,8 +74,9 @@ fn measure_shared(
     best
 }
 
-/// Multi-threaded contention: the same warm series recorded by 1, 2, 4 and 8 threads at once,
-/// once all on one label set and once each thread on its own label set (same instrument).
+/// Multi-threaded contention with a bind per call: the same warm series recorded by 1, 2, 4 and
+/// 8 threads at once, once all on one label set and once each thread on its own label set (same
+/// instrument).
 fn contention(label: &str, record: impl Fn(&str) + Sync) {
     const ITERATIONS: u32 = 200_000;
     for threads in [1_usize, 2, 4, 8] {
@@ -179,27 +180,39 @@ fn main() -> MetricResult<()> {
         let histogram = ProductHistogram::from_handle(histogram.clone())?;
         let mode = if enabled { "prometheus" } else { "noop" };
         measure(&format!("{mode}/counter"), || {
-            black_box(&counter).inc(black_box(&["direct"]), black_box(1));
+            black_box(&counter)
+                .bind(black_box(&["direct"]))
+                .inc(black_box(1));
         });
         measure(&format!("{mode}/gauge"), || {
-            black_box(&gauge).set(black_box(&["direct"]), black_box(1.0));
+            black_box(&gauge)
+                .bind(black_box(&["direct"]))
+                .set(black_box(1.0));
         });
         measure(&format!("{mode}/histogram"), || {
-            black_box(&histogram).observe(black_box(&["direct"]), black_box(0.01));
+            black_box(&histogram)
+                .bind(black_box(&["direct"]))
+                .observe(black_box(0.01));
         });
         contention(&format!("{mode}/counter"), |label| {
-            black_box(&counter).inc(black_box(&[label]), black_box(1));
+            black_box(&counter)
+                .bind(black_box(&[label]))
+                .inc(black_box(1));
         });
         contention(&format!("{mode}/gauge"), |label| {
-            black_box(&gauge).set(black_box(&[label]), black_box(1.0));
+            black_box(&gauge)
+                .bind(black_box(&[label]))
+                .set(black_box(1.0));
         });
         contention(&format!("{mode}/histogram"), |label| {
-            black_box(&histogram).observe(black_box(&[label]), black_box(0.01));
+            black_box(&histogram)
+                .bind(black_box(&[label]))
+                .observe(black_box(0.01));
         });
-        let shared_counter = counter.bind(&["shared"])?;
+        let shared_counter = counter.bind(&["shared"]);
         let own_counters: Vec<_> = (0..8)
             .map(|index| counter.bind(&[&format!("thread-{index}")]))
-            .collect::<MetricResult<_>>()?;
+            .collect();
         contention_bound(
             &format!("{mode}/counter"),
             &shared_counter,
@@ -208,10 +221,10 @@ fn main() -> MetricResult<()> {
                 black_box(bound).inc(black_box(1));
             },
         );
-        let shared_gauge = gauge.bind(&["shared"])?;
+        let shared_gauge = gauge.bind(&["shared"]);
         let own_gauges: Vec<_> = (0..8)
             .map(|index| gauge.bind(&[&format!("thread-{index}")]))
-            .collect::<MetricResult<_>>()?;
+            .collect();
         contention_bound(
             &format!("{mode}/gauge"),
             &shared_gauge,
@@ -220,10 +233,10 @@ fn main() -> MetricResult<()> {
                 black_box(bound).set(black_box(1.0));
             },
         );
-        let shared_histogram = histogram.bind(&["shared"])?;
+        let shared_histogram = histogram.bind(&["shared"]);
         let own_histograms: Vec<_> = (0..8)
             .map(|index| histogram.bind(&[&format!("thread-{index}")]))
-            .collect::<MetricResult<_>>()?;
+            .collect();
         contention_bound(
             &format!("{mode}/histogram"),
             &shared_histogram,

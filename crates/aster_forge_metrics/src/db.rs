@@ -62,29 +62,34 @@ impl DbMetricsRecorder for DbClientMetrics {
             | DbQueryKind::Ddl
             | DbQueryKind::Other => "_OTHER",
         };
-        self.metrics.operation_duration.observe(
-            &[
+        self.metrics
+            .operation_duration
+            .bind(&[
                 backend,
                 operation,
                 match metric.outcome {
                     DbQueryOutcome::Failed => "other",
                     DbQueryOutcome::Succeeded => "",
                 },
-            ],
-            metric.elapsed.as_secs_f64(),
-        );
+            ])
+            .observe(metric.elapsed.as_secs_f64());
     }
 
     fn record_db_pool(&self, pool: &DbPoolMetric<'_>) {
         let metrics = &self.metrics;
         metrics
             .connections
-            .set(&[pool.pool, "idle"], f64::from(pool.idle));
+            .bind(&[pool.pool, "idle"])
+            .set(f64::from(pool.idle));
         metrics
             .connections
-            .set(&[pool.pool, "used"], f64::from(pool.used));
+            .bind(&[pool.pool, "used"])
+            .set(f64::from(pool.used));
         if let Some(max) = pool.max {
-            metrics.connections_max.set(&[pool.pool], f64::from(max));
+            metrics
+                .connections_max
+                .bind(&[pool.pool])
+                .set(f64::from(max));
         }
     }
 }

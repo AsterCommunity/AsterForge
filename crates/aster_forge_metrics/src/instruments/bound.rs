@@ -8,36 +8,36 @@ use super::{
 };
 
 /// A series resolved once by one of the typed `bind` methods: recording through it takes no
-/// series-table lock and validates no labels. `series` is `None` on a disabled (noop) instance,
-/// where `bind` validated and allocated nothing, as the unbound path does not either.
+/// series-table lock and validates no labels. `bind` never fails; what resolving the series
+/// answered is kept here: `Ok(None)` on a disabled (noop) instance, which validated and allocated
+/// nothing, and `Err` for a refused bind (invalid labels, series limit, closed provider), which
+/// the handle's `try_*` methods return and its `inc`/`set`/`add`/`observe` methods count as an
+/// observation failure, as before.
 #[derive(Clone)]
 pub(super) struct Resolved {
     handle: MetricHandle,
-    series: Option<Arc<Series>>,
+    series: Result<Option<Arc<Series>>, MetricError>,
 }
 
 impl Resolved {
-    pub(super) fn bind(handle: &MetricHandle, labels: &[&str]) -> MetricResult<Self> {
+    pub(super) fn bind(handle: &MetricHandle, labels: &[&str]) -> Self {
         let handle = handle.clone();
-        if !handle.active()? {
-            return Ok(Self {
-                handle,
-                series: None,
-            });
-        }
-        let series = handle.series(labels)?;
-        Ok(Self {
-            handle,
-            series: Some(series),
-        })
+        let series = handle
+            .active()
+            .and_then(|enabled| enabled.then(|| handle.series(labels)).transpose());
+        Self { handle, series }
     }
 
-    /// The bound series; `None` on a disabled instance; `Closed` after shutdown.
+    /// The bound series; `Closed` after shutdown (checked first, as the unbound path did);
+    /// the bind's refusal; `None` on a disabled instance.
     fn active(&self) -> MetricResult<Option<&Arc<Series>>> {
         if !self.handle.active()? {
             return Ok(None);
         }
-        Ok(self.series.as_ref())
+        match &self.series {
+            Ok(series) => Ok(series.as_ref()),
+            Err(error) => Err(error.clone()),
+        }
     }
 
     fn diagnose(&self, result: MetricResult<()>) {
@@ -59,7 +59,8 @@ impl BoundCounter {
         self.resolved.diagnose(self.try_inc(value));
     }
     /// # Errors
-    /// Returns `Closed` after the provider shut down.
+    /// Returns the bind's refusal (`InvalidLabels`, `SeriesLimit`), `Closed` after the provider
+    /// shut down, or `WrongKind`.
     pub fn try_inc(&self, value: u64) -> MetricResult<()> {
         let Some(series) = self.resolved.active()? else {
             return Ok(());
@@ -92,12 +93,14 @@ impl BoundGauge {
         self.resolved.diagnose(self.try_add(value));
     }
     /// # Errors
-    /// Returns an error for closed providers or non-finite values.
+    /// Returns the bind's refusal (`InvalidLabels`, `SeriesLimit`), `Closed` after the provider
+    /// shut down, or `InvalidValue` for a non-finite value or result.
     pub fn try_set(&self, value: f64) -> MetricResult<()> {
         self.update(value, GaugeUpdate::Set)
     }
     /// # Errors
-    /// Returns an error for closed providers or non-finite values or results.
+    /// Returns the bind's refusal (`InvalidLabels`, `SeriesLimit`), `Closed` after the provider
+    /// shut down, or `InvalidValue` for a non-finite value or result.
     pub fn try_add(&self, value: f64) -> MetricResult<()> {
         self.update(value, GaugeUpdate::Add)
     }
@@ -126,7 +129,8 @@ impl BoundHistogram {
         self.resolved.diagnose(self.try_observe(value));
     }
     /// # Errors
-    /// Returns an error for closed providers or invalid observations.
+    /// Returns the bind's refusal (`InvalidLabels`, `SeriesLimit`), `Closed` after the provider
+    /// shut down, or `InvalidValue` for a negative or non-finite value.
     pub fn try_observe(&self, value: f64) -> MetricResult<()> {
         let Some(series) = self.resolved.active()? else {
             return Ok(());
@@ -158,7 +162,8 @@ impl BoundUpDownCounter {
         self.resolved.diagnose(self.try_add(value));
     }
     /// # Errors
-    /// Returns `Closed` after the provider shut down.
+    /// Returns the bind's refusal (`InvalidLabels`, `SeriesLimit`), `Closed` after the provider
+    /// shut down, or `WrongKind`.
     pub fn try_add(&self, value: i64) -> MetricResult<()> {
         let Some(series) = self.resolved.active()? else {
             return Ok(());
@@ -186,7 +191,8 @@ impl BoundSnapshotCounter {
         self.resolved.diagnose(self.try_set(value));
     }
     /// # Errors
-    /// Rejects closed providers, non-finite or negative values, and decreases.
+    /// Returns the bind's refusal (`InvalidLabels`, `SeriesLimit`), `Closed` after the provider
+    /// shut down, or `InvalidValue` for a non-finite, negative or decreasing value.
     pub fn try_set(&self, value: f64) -> MetricResult<()> {
         set_snapshot(&self.resolved, value, SnapshotKind::Cumulative)
     }
@@ -206,7 +212,8 @@ impl BoundSnapshotUpDownCounter {
         self.resolved.diagnose(self.try_set(value));
     }
     /// # Errors
-    /// Rejects closed providers and non-finite values.
+    /// Returns the bind's refusal (`InvalidLabels`, `SeriesLimit`), `Closed` after the provider
+    /// shut down, or `InvalidValue` for a non-finite value.
     pub fn try_set(&self, value: f64) -> MetricResult<()> {
         set_snapshot(&self.resolved, value, SnapshotKind::Level)
     }

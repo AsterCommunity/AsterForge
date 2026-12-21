@@ -88,20 +88,27 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
-- **Pre-bound series handles for the typed instruments (`aster_forge_metrics`, #454)** — every
-  typed handle gains `bind(labels) -> MetricResult<Bound…>`: `ProductCounter::bind` →
-  `BoundCounter`, `ProductGauge` → `BoundGauge`, `ProductHistogram` → `BoundHistogram`,
-  `ProductUpDownCounter` → `BoundUpDownCounter`, `ProductSnapshotCounter` →
-  `BoundSnapshotCounter`, `ProductSnapshotUpDownCounter` → `BoundSnapshotUpDownCounter`. `bind`
-  resolves (or creates) the series once with the same label and budget validation as an
-  observation, then `inc`/`set`/`add`/`observe` record through the bound handle with no series
-  lookup and no lock (atomics and the OTel bound instrument only; bound handles are `Clone` for
-  sharing across threads). Gauge and snapshot values are now kept in atomics on this side: gauge
-  `set`/`add` linearize on an atomic `f64` and converge the SDK gauge to the newest value,
-  cumulative snapshots check with compare-exchange. A disabled (noop) instance validates and
-  allocates nothing at `bind`, as the unbound path does; after shutdown `bind` and bound
-  recording return `Closed`. `examples/recording_cost.rs` measures the unbound and bound paths
-  single-threaded and from 1 to 8 threads.
+- **Bound series handles replace label-argument recording on the typed instruments
+  (`aster_forge_metrics`, #454)** — **Breaking:** the typed handles no longer record with labels
+  as an argument: `ProductCounter::{inc, try_inc}`, `ProductGauge::{set, add, try_set, try_add}`,
+  `ProductHistogram::{observe, try_observe}`, `ProductUpDownCounter::{add, try_add}`,
+  `ProductSnapshotCounter::{set, try_set}` and `ProductSnapshotUpDownCounter::{set, try_set}`
+  with `(labels, value)` are removed. The one recording entry is `bind(labels)`, returning
+  `BoundCounter`, `BoundGauge`, `BoundHistogram`, `BoundUpDownCounter`, `BoundSnapshotCounter` or
+  `BoundSnapshotUpDownCounter`; those handles carry `inc`/`set`/`add`/`observe` and `try_*` with
+  the value only and are `Clone` for sharing across threads. `bind` never fails: it resolves (or
+  creates) the series once with the label and budget validation, and a refusal
+  (`InvalidLabels`, `SeriesLimit`, an integer label that does not parse, `Closed` after shutdown)
+  stays on the handle — `try_*` returns it and the infallible records count it as an observation
+  failure, with `Closed` checked first. Bind once per fixed label set to record with no series
+  lookup and no lock (atomics and the OTel bound instrument only), or bind per call for changing
+  labels (the old one-lookup cost). Gauge and snapshot values are kept in atomics on this
+  side and published by the observable collection callback (gauges register as observable
+  gauges, so there is no synchronous SDK gauge write that can fall behind a concurrent one):
+  gauge `set` stores and `add` accumulates with compare-exchange (Release/Acquire), cumulative
+  snapshots check with compare-exchange, and a series is exported only after its first update. A disabled (noop)
+  instance validates and allocates nothing at `bind`. `examples/recording_cost.rs` measures the
+  single-threaded, per-call-bind multi-threaded and pre-bound multi-threaded paths.
 - **Sink health counters and stderr edge reports for the non-blocking outputs
   (`aster_forge_logging`, #900)** — `LoggingGuard::sink_health()` returns a `SinkHealth` with
   cumulative `dropped_lines` (lines a full non-blocking queue refused; 128,000 buffered) and

@@ -194,13 +194,13 @@ impl std::fmt::Debug for RateLimitClientMetrics {
 #[cfg(feature = "metrics")]
 impl RateLimitMetricsRecorder for RateLimitClientMetrics {
     fn record(&self, event: RateLimitEvent<'_>) {
-        self.metrics.decisions.inc(
-            &[
+        self.metrics
+            .decisions
+            .bind(&[
                 event.tier().as_str(),
                 event.outcome().as_str(),
                 event.source().as_str(),
-            ],
-            1,
-        );
+            ])
+            .inc(1);
     }
 }

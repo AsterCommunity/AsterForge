@@ -20,24 +20,27 @@ async fn noop_state_instruments_skip_values_and_series_but_close_rejects_observa
     let provider = MetricsProvider::builder().build().unwrap();
     let metrics = StateMetrics::register(&provider).unwrap();
     // Disabled recording must not validate/allocate labels or inspect values.
-    assert!(matches!(metrics.active.try_add(&[], i64::MIN), Ok(())));
-    assert!(matches!(metrics.cumulative.try_set(&[], f64::NAN), Ok(())));
+    assert!(matches!(metrics.active.bind(&[]).try_add(i64::MIN), Ok(())));
     assert!(matches!(
-        metrics.current.try_set(&[], f64::INFINITY),
+        metrics.cumulative.bind(&[]).try_set(f64::NAN),
+        Ok(())
+    ));
+    assert!(matches!(
+        metrics.current.bind(&[]).try_set(f64::INFINITY),
         Ok(())
     ));
     assert_eq!(provider.observation_failures(), 0);
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
     assert!(matches!(
-        metrics.active.try_add(&["task"], 1),
+        metrics.active.bind(&["task"]).try_add(1),
         Err(MetricError::Closed)
     ));
     assert!(matches!(
-        metrics.cumulative.try_set(&["task"], 1.0),
+        metrics.cumulative.bind(&["task"]).try_set(1.0),
         Err(MetricError::Closed)
     ));
     assert!(matches!(
-        metrics.current.try_set(&["task"], 1.0),
+        metrics.current.bind(&["task"]).try_set(1.0),
         Err(MetricError::Closed)
     ));
 }
@@ -93,16 +96,16 @@ async fn invalid_integer_labels_do_not_consume_budget_or_create_snapshot_samples
     let snapshot = ProductSnapshotUpDownCounter::from_handle(handles[1].clone()).unwrap();
     for labels in [["bad"], ["9223372036854775808"]] {
         assert!(matches!(
-            gauge.try_set(&labels, 1.0),
+            gauge.bind(&labels).try_set(1.0),
             Err(MetricError::InvalidLabels)
         ));
         assert!(matches!(
-            snapshot.try_set(&labels, 1.0),
+            snapshot.bind(&labels).try_set(1.0),
             Err(MetricError::InvalidLabels)
         ));
     }
-    gauge.try_set(&["200"], 2.0).unwrap();
-    snapshot.try_set(&["206"], 3.0).unwrap();
+    gauge.bind(&["200"]).try_set(2.0).unwrap();
+    snapshot.bind(&["206"]).try_set(3.0).unwrap();
     let raw = provider
         .export_prometheus(Duration::from_secs(1))
         .await
@@ -122,40 +125,40 @@ async fn state_values_and_recording_failures_preserve_the_last_good_samples() {
         .build()
         .unwrap();
     let metrics = StateMetrics::register(&provider).unwrap();
-    metrics.active.add(&["task"], 3);
-    metrics.active.add(&["task"], -2);
-    metrics.cumulative.set(&["task"], 4.0);
-    metrics.cumulative.set(&["task"], 4.0);
-    metrics.current.set(&["task"], 3.0);
-    metrics.current.set(&["task"], -2.0);
+    metrics.active.bind(&["task"]).add(3);
+    metrics.active.bind(&["task"]).add(-2);
+    metrics.cumulative.bind(&["task"]).set(4.0);
+    metrics.cumulative.bind(&["task"]).set(4.0);
+    metrics.current.bind(&["task"]).set(3.0);
+    metrics.current.bind(&["task"]).set(-2.0);
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(matches!(
-            metrics.cumulative.try_set(&["task"], value),
+            metrics.cumulative.bind(&["task"]).try_set(value),
             Err(MetricError::InvalidValue)
         ));
         assert!(matches!(
-            metrics.current.try_set(&["task"], value),
+            metrics.current.bind(&["task"]).try_set(value),
             Err(MetricError::InvalidValue)
         ));
     }
     assert!(matches!(
-        metrics.cumulative.try_set(&["task"], -1.0),
+        metrics.cumulative.bind(&["task"]).try_set(-1.0),
         Err(MetricError::InvalidValue)
     ));
     assert!(matches!(
-        metrics.cumulative.try_set(&["task"], 3.0),
+        metrics.cumulative.bind(&["task"]).try_set(3.0),
         Err(MetricError::InvalidValue)
     ));
     assert!(matches!(
-        metrics.active.try_add(&[], 1),
+        metrics.active.bind(&[]).try_add(1),
         Err(MetricError::InvalidLabels)
     ));
     assert!(matches!(
-        metrics.cumulative.try_set(&[], 5.0),
+        metrics.cumulative.bind(&[]).try_set(5.0),
         Err(MetricError::InvalidLabels)
     ));
     assert!(matches!(
-        metrics.current.try_set(&[], 5.0),
+        metrics.current.bind(&[]).try_set(5.0),
         Err(MetricError::InvalidLabels)
     ));
     assert_eq!(
@@ -163,9 +166,9 @@ async fn state_values_and_recording_failures_preserve_the_last_good_samples() {
         0,
         "try APIs report to the caller"
     );
-    metrics.active.add(&[], 1);
-    metrics.cumulative.set(&["task"], 0.0);
-    metrics.current.set(&["task"], f64::NAN);
+    metrics.active.bind(&[]).add(1);
+    metrics.cumulative.bind(&["task"]).set(0.0);
+    metrics.current.bind(&["task"]).set(f64::NAN);
     assert_eq!(
         provider.observation_failures(),
         3,
@@ -203,13 +206,13 @@ async fn state_series_share_the_instance_budget_and_existing_series_remain_writa
         .build()
         .unwrap();
     let metrics = StateMetrics::register(&provider).unwrap();
-    metrics.active.try_add(&["task"], 1).unwrap();
-    metrics.cumulative.try_set(&["task"], 1.0).unwrap();
+    metrics.active.bind(&["task"]).try_add(1).unwrap();
+    metrics.cumulative.bind(&["task"]).try_set(1.0).unwrap();
     assert!(matches!(
-        metrics.current.try_set(&["task"], 1.0),
+        metrics.current.bind(&["task"]).try_set(1.0),
         Err(MetricError::SeriesLimit)
     ));
-    metrics.active.try_add(&["task"], -1).unwrap();
-    metrics.cumulative.try_set(&["task"], 2.0).unwrap();
+    metrics.active.bind(&["task"]).try_add(-1).unwrap();
+    metrics.cumulative.bind(&["task"]).try_set(2.0).unwrap();
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
 }

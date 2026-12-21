@@ -1,7 +1,7 @@
-//! Pre-bound series handles (`ProductCounter::bind` and the other `bind`s): recording without the
-//! series-table lock, the same exported values as the unbound path, the same validation errors,
-//! nothing validated or allocated on a disabled (noop) instance, and concurrent bound updates
-//! losing nothing.
+//! Bound series handles (`ProductCounter::bind` and the other `bind`s): recording without the
+//! series-table lock, the same exported values as binding on every call, errors surfaced on the
+//! handle, nothing validated or allocated on a disabled (noop) instance, and concurrent bound
+//! updates losing nothing.
 use aster_forge_metrics::*;
 #[cfg(feature = "backend-prometheus")]
 use std::sync::Arc;
@@ -35,59 +35,59 @@ async fn scrape(provider: &MetricsProvider) -> String {
         .expect("scrape")
 }
 
-/// The same observations recorded through the unbound methods and through bound handles export
+/// The same observations recorded by binding on every call and through pre-bound handles export
 /// byte-identical exposition, for every instrument kind.
 #[cfg(feature = "backend-prometheus")]
 #[tokio::test]
-async fn bound_and_unbound_recording_export_the_same_values() {
-    let unbound_provider = prometheus_provider();
+async fn per_call_bind_and_prebound_recording_export_the_same_values() {
+    let per_call_provider = prometheus_provider();
     let bound_provider = prometheus_provider();
-    let unbound = BoundMetrics::register(&unbound_provider).unwrap();
+    let per_call = BoundMetrics::register(&per_call_provider).unwrap();
     let bound = BoundMetrics::register(&bound_provider).unwrap();
 
-    unbound.counter.inc(&["a"], 3);
-    unbound.counter.inc(&["a"], 4);
-    unbound.gauge.set(&["a"], 5.0);
-    unbound.gauge.add(&["a"], 1.5);
-    unbound.gauge.add(&["b"], 2.0);
-    unbound.histogram.observe(&["a"], 0.05);
-    unbound.histogram.observe(&["a"], 0.5);
-    unbound.up_down.add(&["a"], 3);
-    unbound.up_down.add(&["a"], -5);
-    unbound.snapshot.set(&["a"], 10.0);
-    unbound.snapshot.set(&["a"], 12.0);
-    unbound.level.set(&["a"], 4.0);
-    unbound.level.set(&["a"], 2.0);
+    per_call.counter.bind(&["a"]).inc(3);
+    per_call.counter.bind(&["a"]).inc(4);
+    per_call.gauge.bind(&["a"]).set(5.0);
+    per_call.gauge.bind(&["a"]).add(1.5);
+    per_call.gauge.bind(&["b"]).add(2.0);
+    per_call.histogram.bind(&["a"]).observe(0.05);
+    per_call.histogram.bind(&["a"]).observe(0.5);
+    per_call.up_down.bind(&["a"]).add(3);
+    per_call.up_down.bind(&["a"]).add(-5);
+    per_call.snapshot.bind(&["a"]).set(10.0);
+    per_call.snapshot.bind(&["a"]).set(12.0);
+    per_call.level.bind(&["a"]).set(4.0);
+    per_call.level.bind(&["a"]).set(2.0);
 
-    let counter = bound.counter.bind(&["a"]).unwrap();
+    let counter = bound.counter.bind(&["a"]);
     counter.inc(3);
     counter.inc(4);
-    let gauge_a = bound.gauge.bind(&["a"]).unwrap();
+    let gauge_a = bound.gauge.bind(&["a"]);
     gauge_a.set(5.0);
     gauge_a.add(1.5);
-    bound.gauge.bind(&["b"]).unwrap().add(2.0);
-    let histogram = bound.histogram.bind(&["a"]).unwrap();
+    bound.gauge.bind(&["b"]).add(2.0);
+    let histogram = bound.histogram.bind(&["a"]);
     histogram.observe(0.05);
     histogram.observe(0.5);
-    let up_down = bound.up_down.bind(&["a"]).unwrap();
+    let up_down = bound.up_down.bind(&["a"]);
     up_down.add(3);
     up_down.add(-5);
-    let snapshot = bound.snapshot.bind(&["a"]).unwrap();
+    let snapshot = bound.snapshot.bind(&["a"]);
     snapshot.set(10.0);
     snapshot.set(12.0);
-    let level = bound.level.bind(&["a"]).unwrap();
+    let level = bound.level.bind(&["a"]);
     level.set(4.0);
     level.set(2.0);
 
     let bound_text = scrape(&bound_provider).await;
-    assert_eq!(bound_text, scrape(&unbound_provider).await);
+    assert_eq!(bound_text, scrape(&per_call_provider).await);
     assert!(bound_text.contains("bound_events_total{kind=\"a\"} 7"));
     assert!(bound_text.contains("bound_active{kind=\"a\"} 6.5"));
     assert!(bound_text.contains("bound_active{kind=\"b\"} 2"));
     assert!(bound_text.contains("bound_queue{kind=\"a\"} -2"));
     assert!(bound_text.contains("bound_snapshot_total{kind=\"a\"} 12"));
     assert!(bound_text.contains("bound_level{kind=\"a\"} 2"));
-    unbound_provider
+    per_call_provider
         .shutdown(Duration::from_secs(1))
         .await
         .unwrap();
@@ -97,11 +97,13 @@ async fn bound_and_unbound_recording_export_the_same_values() {
         .unwrap();
 }
 
-/// `bind` rejects the same labels as an observation: wrong count, an over-long value, a label
-/// that is no integer on an integer schema, and one series past the per-instrument budget.
+/// `bind` itself never fails: validation errors are carried by the handle and surface through
+/// `try_*`, while infallible records count them as provider failures. Wrong count, an over-long
+/// value, a non-integer label on an integer schema and one series past the per-instrument budget
+/// behave that way.
 #[cfg(feature = "backend-prometheus")]
 #[tokio::test]
-async fn bind_validation_matches_observation() {
+async fn bind_errors_surface_on_the_handle() {
     let provider = MetricsProvider::builder()
         .with_limits(MetricsLimits {
             max_series_per_instrument: 1,
@@ -114,27 +116,27 @@ async fn bind_validation_matches_observation() {
         .unwrap();
     let metrics = BoundMetrics::register(&provider).unwrap();
     assert!(matches!(
-        metrics.counter.bind(&[]),
+        metrics.counter.bind(&[]).try_inc(1),
         Err(MetricError::InvalidLabels)
     ));
     assert!(matches!(
-        metrics.counter.bind(&["a", "b"]),
+        metrics.counter.bind(&["a", "b"]).try_inc(1),
         Err(MetricError::InvalidLabels)
     ));
     assert!(matches!(
-        metrics.counter.bind(&["too-long"]),
+        metrics.counter.bind(&["too-long"]).try_inc(1),
         Err(MetricError::InvalidLabels)
     ));
-    let bound = metrics.counter.bind(&["direct"]).unwrap();
+    let bound = metrics.counter.bind(&["direct"]);
+    assert!(matches!(bound.try_inc(1), Ok(())));
+    let over_limit = metrics.counter.bind(&["second"]);
     assert!(
-        matches!(
-            metrics.counter.bind(&["second"]),
-            Err(MetricError::SeriesLimit)
-        ),
+        matches!(over_limit.try_inc(1), Err(MetricError::SeriesLimit)),
         "the series budget is spent once, at bind"
     );
-    bound.inc(1);
-    assert!(matches!(bound.try_inc(1), Ok(())));
+    let failures_before = provider.observation_failures();
+    over_limit.inc(1);
+    assert_eq!(provider.observation_failures(), failures_before + 1);
 
     let provider = prometheus_provider();
     let handle = provider
@@ -147,10 +149,10 @@ async fn bind_validation_matches_observation() {
         .remove(0);
     let gauge = ProductGauge::from_handle(handle).unwrap();
     assert!(matches!(
-        gauge.bind(&["not-a-number"]),
+        gauge.bind(&["not-a-number"]).try_set(1.0),
         Err(MetricError::InvalidLabels)
     ));
-    let bound = gauge.bind(&["200"]).unwrap();
+    let bound = gauge.bind(&["200"]);
     assert!(matches!(
         bound.try_set(f64::INFINITY),
         Err(MetricError::InvalidValue)
@@ -159,16 +161,18 @@ async fn bind_validation_matches_observation() {
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 
-/// A disabled (noop) instance validates and allocates nothing at `bind`, as `try_*` records
-/// nothing there; after shutdown both `bind` and bound recording are `Closed`, and `inc` counts
-/// the rejected observation as a provider failure.
+/// A disabled (noop) instance validates and allocates nothing: `bind` stores no error there and
+/// infallible records count nothing as a provider failure; after shutdown both a handle bound
+/// before it and one bound after it are `Closed`, and `inc` counts the rejected observation.
 #[tokio::test]
 async fn noop_bind_validates_nothing_allocates_nothing_and_closes() {
     let provider = MetricsProvider::builder().build().unwrap();
     let metrics = BoundMetrics::register(&provider).unwrap();
-    let counter = metrics.counter.bind(&["too", "many"]).unwrap();
+    let counter = metrics.counter.bind(&["too", "many"]);
+    assert!(matches!(counter.try_inc(1), Ok(())));
     counter.inc(1);
-    let gauge = metrics.gauge.bind(&[]).unwrap();
+    let gauge = metrics.gauge.bind(&[]);
+    assert!(matches!(gauge.try_set(f64::NAN), Ok(())));
     gauge.set(f64::NAN);
     assert_eq!(provider.observation_failures(), 0);
 
@@ -176,28 +180,28 @@ async fn noop_bind_validates_nothing_allocates_nothing_and_closes() {
     assert!(matches!(counter.try_inc(1), Err(MetricError::Closed)));
     assert!(matches!(gauge.try_set(1.0), Err(MetricError::Closed)));
     assert!(matches!(
-        metrics.counter.bind(&["a"]),
+        metrics.counter.bind(&["a"]).try_inc(1),
         Err(MetricError::Closed)
     ));
     counter.inc(1);
     assert_eq!(provider.observation_failures(), 1);
 }
 
-/// A cumulative snapshot bound handle refuses to decrease exactly like the unbound one; a level
+/// A cumulative snapshot bound handle refuses to decrease like any snapshot record; a level
 /// snapshot may.
 #[cfg(feature = "backend-prometheus")]
 #[tokio::test]
 async fn bound_snapshots_keep_their_cumulative_rule() {
     let provider = prometheus_provider();
     let metrics = BoundMetrics::register(&provider).unwrap();
-    let snapshot = metrics.snapshot.bind(&["a"]).unwrap();
+    let snapshot = metrics.snapshot.bind(&["a"]);
     snapshot.try_set(5.0).unwrap();
     assert!(matches!(
         snapshot.try_set(4.0),
         Err(MetricError::InvalidValue)
     ));
     snapshot.try_set(6.0).unwrap();
-    let level = metrics.level.bind(&["a"]).unwrap();
+    let level = metrics.level.bind(&["a"]);
     level.try_set(5.0).unwrap();
     level.try_set(2.0).unwrap();
     let output = scrape(&provider).await;
@@ -216,8 +220,8 @@ async fn bound_snapshots_keep_their_cumulative_rule() {
 async fn concurrent_bound_updates_do_not_lose_observations() {
     let provider = prometheus_provider();
     let metrics = Arc::new(BoundMetrics::register(&provider).unwrap());
-    let counter = Arc::new(metrics.counter.bind(&["direct"]).unwrap());
-    let gauge = Arc::new(metrics.gauge.bind(&["direct"]).unwrap());
+    let counter = Arc::new(metrics.counter.bind(&["direct"]));
+    let gauge = Arc::new(metrics.gauge.bind(&["direct"]));
     let mut tasks = Vec::new();
     for _ in 0..8 {
         let counter = Arc::clone(&counter);
@@ -239,6 +243,39 @@ async fn concurrent_bound_updates_do_not_lose_observations() {
     );
     assert!(
         output.contains("bound_active{kind=\"direct\"} 8000"),
+        "{output}"
+    );
+    provider.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
+/// Concurrent bound gauge `set`s followed by one final `set` export that final value: a gauge is
+/// observed at collection from its atomic, so concurrent writes never leave the exported value
+/// behind the last committed one.
+#[cfg(feature = "backend-prometheus")]
+#[tokio::test]
+async fn concurrent_gauge_sets_export_the_latest_committed_value() {
+    let provider = prometheus_provider();
+    let metrics = BoundMetrics::register(&provider).unwrap();
+    let gauge = Arc::new(metrics.gauge.bind(&["race"]));
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let mut tasks = Vec::new();
+    for index in 0..8_u32 {
+        let gauge = Arc::clone(&gauge);
+        let barrier = Arc::clone(&barrier);
+        tasks.push(std::thread::spawn(move || {
+            barrier.wait();
+            for step in 0..500_u32 {
+                gauge.set(f64::from(index) * 1000.0 + f64::from(step));
+            }
+        }));
+    }
+    for task in tasks {
+        task.join().unwrap();
+    }
+    gauge.set(123_456.5);
+    let output = scrape(&provider).await;
+    assert!(
+        output.contains("bound_active{kind=\"race\"} 123456.5"),
         "{output}"
     );
     provider.shutdown(Duration::from_secs(1)).await.unwrap();

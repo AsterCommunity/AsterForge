@@ -854,7 +854,7 @@ mod lifecycle_tests {
             Err(MetricError::Busy)
         ));
         assert!(
-            counter.try_inc(&[], 1).is_ok(),
+            counter.bind(&[]).try_inc(1).is_ok(),
             "busy shutdown must not close the provider"
         );
         flush.release();
@@ -870,7 +870,10 @@ mod lifecycle_tests {
             Err(MetricError::Timeout)
         ));
         assert!(provider.shutdown_result().is_none());
-        assert!(matches!(counter.try_inc(&[], 1), Err(MetricError::Closed)));
+        assert!(matches!(
+            counter.bind(&[]).try_inc(1),
+            Err(MetricError::Closed)
+        ));
         assert!(matches!(
             provider.shutdown(Duration::from_secs(1)).await,
             Err(MetricError::Busy)
