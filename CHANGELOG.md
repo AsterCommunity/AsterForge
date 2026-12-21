@@ -88,6 +88,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **Pre-bound series handles for the typed instruments (`aster_forge_metrics`, #454)** — every
+  typed handle gains `bind(labels) -> MetricResult<Bound…>`: `ProductCounter::bind` →
+  `BoundCounter`, `ProductGauge` → `BoundGauge`, `ProductHistogram` → `BoundHistogram`,
+  `ProductUpDownCounter` → `BoundUpDownCounter`, `ProductSnapshotCounter` →
+  `BoundSnapshotCounter`, `ProductSnapshotUpDownCounter` → `BoundSnapshotUpDownCounter`. `bind`
+  resolves (or creates) the series once with the same label and budget validation as an
+  observation, then `inc`/`set`/`add`/`observe` record through the bound handle with no series
+  lookup and no lock (atomics and the OTel bound instrument only; bound handles are `Clone` for
+  sharing across threads). Gauge and snapshot values are now kept in atomics on this side: gauge
+  `set`/`add` linearize on an atomic `f64` and converge the SDK gauge to the newest value,
+  cumulative snapshots check with compare-exchange. A disabled (noop) instance validates and
+  allocates nothing at `bind`, as the unbound path does; after shutdown `bind` and bound
+  recording return `Closed`. `examples/recording_cost.rs` measures the unbound and bound paths
+  single-threaded and from 1 to 8 threads.
 - **Sink health counters and stderr edge reports for the non-blocking outputs
   (`aster_forge_logging`, #900)** — `LoggingGuard::sink_health()` returns a `SinkHealth` with
   cumulative `dropped_lines` (lines a full non-blocking queue refused; 128,000 buffered) and

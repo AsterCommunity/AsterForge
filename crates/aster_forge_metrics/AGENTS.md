@@ -19,6 +19,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Never put raw SQL, URLs, user/file/configuration keys, topics, endpoints, runtime IDs, error text, or other high-cardinality or sensitive values into labels.
 - Descriptor registration must be atomic and retryable. A failed batch rolls back registrations from that batch so it does not leave phantom duplicates.
 - Validate handle kind and label count before reaching a backend panic.
+- Observations resolve labels through `MetricHandle::series`, a per-instrument `Mutex` over the series table (#454). Hot paths bind once (`Product*::bind`) and record through the `Bound*` handles: the bound path must stay lock-free (atomics and the OTel bound instrument only; `Series::value` holds gauge/snapshot values as atomic `f64` bits, `record_gauge` converges the SDK gauge to the newest value, snapshot cumulative checks use CAS). Do not reintroduce a lock or label lookup in a bound `inc`/`set`/`add`/`observe`; keep `bind` and the unbound path validating and skipping the same things (disabled instances validate nothing and allocate no series).
 - Updaters must respond to cancellation, and one collection failure must not kill the entire update loop.
 - Allocator and health bridges translate shared facts only; they do not invent product readiness or alerting policy.
 

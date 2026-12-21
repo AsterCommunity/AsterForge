@@ -85,6 +85,8 @@ fn create() -> MetricResult<(MetricsProvider, InfrastructureMetricsRecorder, Pro
 
 系列首次出现时分配 label 和绑定状态；预热后的记录复用借用查询和 OTel bound instruments。typed handle 记录路径不执行 exporter 网络调用，也不为预热系列复制标签字符串；上层 adapter 自身构造标签的成本仍需单独评估。系列在 provider 生命周期内保留，SDK 不提供 unregister；不能靠删除产品侧 handle 来回收 SDK 的系列预算。
 
+**预绑定 series（#454）**：`inc`/`set`/`add`/`observe` 每次观测都要在每 instrument 的系列表上加锁查标签。热路径上把固定标签组合用 `ProductCounter::bind(labels)`（以及 `ProductGauge`、`ProductHistogram`、`ProductUpDownCounter`、`ProductSnapshotCounter`、`ProductSnapshotUpDownCounter` 的 `bind`）预先解析一次，得到 `BoundCounter` / `BoundGauge` / `BoundHistogram` / `BoundUpDownCounter` / `BoundSnapshotCounter` / `BoundSnapshotUpDownCounter`：之后 `inc`/`set`/`add`/`observe` 不再查表、不拿锁，只做原子更新和 OTel bound instrument 的记录；句柄可 clone 跨线程共享。`bind` 时一次性校验标签（`InvalidLabels`、`SeriesLimit`、整数标签解析）并占用一次系列预算；禁用（noop）实例上不校验、不分配，和未绑定路径一致；provider 关闭后 `bind` 与绑定记录都返回 `Closed`。gauge 的值与 snapshot 的值在本 crate 用原子保存（`set`/`add` 的线性化点与 SDK bound gauge 的记录收敛一致），累计 snapshot 的只增规则在绑定路径同样执行。产品代码按标签集合是否固定选择 `bind` 还是原来的 `inc(labels)`；`examples/recording_cost.rs` 同时测量两种路径的单线程与多线程成本。
+
 ## Provider、resource 与产品配置
 
 `MetricsProvider::builder().build()` 创建无 reader 的 Noop provider。`enabled()` 为 false，仍可检查注册的 schema，但记录不会创建实际时间序列。编译 exporter feature 本身不改变这个默认行为。产品应把“编译支持”和“静态启用”分开：请求启用未编译能力时在启动阶段拒绝配置，关闭时跳过采样任务和昂贵标签计算。
@@ -304,6 +306,8 @@ convenience API 跳过失败观测并累计 provider 本地失败数，采样为
 
 旧全局实现直接删除，不保留平行 registry 或双写。AsterDrive 已合并实例级消费迁移；其他外部产品需要按本表升级，不能将 Forge 库内通过当作已经接入所有消费者。
 
+多线程记录成本（`recording_cost` 的 threaded 部分）用于判断系列表锁的争用：未绑定路径每次观测拿每 instrument 的 `Mutex<HashMap<标签, Series>>`，2–8 线程下每观测成本随线程数上升、吞吐不随核数线性增长；绑定句柄走原子，各线程绑定自己 series 时 1→8 线程每观测成本不上升，共享同一 series 时受硬件原子争用限制（与直接用 OTel SDK bound instrument 的测量一致），仍不经过任何锁。
+
 ## 验证入口
 
 ```bash
@@ -314,7 +318,7 @@ cargo test -p aster_forge_metrics --all-features
 cargo run --release -p aster_forge_metrics --features backend-prometheus --example recording_cost
 ```
 
-测试覆盖实例隔离、整批注册、schema、数值/基数、并发记录、Noop、关闭、真实本地 OTLP receiver 和双导出；微基准只测预热后记录成本，不代表产品端到端吞吐损失。
+测试覆盖实例隔离、整批注册、schema、数值/基数、并发记录、Noop、关闭、真实本地 OTLP receiver 和双导出；微基准只测预热后记录成本（单线程、未绑定多线程争用、绑定句柄多线程），不代表产品端到端吞吐损失。
 
 参考消费者为 AsterDrive `crates/aster_drive_metrics` 和 bundled Actix template；产品 upload、quota、blob cleanup 和 remote 语义不进入 Forge。
 

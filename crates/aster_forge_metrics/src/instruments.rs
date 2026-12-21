@@ -5,10 +5,7 @@ use aster_forge_config::ConfigCoreError;
 use hashbrown::{Equivalent, HashMap};
 use opentelemetry::{
     KeyValue,
-    metrics::{
-        BoundCounter, BoundGauge, BoundHistogram, BoundUpDownCounter, Counter, Gauge, Histogram,
-        Meter, UpDownCounter,
-    },
+    metrics::{Counter, Gauge, Histogram, Meter, UpDownCounter},
 };
 use parking_lot::Mutex;
 use std::{
@@ -192,17 +189,101 @@ enum Instrument {
     Histogram(Histogram<f64>),
 }
 enum BoundInstrument {
-    Counter(BoundCounter<u64>),
-    UpDownCounter(BoundUpDownCounter<i64>),
+    Counter(opentelemetry::metrics::BoundCounter<u64>),
+    UpDownCounter(opentelemetry::metrics::BoundUpDownCounter<i64>),
     Snapshot,
-    Gauge(BoundGauge<f64>),
-    Histogram(BoundHistogram<f64>),
+    Gauge(opentelemetry::metrics::BoundGauge<f64>),
+    Histogram(opentelemetry::metrics::BoundHistogram<f64>),
 }
+/// One resolved series: the bound OpenTelemetry instrument plus the state the instruments keep on this
+/// side (a gauge's or snapshot's current value). Recording into a bound series is lock-free: the
+/// series table's mutex is taken to resolve labels, never to record.
 struct Series {
     instrument: BoundInstrument,
     attributes: Vec<KeyValue>,
-    gauge: Mutex<f64>,
+    /// The current value as `f64` bits for the kinds that keep one (a synchronous gauge and an
+    /// observable snapshot); `0.0` for counters and histograms.
+    value: AtomicU64,
+    /// Whether an observable snapshot was set at least once; only the snapshot callback reads it.
     sampled: AtomicBool,
+}
+
+impl Series {
+    /// Sets an observable snapshot's value; a cumulative snapshot refuses to decrease.
+    fn set_snapshot(&self, value: f64, kind: SnapshotKind) -> MetricResult<()> {
+        let bits = value.to_bits();
+        let mut current = self.value.load(Ordering::Relaxed);
+        loop {
+            if kind == SnapshotKind::Cumulative && value < f64::from_bits(current) {
+                return Err(MetricError::InvalidValue);
+            }
+            match self.value.compare_exchange_weak(
+                current,
+                bits,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+        self.sampled.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Applies a synchronous gauge update (`set` replaces, `add` accumulates) to the atomic value
+    /// and keeps the SDK's bound gauge publishing the newest value.
+    fn update_gauge(&self, update: GaugeUpdate, value: f64) -> MetricResult<()> {
+        let BoundInstrument::Gauge(gauge) = &self.instrument else {
+            return Err(MetricError::WrongKind);
+        };
+        match update {
+            GaugeUpdate::Set => {
+                self.value.store(value.to_bits(), Ordering::Relaxed);
+                record_gauge(gauge, &self.value, value);
+                Ok(())
+            }
+            GaugeUpdate::Add => {
+                let mut current = f64::from_bits(self.value.load(Ordering::Relaxed));
+                loop {
+                    let next = current + value;
+                    if !next.is_finite() {
+                        return Err(MetricError::InvalidValue);
+                    }
+                    match self.value.compare_exchange_weak(
+                        current.to_bits(),
+                        next.to_bits(),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => {
+                            record_gauge(gauge, &self.value, next);
+                            return Ok(());
+                        }
+                        Err(actual) => current = f64::from_bits(actual),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Records `latest` to the bound SDK gauge and repeats while the atomic value moved, so a
+/// concurrent `set` or `add` that linearized later is never overwritten by an older absolute
+/// value.
+fn record_gauge(
+    gauge: &opentelemetry::metrics::BoundGauge<f64>,
+    value: &AtomicU64,
+    mut latest: f64,
+) {
+    loop {
+        gauge.record(latest);
+        let current = value.load(Ordering::Relaxed);
+        if current == latest.to_bits() {
+            return;
+        }
+        latest = f64::from_bits(current);
+    }
 }
 struct HandleInner {
     descriptor: MetricDescriptor,
@@ -265,9 +346,9 @@ impl MetricHandle {
                 let state = snapshots.clone();
                 let callback = move |observer: &dyn opentelemetry::metrics::AsyncInstrument<f64>| {
                     for series in state.lock().values() {
-                        let value = series.gauge.lock();
                         if series.sampled.load(Ordering::Acquire) {
-                            observer.observe(*value, &series.attributes);
+                            let value = f64::from_bits(series.value.load(Ordering::Relaxed));
+                            observer.observe(value, &series.attributes);
                         }
                     }
                 };
@@ -404,7 +485,7 @@ impl MetricHandle {
         let value = Arc::new(Series {
             instrument,
             attributes,
-            gauge: Mutex::new(0.0),
+            value: AtomicU64::new(0_f64.to_bits()),
             sampled: AtomicBool::new(false),
         });
         series.insert(
@@ -468,6 +549,21 @@ pub struct ProductSnapshotUpDownCounter {
     handle: MetricHandle,
 }
 impl ProductUpDownCounter {
+    /// Binds this counter to the series `labels` names, resolving (or creating) it once. The
+    /// returned handle records with no series lookup and no lock; hold one per fixed label set
+    /// and clone it across threads. On a disabled (noop) instance nothing is validated or
+    /// allocated, as with `add`.
+    ///
+    /// # Errors
+    ///
+    /// [`MetricError::InvalidLabels`] or [`MetricError::SeriesLimit`] from the series
+    /// resolution (with an integer label schema, a label that is no integer too), and
+    /// [`MetricError::Closed`] after shutdown.
+    pub fn bind(&self, labels: &[&str]) -> MetricResult<BoundUpDownCounter> {
+        Ok(BoundUpDownCounter {
+            resolved: Resolved::bind(&self.handle, labels)?,
+        })
+    }
     /// Records one delta without returning validation failures; rejected observations are counted
     /// as provider failures instead.
     pub fn add(&self, labels: &[&str], value: i64) {
@@ -476,13 +572,7 @@ impl ProductUpDownCounter {
     /// # Errors
     /// Rejects invalid labels, exhausted budgets and closed providers.
     pub fn try_add(&self, labels: &[&str], value: i64) -> MetricResult<()> {
-        if self.handle.active()? {
-            let series = self.handle.series(labels)?;
-            if let BoundInstrument::UpDownCounter(counter) = &series.instrument {
-                counter.add(value);
-            }
-        }
-        Ok(())
+        self.bind(labels)?.try_add(value)
     }
 }
 /// Whether a snapshot instrument publishes a cumulative total, which never goes below zero or
@@ -494,8 +584,23 @@ enum SnapshotKind {
 }
 
 macro_rules! snapshot {
-    ($ty:ident, $kind:expr) => {
+    ($ty:ident, $bound:ident, $kind:expr) => {
         impl $ty {
+            /// Binds this snapshot to the series `labels` names, resolving (or creating) it once.
+            /// The returned handle records with no series lookup and no lock; hold one per fixed
+            /// label set and clone it across threads. On a disabled (noop) instance nothing is
+            /// validated or allocated, as with `set`.
+            ///
+            /// # Errors
+            ///
+            /// [`MetricError::InvalidLabels`] or [`MetricError::SeriesLimit`] from the series
+            /// resolution (with an integer label schema, a label that is no integer too), and
+            /// [`MetricError::Closed`] after shutdown.
+            pub fn bind(&self, labels: &[&str]) -> MetricResult<$bound> {
+                Ok($bound {
+                    resolved: Resolved::bind(&self.handle, labels)?,
+                })
+            }
             /// Publishes one snapshot without returning validation failures; rejected
             /// observations are counted as provider failures instead.
             pub fn set(&self, labels: &[&str], value: f64) {
@@ -511,22 +616,38 @@ macro_rules! snapshot {
                 if !value.is_finite() || (cumulative && value < 0.0) {
                     return Err(MetricError::InvalidValue);
                 }
-                let series = self.handle.series(labels)?;
-                let mut current = series.gauge.lock();
-                if cumulative && value < *current {
-                    return Err(MetricError::InvalidValue);
-                }
-                *current = value;
-                series.sampled.store(true, Ordering::Release);
-                Ok(())
+                self.bind(labels)?.try_set(value)
             }
         }
     };
 }
-snapshot!(ProductSnapshotCounter, SnapshotKind::Cumulative);
-snapshot!(ProductSnapshotUpDownCounter, SnapshotKind::Level);
+snapshot!(
+    ProductSnapshotCounter,
+    BoundSnapshotCounter,
+    SnapshotKind::Cumulative
+);
+snapshot!(
+    ProductSnapshotUpDownCounter,
+    BoundSnapshotUpDownCounter,
+    SnapshotKind::Level
+);
 
 impl ProductCounter {
+    /// Binds this counter to the series `labels` names, resolving (or creating) it once. The
+    /// returned handle records with no series lookup and no lock; hold one per fixed label set
+    /// and clone it across threads. On a disabled (noop) instance nothing is validated or
+    /// allocated, as with `inc`.
+    ///
+    /// # Errors
+    ///
+    /// [`MetricError::InvalidLabels`] or [`MetricError::SeriesLimit`] from the series
+    /// resolution (with an integer label schema, a label that is no integer too), and
+    /// [`MetricError::Closed`] after shutdown.
+    pub fn bind(&self, labels: &[&str]) -> MetricResult<BoundCounter> {
+        Ok(BoundCounter {
+            resolved: Resolved::bind(&self.handle, labels)?,
+        })
+    }
     /// Records one addition without returning validation failures; rejected observations are
     /// counted as provider failures instead.
     pub fn inc(&self, labels: &[&str], value: u64) {
@@ -535,20 +656,26 @@ impl ProductCounter {
     /// # Errors
     /// Returns an error for closed providers, invalid labels or series limits.
     pub fn try_inc(&self, labels: &[&str], value: u64) -> MetricResult<()> {
-        if !self.handle.active()? {
-            return Ok(());
-        }
-        let series = self.handle.series(labels)?;
-        if let BoundInstrument::Counter(counter) = &series.instrument {
-            counter.add(value);
-            Ok(())
-        } else {
-            Err(MetricError::WrongKind)
-        }
+        self.bind(labels)?.try_inc(value)
     }
 }
 
 impl ProductGauge {
+    /// Binds this gauge to the series `labels` names, resolving (or creating) it once. The
+    /// returned handle records with no series lookup and no lock; hold one per fixed label set
+    /// and clone it across threads. On a disabled (noop) instance nothing is validated or
+    /// allocated, as with `set`.
+    ///
+    /// # Errors
+    ///
+    /// [`MetricError::InvalidLabels`] or [`MetricError::SeriesLimit`] from the series
+    /// resolution (with an integer label schema, a label that is no integer too), and
+    /// [`MetricError::Closed`] after shutdown.
+    pub fn bind(&self, labels: &[&str]) -> MetricResult<BoundGauge> {
+        Ok(BoundGauge {
+            resolved: Resolved::bind(&self.handle, labels)?,
+        })
+    }
     /// Sets one absolute value without returning validation failures; rejected observations are
     /// counted as provider failures instead.
     pub fn set(&self, labels: &[&str], value: f64) {
@@ -576,28 +703,26 @@ impl ProductGauge {
         if !value.is_finite() {
             return Err(MetricError::InvalidValue);
         }
-        let series = self.handle.series(labels)?;
-        let mut current = series.gauge.lock();
-        let next = match update {
-            GaugeUpdate::Add => *current + value,
-            GaugeUpdate::Set => value,
-        };
-        if !next.is_finite() {
-            return Err(MetricError::InvalidValue);
-        }
-        if let BoundInstrument::Gauge(gauge) = &series.instrument {
-            *current = next;
-            // Keep the record ordered with the update; concurrent add/set must
-            // not publish an older absolute value after a newer one.
-            gauge.record(next);
-            Ok(())
-        } else {
-            Err(MetricError::WrongKind)
-        }
+        self.bind(labels)?.update(value, update)
     }
 }
 
 impl ProductHistogram {
+    /// Binds this histogram to the series `labels` names, resolving (or creating) it once. The
+    /// returned handle records with no series lookup and no lock; hold one per fixed label set
+    /// and clone it across threads. On a disabled (noop) instance nothing is validated or
+    /// allocated, as with `observe`.
+    ///
+    /// # Errors
+    ///
+    /// [`MetricError::InvalidLabels`] or [`MetricError::SeriesLimit`] from the series
+    /// resolution (with an integer label schema, a label that is no integer too), and
+    /// [`MetricError::Closed`] after shutdown.
+    pub fn bind(&self, labels: &[&str]) -> MetricResult<BoundHistogram> {
+        Ok(BoundHistogram {
+            resolved: Resolved::bind(&self.handle, labels)?,
+        })
+    }
     /// Records one observation without returning validation failures; rejected observations are
     /// counted as provider failures instead.
     pub fn observe(&self, labels: &[&str], value: f64) {
@@ -612,7 +737,137 @@ impl ProductHistogram {
         if !value.is_finite() || value < 0.0 {
             return Err(MetricError::InvalidValue);
         }
-        let series = self.handle.series(labels)?;
+        self.bind(labels)?.try_observe(value)
+    }
+}
+
+/// A series resolved once by one of the typed `bind` methods: recording through it takes no
+/// series-table lock and validates no labels. `series` is `None` on a disabled (noop) instance,
+/// where `bind` validated and allocated nothing, as the unbound path does not either.
+#[derive(Clone)]
+struct Resolved {
+    handle: MetricHandle,
+    series: Option<Arc<Series>>,
+}
+
+impl Resolved {
+    fn bind(handle: &MetricHandle, labels: &[&str]) -> MetricResult<Self> {
+        let handle = handle.clone();
+        if !handle.active()? {
+            return Ok(Self {
+                handle,
+                series: None,
+            });
+        }
+        let series = handle.series(labels)?;
+        Ok(Self {
+            handle,
+            series: Some(series),
+        })
+    }
+
+    /// The bound series; `None` on a disabled instance; `Closed` after shutdown.
+    fn active(&self) -> MetricResult<Option<&Arc<Series>>> {
+        if !self.handle.active()? {
+            return Ok(None);
+        }
+        Ok(self.series.as_ref())
+    }
+
+    fn diagnose(&self, result: MetricResult<()>) {
+        self.handle.diagnose(result);
+    }
+}
+
+/// A counter bound to one resolved series ([`ProductCounter::bind`]): recording is lock-free and
+/// validates no labels. Bind once per fixed label set and clone the handle across threads.
+#[derive(Clone)]
+pub struct BoundCounter {
+    resolved: Resolved,
+}
+
+impl BoundCounter {
+    /// Records one addition without returning validation failures; rejected observations are
+    /// counted as provider failures instead.
+    pub fn inc(&self, value: u64) {
+        self.resolved.diagnose(self.try_inc(value));
+    }
+    /// # Errors
+    /// Returns `Closed` after the provider shut down.
+    pub fn try_inc(&self, value: u64) -> MetricResult<()> {
+        let Some(series) = self.resolved.active()? else {
+            return Ok(());
+        };
+        if let BoundInstrument::Counter(counter) = &series.instrument {
+            counter.add(value);
+            Ok(())
+        } else {
+            Err(MetricError::WrongKind)
+        }
+    }
+}
+
+/// A gauge bound to one resolved series ([`ProductGauge::bind`]): recording is lock-free and
+/// validates no labels. Bind once per fixed label set and clone the handle across threads.
+#[derive(Clone)]
+pub struct BoundGauge {
+    resolved: Resolved,
+}
+
+impl BoundGauge {
+    /// Sets one absolute value without returning validation failures; rejected observations are
+    /// counted as provider failures instead.
+    pub fn set(&self, value: f64) {
+        self.resolved.diagnose(self.try_set(value));
+    }
+    /// Records one delta without returning validation failures; rejected observations are
+    /// counted as provider failures instead.
+    pub fn add(&self, value: f64) {
+        self.resolved.diagnose(self.try_add(value));
+    }
+    /// # Errors
+    /// Returns an error for closed providers or non-finite values.
+    pub fn try_set(&self, value: f64) -> MetricResult<()> {
+        self.update(value, GaugeUpdate::Set)
+    }
+    /// # Errors
+    /// Returns an error for closed providers or non-finite values or results.
+    pub fn try_add(&self, value: f64) -> MetricResult<()> {
+        self.update(value, GaugeUpdate::Add)
+    }
+    fn update(&self, value: f64, update: GaugeUpdate) -> MetricResult<()> {
+        let Some(series) = self.resolved.active()? else {
+            return Ok(());
+        };
+        if !value.is_finite() {
+            return Err(MetricError::InvalidValue);
+        }
+        series.update_gauge(update, value)
+    }
+}
+
+/// A histogram bound to one resolved series ([`ProductHistogram::bind`]): recording is lock-free
+/// and validates no labels. Bind once per fixed label set and clone the handle across threads.
+#[derive(Clone)]
+pub struct BoundHistogram {
+    resolved: Resolved,
+}
+
+impl BoundHistogram {
+    /// Records one observation without returning validation failures; rejected observations are
+    /// counted as provider failures instead.
+    pub fn observe(&self, value: f64) {
+        self.resolved.diagnose(self.try_observe(value));
+    }
+    /// # Errors
+    /// Returns an error for closed providers or invalid observations.
+    pub fn try_observe(&self, value: f64) -> MetricResult<()> {
+        let Some(series) = self.resolved.active()? else {
+            return Ok(());
+        };
+        if !value.is_finite() || value < 0.0 {
+            return Err(MetricError::InvalidValue);
+        }
         if let BoundInstrument::Histogram(histogram) = &series.instrument {
             histogram.record(value);
             Ok(())
@@ -620,6 +875,85 @@ impl ProductHistogram {
             Err(MetricError::WrongKind)
         }
     }
+}
+
+/// An up-down counter bound to one resolved series ([`ProductUpDownCounter::bind`]): recording is
+/// lock-free and validates no labels. Bind once per fixed label set and clone the handle across
+/// threads.
+#[derive(Clone)]
+pub struct BoundUpDownCounter {
+    resolved: Resolved,
+}
+
+impl BoundUpDownCounter {
+    /// Records one delta without returning validation failures; rejected observations are counted
+    /// as provider failures instead.
+    pub fn add(&self, value: i64) {
+        self.resolved.diagnose(self.try_add(value));
+    }
+    /// # Errors
+    /// Returns `Closed` after the provider shut down.
+    pub fn try_add(&self, value: i64) -> MetricResult<()> {
+        let Some(series) = self.resolved.active()? else {
+            return Ok(());
+        };
+        if let BoundInstrument::UpDownCounter(counter) = &series.instrument {
+            counter.add(value);
+            Ok(())
+        } else {
+            Err(MetricError::WrongKind)
+        }
+    }
+}
+
+/// A cumulative snapshot bound to one resolved series ([`ProductSnapshotCounter::bind`]):
+/// recording takes no lock and validates no labels.
+#[derive(Clone)]
+pub struct BoundSnapshotCounter {
+    resolved: Resolved,
+}
+
+impl BoundSnapshotCounter {
+    /// Publishes one snapshot without returning validation failures; rejected observations are
+    /// counted as provider failures instead.
+    pub fn set(&self, value: f64) {
+        self.resolved.diagnose(self.try_set(value));
+    }
+    /// # Errors
+    /// Rejects closed providers, non-finite or negative values, and decreases.
+    pub fn try_set(&self, value: f64) -> MetricResult<()> {
+        set_snapshot(&self.resolved, value, SnapshotKind::Cumulative)
+    }
+}
+
+/// A level snapshot bound to one resolved series ([`ProductSnapshotUpDownCounter::bind`]):
+/// recording takes no lock and validates no labels.
+#[derive(Clone)]
+pub struct BoundSnapshotUpDownCounter {
+    resolved: Resolved,
+}
+
+impl BoundSnapshotUpDownCounter {
+    /// Publishes one snapshot without returning validation failures; rejected observations are
+    /// counted as provider failures instead.
+    pub fn set(&self, value: f64) {
+        self.resolved.diagnose(self.try_set(value));
+    }
+    /// # Errors
+    /// Rejects closed providers and non-finite values.
+    pub fn try_set(&self, value: f64) -> MetricResult<()> {
+        set_snapshot(&self.resolved, value, SnapshotKind::Level)
+    }
+}
+
+fn set_snapshot(resolved: &Resolved, value: f64, kind: SnapshotKind) -> MetricResult<()> {
+    let Some(series) = resolved.active()? else {
+        return Ok(());
+    };
+    if !value.is_finite() || (kind == SnapshotKind::Cumulative && value < 0.0) {
+        return Err(MetricError::InvalidValue);
+    }
+    series.set_snapshot(value, kind)
 }
 
 impl MetricHandle {
