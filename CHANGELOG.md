@@ -88,6 +88,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A bearer session minted for product tests (`aster_forge_auth`, feature `test-support`, #920)**
+  — `sessions::test_support::issue_bearer(accounts, sessions, auth, account, lifetime, keep)`
+  issues a live bearer session for an existing account in the caller's transaction through
+  `AccountStore::lock` and `Sessions::issue_bearer_in`, without the credential verifier, second
+  factors, audit or product hooks, and returns `Option<BearerIssue>` (`None`: no live account
+  with that id; `Issued` carries the `sid`, token and the account's lock for the product's rows in
+  the same transaction; `Restricted` writes nothing). Product tests that need a session row as
+  the parent of their own `sid`-keyed table no longer reassemble the sign-in.
+
 - **External identity unlink as an account flow, its audit event, and identity reads by id
   (`aster_forge_auth`, feature `external`, #943, #945)** —
   `ExternalFlows::unlink_in(held, IdentityId, &context) -> Result<Unlink,

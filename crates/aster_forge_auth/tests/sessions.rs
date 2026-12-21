@@ -64,6 +64,10 @@ database_support::backend_tests! {
         bearer_and_browser_sessions_end_apart,
         a_restricted_account_gets_no_bearer_session,
         #[cfg(feature = "test-support")]
+        a_test_support_bearer_session_is_live,
+        #[cfg(feature = "test-support")]
+        a_test_support_bearer_session_honours_keep,
+        #[cfg(feature = "test-support")]
         a_refresh_during_the_cleanup_survives_clock_skew,
         extras_go_with_their_session,
         the_count_is_what_live_accepts,
@@ -101,6 +105,8 @@ use bearer::{
     a_restricted_account_gets_no_bearer_session, a_rotation_replaces_the_token_once,
     bearer_and_browser_sessions_end_apart, the_cap_revokes_the_oldest_bearer_sessions,
 };
+#[cfg(feature = "test-support")]
+use bearer::{a_test_support_bearer_session_honours_keep, a_test_support_bearer_session_is_live};
 #[cfg(feature = "database-container-tests")]
 use bearer::{another_accounts_token_is_never_locked, concurrent_rotations_get_one_token};
 use browser::{

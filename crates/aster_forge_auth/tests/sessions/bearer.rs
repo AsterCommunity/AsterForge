@@ -535,6 +535,157 @@ pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend
     close(database, db).await;
 }
 
+/// What one `sessions::test_support::issue_bearer` call answered, owned so it outlives the
+/// transaction.
+#[cfg(feature = "test-support")]
+enum Minted {
+    Issued(IssuedBearer),
+    Restricted(Restriction),
+    Missing,
+}
+
+/// One mint of a bearer session for `account` through the test-support helper.
+#[cfg(feature = "test-support")]
+async fn minted(
+    db: &DatabaseConnection,
+    store: &AccountStore,
+    sessions: &Sessions,
+    account: AccountId,
+    keep: BearerSessions,
+) -> Minted {
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        Ok::<_, AccountStoreError>(
+            match aster_forge_auth::sessions::test_support::issue_bearer(
+                store,
+                sessions,
+                auth,
+                account,
+                BEARER_LIFETIME,
+                keep,
+            )
+            .await
+            .expect("issued")
+            {
+                Some(BearerIssue::Issued(_, issued)) => Minted::Issued(issued),
+                Some(BearerIssue::Restricted(_, restriction)) => Minted::Restricted(restriction),
+                None => Minted::Missing,
+            },
+        )
+    })
+    .await
+    .expect("transaction")
+}
+
+/// The issued session of a mint that must have succeeded.
+#[cfg(feature = "test-support")]
+fn issued(minted: Minted) -> IssuedBearer {
+    match minted {
+        Minted::Issued(issued) => issued,
+        Minted::Restricted(_) | Minted::Missing => {
+            panic!("a live unrestricted account is issued a bearer session")
+        }
+    }
+}
+
+/// The test-support helper mints a live bearer session for an existing account in the caller's
+/// transaction: the store's own `bearer` and `bearer_by_id` find it, a restricted account gets
+/// `Restricted` with nothing written, and an id with no live account answers `None`.
+#[cfg(feature = "test-support")]
+pub(super) async fn a_test_support_bearer_session_is_live(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let sessions = sessions_at(&db, T0).await;
+    let set = async |columns: &str| {
+        execute(
+            &db,
+            &format!("UPDATE {TABLE} SET {columns} WHERE id = {}", alice.id()),
+        )
+        .await;
+    };
+    assert!(
+        matches!(
+            minted(&db, &store, &sessions, AccountId::new(9_999), KEEP).await,
+            Minted::Missing
+        ),
+        "an id with no live account answers None"
+    );
+    set("must_change_password = TRUE").await;
+    assert!(
+        matches!(
+            minted(&db, &store, &sessions, alice.id(), KEEP).await,
+            Minted::Restricted(Restriction::MustChangePassword)
+        ),
+        "a restricted account gets Restricted"
+    );
+    assert!(
+        sessions
+            .list_in(&db, alice.id())
+            .await
+            .expect("list")
+            .is_empty(),
+        "a restricted account gets no row"
+    );
+    set("must_change_password = FALSE").await;
+    let issued = issued(minted(&db, &store, &sessions, alice.id(), KEEP).await);
+    let sid = issued.session().clone();
+    let token = issued.into_token().into_string();
+    assert_eq!(
+        sessions_at(&db, T0)
+            .await
+            .bearer(&token)
+            .await
+            .expect("read")
+            .map(|request| (request.account().id(), request.session().clone())),
+        Some((alice.id(), sid.clone())),
+        "the minted token is live for its account and session"
+    );
+    assert_eq!(
+        by_id(&db, &sid, T0).await.expect("read"),
+        Some((alice.id(), sid)),
+        "the minted session reads by its id"
+    );
+    close(database, db).await;
+}
+
+/// The test-support helper relays the caller's `keep` to `issue_bearer_in`: with `keep = 1` each
+/// new bearer session revokes the oldest one.
+#[cfg(feature = "test-support")]
+pub(super) async fn a_test_support_bearer_session_honours_keep(backend: Backend) {
+    let (database, db, store, clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let sessions = sessions_at(&db, T0).await;
+    let one = BearerSessions::new::<1>();
+    let first = issued(minted(&db, &store, &sessions, alice.id(), KEEP).await)
+        .into_token()
+        .into_string();
+    clock.set(at(T0 + 10));
+    let second = issued(minted(&db, &store, &sessions, alice.id(), one).await)
+        .into_token()
+        .into_string();
+    assert!(
+        !bearer_live(&db, &first, T0 + 10).await,
+        "keep = 1 revokes the oldest bearer session, as issue_bearer_in does"
+    );
+    clock.set(at(T0 + 20));
+    let third = issued(minted(&db, &store, &sessions, alice.id(), one).await);
+    let third_sid = third.session().clone();
+    let third = third.into_token().into_string();
+    assert!(!bearer_live(&db, &second, T0 + 20).await);
+    assert!(bearer_live(&db, &third, T0 + 20).await);
+    let live = sessions_at(&db, T0 + 20)
+        .await
+        .list_in(&db, alice.id())
+        .await
+        .expect("list");
+    assert_eq!(live.len(), 1, "one bearer session kept");
+    assert_eq!(
+        live.first().expect("one kept session").session,
+        third_sid,
+        "the kept session is the newest"
+    );
+    close(database, db).await;
+}
+
 /// Whether `access_token` has a live browser session at `now`.
 async fn is_live_request(db: &DatabaseConnection, access_token: &str, now: i64) -> bool {
     sessions_at(db, now)

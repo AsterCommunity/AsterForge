@@ -62,6 +62,8 @@ mod refresh;
 mod rows;
 mod sign_out;
 mod signed_in;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod version;
 
 pub use crate::shared::setting::{BearerSessions, BearerSessionsBounds};
