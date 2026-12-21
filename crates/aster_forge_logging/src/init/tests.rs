@@ -623,6 +623,63 @@ fn a_refused_write_reports_on_stderr_at_the_edge() {
     }
 }
 
+/// A refused flush is an output error like a refused write: it counts in `write_errors`, is
+/// reported once when the run starts (repeats inside the run are silent), and a successful
+/// write ends the run; a later failed flush starts a second run and reports again.
+#[cfg(feature = "fmt")]
+#[test]
+fn a_refused_flush_reports_on_stderr_at_the_edge() {
+    let stderr = in_child(
+        "a_refused_flush_reports_on_stderr_at_the_edge",
+        None,
+        || {
+            use std::io::Write as _;
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            use crate::output::fmt::sink::{DropWatch, ReportingWriter, Target};
+
+            struct RefusesFlush;
+
+            impl std::io::Write for RefusesFlush {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    Ok(buf.len())
+                }
+
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Err(std::io::Error::other("disk full"))
+                }
+            }
+
+            let errors = Arc::new(AtomicU64::new(0));
+            let target = Target::Stdout;
+            let drops = Arc::new(DropWatch::new(16, target.clone()));
+            let mut writer = ReportingWriter::new(RefusesFlush, target, Arc::clone(&errors), drops);
+            assert!(writer.flush().is_err());
+            assert!(writer.flush().is_err());
+            assert_eq!(errors.load(Ordering::Relaxed), 2);
+            writer.write_all(b"line\n").expect("the write succeeds");
+            assert!(writer.flush().is_err());
+            assert!(writer.flush().is_err());
+            assert_eq!(errors.load(Ordering::Relaxed), 4);
+            writer.write_all(b"line\n").expect("the write succeeds");
+        },
+    );
+    if std::env::var_os(CHILD).is_none() {
+        let failures = stderr
+            .matches("writing to stdout failed; lines are dropped until it recovers: disk full")
+            .count();
+        assert_eq!(
+            failures, 2,
+            "one line for the first failed flush of each run:\n{stderr}"
+        );
+        let recoveries = stderr
+            .matches("writing to stdout works again after 2 failed writes")
+            .count();
+        assert_eq!(recoveries, 2, "a successful write ends each run:\n{stderr}");
+    }
+}
+
 /// A full queue reports its first dropped lines once on stderr, with the queue's capacity; a
 /// later drop episode prints nothing more (the counter keeps the running total).
 #[cfg(feature = "fmt")]
