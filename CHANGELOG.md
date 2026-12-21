@@ -106,7 +106,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   side and published by the observable collection callback (gauges register as observable
   gauges, so there is no synchronous SDK gauge write that can fall behind a concurrent one):
   gauge `set` stores and `add` accumulates with compare-exchange (Release/Acquire), cumulative
-  snapshots check with compare-exchange, and a series is exported only after its first update. A disabled (noop)
+  snapshots check with compare-exchange, and a series is exported only after its first update.
+  Integer labels are keyed by their parsed value, so equivalent spellings (`"200"` and `"0200"`)
+  resolve to one series and one exported attribute; an empty integer label stays absent from
+  the export and distinct from a parsed zero. The infrastructure recorder binds its fixed HTTP
+  outcome and active-request series once at startup, and rate-limit metrics bind each tier's
+  decision series on first use. A disabled (noop)
   instance validates and allocates nothing at `bind`. `examples/recording_cost.rs` measures the
   single-threaded, per-call-bind multi-threaded and pre-bound multi-threaded paths.
 - **Sink health counters and stderr edge reports for the non-blocking outputs

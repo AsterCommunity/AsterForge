@@ -1,5 +1,8 @@
 //! Shared infrastructure schema, instance recorder and one system sampler.
-use crate::{MetricResult, MetricsProvider, MetricsRecorder, RoleReadiness, StreamFailure};
+use crate::{
+    BoundCounter, BoundUpDownCounter, MetricResult, MetricsProvider, MetricsRecorder,
+    RoleReadiness, StreamFailure,
+};
 use aster_forge_logging::FailureEdge;
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -50,31 +53,77 @@ crate::product_metrics! {
         exporter_last_success: gauge("", "aster.telemetry.export.last_success", "aster.telemetry.export.last_success under astercosm-metrics/v1.", &["exporter"]).with_unit("s"),
     }
 }
+const HTTP_METHODS: [&str; 10] = [
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "OPTIONS", "TRACE", "_OTHER",
+];
+const HTTP_OTHER_METHOD: usize = 9;
+const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
+const HTTP_OUTCOMES: [&str; 6] = [
+    "completed",
+    "rejected",
+    "auth_rejected",
+    "server_error",
+    "canceled",
+    "transport_error",
+];
+
+/// The HTTP label sets fixed at startup, bound once so request recording takes no series-table
+/// lock: the outcome counter and active-requests gauge. The request-duration histogram also
+/// carries the route and status code and binds per call.
+struct HttpBoundSeries {
+    requests: [BoundCounter; 6],
+    active: [[BoundUpDownCounter; 2]; 10],
+}
+
+impl HttpBoundSeries {
+    fn bind(metrics: &InfrastructureMetricSet) -> Self {
+        let requests = HTTP_OUTCOMES.map(|outcome| metrics.http_requests_total.bind(&[outcome]));
+        let active = HTTP_METHODS
+            .map(|method| HTTP_SCHEMES.map(|scheme| metrics.http_active.bind(&[method, scheme])));
+        Self { requests, active }
+    }
+
+    fn request(&self, outcome: &str) -> &BoundCounter {
+        let slot = HTTP_OUTCOMES
+            .iter()
+            .position(|known| *known == outcome)
+            .unwrap_or(0);
+        self.requests.get(slot).unwrap_or(&self.requests[0])
+    }
+
+    fn active(&self, method: &str, scheme: &str) -> &BoundUpDownCounter {
+        let method_slot = HTTP_METHODS
+            .iter()
+            .position(|known| *known == method)
+            .unwrap_or(HTTP_OTHER_METHOD);
+        let scheme_slot = HTTP_SCHEMES
+            .iter()
+            .position(|known| *known == scheme)
+            .unwrap_or(0);
+        self.active
+            .get(method_slot)
+            .and_then(|schemes| schemes.get(scheme_slot))
+            .unwrap_or(&self.active[0][0])
+    }
+}
+
 impl InfrastructureMetricSet {
     fn new(provider: &MetricsProvider) -> MetricResult<Self> {
         let metrics = Self::register(provider)?;
-        for method in [
-            "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "OPTIONS", "TRACE",
-            "_OTHER",
-        ] {
-            for scheme in ["http", "https"] {
-                metrics.http_active.bind(&[method, scheme]).add(0);
-            }
+        let http = HttpBoundSeries::bind(&metrics);
+        for request in &http.requests {
+            request.inc(0);
         }
-        for outcome in [
-            "completed",
-            "rejected",
-            "auth_rejected",
-            "server_error",
-            "canceled",
-            "transport_error",
-        ] {
-            metrics.http_requests_total.bind(&[outcome]).inc(0);
+        for methods in &http.active {
+            for active in methods {
+                active.add(0);
+            }
         }
         Ok(metrics)
     }
     fn record_http_request(
         &self,
+        http: &HttpBoundSeries,
         method: &str,
         scheme: &str,
         route: &str,
@@ -90,7 +139,7 @@ impl InfrastructureMetricSet {
             500..=599 => "server_error",
             _ => "completed",
         };
-        metrics.http_requests_total.bind(&[outcome]).inc(1);
+        http.request(outcome).inc(1);
         let status = if status == 0 {
             String::new()
         } else {
@@ -278,6 +327,7 @@ fn metric_u64(value: u64) -> f64 {
 pub struct InfrastructureMetricsRecorder {
     provider: MetricsProvider,
     metrics: Arc<InfrastructureMetricSet>,
+    http: Arc<HttpBoundSeries>,
     started_at: Instant,
 }
 impl InfrastructureMetricsRecorder {
@@ -285,9 +335,11 @@ impl InfrastructureMetricsRecorder {
     /// Returns an error if the shared schema cannot be registered atomically on this provider.
     pub fn new(provider: MetricsProvider) -> MetricResult<Self> {
         let metrics = Arc::new(InfrastructureMetricSet::new(&provider)?);
+        let http = Arc::new(HttpBoundSeries::bind(&metrics));
         Ok(Self {
             provider,
             metrics,
+            http,
             started_at: Instant::now(),
         })
     }
@@ -316,8 +368,14 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
         status: u16,
         duration_seconds: f64,
     ) {
-        self.metrics
-            .record_http_request(method, scheme, route, status, duration_seconds);
+        self.metrics.record_http_request(
+            &self.http,
+            method,
+            scheme,
+            route,
+            status,
+            duration_seconds,
+        );
     }
 
     fn record_http_stream_failure(
@@ -333,7 +391,7 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
             StreamFailure::Cancelled => ("canceled", "canceled"),
             StreamFailure::Transport => ("transport_error", "other"),
         };
-        self.metrics.http_requests_total.bind(&[outcome]).inc(1);
+        self.http.request(outcome).inc(1);
         let status = if status == 0 {
             String::new()
         } else {
@@ -367,9 +425,8 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
             .observe(seconds);
     }
     fn http_active(&self, method: &str, scheme: &str, delta: i64) {
-        self.metrics
-            .http_active
-            .bind(&[normalized_http_method(method), scheme])
+        self.http
+            .active(normalized_http_method(method), scheme)
             .add(delta);
     }
     fn record_auth_event(&self, action: &'static str, status: &'static str, reason: &'static str) {

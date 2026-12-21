@@ -114,16 +114,7 @@ async fn http_outcomes_and_duration_attributes_follow_transport_results() {
             assert!(!line.contains("error_type"));
         }
     }
-    let canceled = raw
-        .lines()
-        .find(|line| {
-            line.starts_with("http_server_request_duration_seconds_count{")
-                && line.contains("error_type=\"canceled\"")
-        })
-        .unwrap();
-    assert!(canceled.contains("http_request_method=\"_OTHER\""));
-    assert!(!canceled.contains("http_route="));
-    assert!(!canceled.contains("http_response_status_code="));
+    // Status 0 leaves the integer status label empty (absent from the export, distinct from 0).
     let unknown = raw
         .lines()
         .find(|line| {
@@ -134,6 +125,16 @@ async fn http_outcomes_and_duration_attributes_follow_transport_results() {
     assert!(!unknown.contains("http_route="));
     assert!(!unknown.contains("http_response_status_code="));
     assert!(!unknown.contains("error_type="));
+    let canceled = raw
+        .lines()
+        .find(|line| {
+            line.starts_with("http_server_request_duration_seconds_count{")
+                && line.contains("http_request_method=\"_OTHER\"")
+        })
+        .unwrap();
+    assert!(canceled.contains("error_type=\"canceled\""));
+    assert!(!canceled.contains("http_route="));
+    assert!(!canceled.contains("http_response_status_code="));
     assert_sample(
         &raw,
         "http_server_request_duration_seconds_sum",

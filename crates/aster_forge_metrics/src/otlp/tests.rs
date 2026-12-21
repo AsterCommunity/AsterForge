@@ -235,6 +235,45 @@ async fn http_status_attributes_are_integers_for_completed_and_failed_streams() 
     }
 }
 
+/// Equivalent spellings of an integer label (`"200"` and `"0200"`) resolve to one series:
+/// one exported attribute set holding the parsed value and both observations counted.
+#[cfg(feature = "backend-prometheus")]
+#[tokio::test]
+async fn equivalent_integer_label_spellings_share_one_series() {
+    use crate::{MetricsRecorder, StreamFailure};
+    let provider = crate::MetricsProvider::builder()
+        .with_prometheus()
+        .unwrap()
+        .build()
+        .unwrap();
+    let recorder = crate::InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
+    for status in ["200", "0200"] {
+        recorder.record_http_stream_failure(
+            "GET",
+            "https",
+            "/route",
+            status.parse().unwrap(),
+            0.125,
+            StreamFailure::Transport,
+        );
+    }
+    let raw = provider
+        .export_prometheus(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let lines: Vec<_> = raw
+        .lines()
+        .filter(|line| line.starts_with("http_server_request_duration_seconds_count{"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{raw}");
+    assert!(
+        lines[0].contains("http_response_status_code=\"200\""),
+        "{raw}"
+    );
+    assert!(lines[0].ends_with(" 2"), "{raw}");
+    provider.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
 #[tokio::test]
 async fn otlp_only_and_dual_readers_export_one_cumulative_schema() {
     for pull in [false, true] {

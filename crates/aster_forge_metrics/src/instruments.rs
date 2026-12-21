@@ -2,7 +2,7 @@
 
 use crate::{MetricDescriptor, MetricKind, MetricsLimits, provider::metric_name};
 use aster_forge_config::ConfigCoreError;
-use hashbrown::{Equivalent, HashMap};
+use hashbrown::HashMap;
 use opentelemetry::{
     KeyValue,
     metrics::{Counter, Histogram, Meter, UpDownCounter},
@@ -15,12 +15,9 @@ pub use bound::{
     BoundCounter, BoundGauge, BoundHistogram, BoundSnapshotCounter, BoundSnapshotUpDownCounter,
     BoundUpDownCounter,
 };
-use std::{
-    hash::{Hash, Hasher},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 /// Stable metric failure classifications. Built-in configuration diagnostics identify fields
@@ -175,19 +172,6 @@ impl std::fmt::Display for MetricConfigProblem {
 /// Result alias for metric operations; failures are typed [`MetricError`].
 pub type MetricResult<T> = std::result::Result<T, MetricError>;
 
-/// Borrow the caller's labels for cache lookup; allocate only for new series.
-struct BorrowedLabels<'a>(&'a [&'a str]);
-impl Hash for BorrowedLabels<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
-impl Equivalent<Vec<String>> for BorrowedLabels<'_> {
-    fn equivalent(&self, key: &Vec<String>) -> bool {
-        self.0.len() == key.len() && self.0.iter().zip(key).all(|(left, right)| *left == right)
-    }
-}
-
 enum Instrument {
     Counter(Counter<u64>),
     UpDownCounter(UpDownCounter<i64>),
@@ -275,6 +259,8 @@ impl Series {
 }
 struct HandleInner {
     descriptor: MetricDescriptor,
+    /// Per label, whether it is an integer label: the parsed-value keying a series uses.
+    integer_labels_flags: Box<[bool]>,
     instrument: Instrument,
     enabled: bool,
     closed: Arc<AtomicBool>,
@@ -391,9 +377,15 @@ impl MetricHandle {
                 })
             }
         };
+        let integer_labels_flags = descriptor
+            .labels
+            .iter()
+            .map(|label| descriptor.integer_labels.contains(label))
+            .collect();
         Self {
             inner: Arc::new(HandleInner {
                 descriptor,
+                integer_labels_flags,
                 instrument,
                 enabled,
                 closed,
@@ -420,43 +412,59 @@ impl MetricHandle {
     }
 
     fn series(&self, labels: &[&str]) -> MetricResult<Arc<Series>> {
-        if labels.len() != self.inner.descriptor.labels.len()
-            || labels
-                .iter()
-                .any(|label| label.len() > self.inner.limits.max_label_bytes)
-        {
+        if labels.len() != self.inner.descriptor.labels.len() {
             return Err(MetricError::InvalidLabels);
         }
-        let mut series = self.inner.series.lock();
-        if let Some(value) = series.get(&BorrowedLabels(labels)) {
-            return Ok(value.clone());
-        }
-        if series.len() >= self.inner.limits.max_series_per_instrument {
-            return Err(MetricError::SeriesLimit);
-        }
-        let attributes: Vec<KeyValue> = self
+        let mut normal = Vec::with_capacity(labels.len());
+        let mut attributes = Vec::with_capacity(labels.len());
+        for ((key, &label), integer) in self
             .inner
             .descriptor
             .labels
             .iter()
             .zip(labels)
-            .filter(|(_, value)| !value.is_empty())
-            .map(|(key, value)| {
-                if self.inner.descriptor.integer_labels.contains(key) {
+            .zip(self.inner.integer_labels_flags.iter().copied())
+        {
+            if integer {
+                // An integer label is keyed by its parsed value, so equivalent spellings
+                // (`"200"` and `"0200"`) resolve to the same series and export attributes;
+                // the byte cap bounds the spelling that is parsed. An empty label stays absent
+                // in the export, as for every other label, and is keyed by the empty spelling,
+                // never as a parsed zero.
+                if label.len() > self.inner.limits.max_label_bytes {
+                    return Err(MetricError::InvalidLabels);
+                }
+                if label.is_empty() {
+                    normal.push(String::new());
+                } else {
                     #[expect(
                         clippy::map_err_ignore,
                         reason = "a label that is no integer is `InvalidLabels` without its value \
                                   (R1)"
                     )]
-                    let value = value
+                    let parsed = label
                         .parse::<i64>()
                         .map_err(|_| MetricError::InvalidLabels)?;
-                    Ok(KeyValue::new(*key, value))
-                } else {
-                    Ok(KeyValue::new(*key, (*value).to_owned()))
+                    normal.push(parsed.to_string());
+                    attributes.push(KeyValue::new(*key, parsed));
                 }
-            })
-            .collect::<MetricResult<_>>()?;
+            } else {
+                if label.len() > self.inner.limits.max_label_bytes {
+                    return Err(MetricError::InvalidLabels);
+                }
+                normal.push((*label).to_owned());
+                if !label.is_empty() {
+                    attributes.push(KeyValue::new(*key, (*label).to_owned()));
+                }
+            }
+        }
+        let mut series = self.inner.series.lock();
+        if let Some(value) = series.get(&normal) {
+            return Ok(value.clone());
+        }
+        if series.len() >= self.inner.limits.max_series_per_instrument {
+            return Err(MetricError::SeriesLimit);
+        }
         #[expect(
             clippy::map_err_ignore,
             reason = "`try_update` fails with the unchanged count, not a cause"
@@ -484,10 +492,7 @@ impl MetricHandle {
             value: AtomicU64::new(0_f64.to_bits()),
             sampled: AtomicBool::new(false),
         });
-        series.insert(
-            labels.iter().map(|label| (*label).to_owned()).collect(),
-            value.clone(),
-        );
+        series.insert(normal, value.clone());
         Ok(value)
     }
 }

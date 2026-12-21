@@ -163,6 +163,74 @@ aster_forge_metrics::product_metrics! {
 #[derive(Clone)]
 pub struct RateLimitClientMetrics {
     metrics: Arc<RateLimitMetricSet>,
+    bound: Arc<RateLimitBoundSeries>,
+}
+
+/// The nine `(outcome, source)` pairs of a tier's decision counter, bound once per tier id the
+/// first time that tier records, so later decisions take no series-table lock.
+#[cfg(feature = "metrics")]
+struct RateLimitBoundSeries {
+    tiers: std::sync::RwLock<
+        std::collections::HashMap<String, [aster_forge_metrics::BoundCounter; 9]>,
+    >,
+}
+
+#[cfg(feature = "metrics")]
+impl RateLimitBoundSeries {
+    fn new() -> Self {
+        Self {
+            tiers: std::sync::RwLock::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn bind(metrics: &RateLimitMetricSet, tier: &str) -> [aster_forge_metrics::BoundCounter; 9] {
+        let bind = |outcome: &str, source: &str| metrics.decisions.bind(&[tier, outcome, source]);
+        [
+            bind("admitted", "process"),
+            bind("admitted", "shared"),
+            bind("admitted", "local_fallback"),
+            bind("limited", "process"),
+            bind("limited", "shared"),
+            bind("limited", "local_fallback"),
+            bind("refused", "process"),
+            bind("refused", "shared"),
+            bind("refused", "local_fallback"),
+        ]
+    }
+
+    fn record(&self, metrics: &RateLimitMetricSet, event: RateLimitEvent<'_>) {
+        let tier = event.tier().as_str();
+        let slot = Self::slot(event);
+        if let Ok(tiers) = self.tiers.read()
+            && let Some(counter) = tiers.get(tier).and_then(|handles| handles.get(slot))
+        {
+            counter.inc(1);
+            return;
+        }
+        let Ok(mut tiers) = self.tiers.write() else {
+            return;
+        };
+        let handles = tiers
+            .entry(tier.to_owned())
+            .or_insert_with(|| Self::bind(metrics, tier));
+        if let Some(counter) = handles.get(slot) {
+            counter.inc(1);
+        }
+    }
+
+    fn slot(event: RateLimitEvent<'_>) -> usize {
+        match (event.outcome(), event.source()) {
+            (RateLimitOutcome::Admitted, RateLimitSource::Process) => 0,
+            (RateLimitOutcome::Admitted, RateLimitSource::Shared) => 1,
+            (RateLimitOutcome::Admitted, RateLimitSource::LocalFallback) => 2,
+            (RateLimitOutcome::Limited, RateLimitSource::Process) => 3,
+            (RateLimitOutcome::Limited, RateLimitSource::Shared) => 4,
+            (RateLimitOutcome::Limited, RateLimitSource::LocalFallback) => 5,
+            (RateLimitOutcome::Refused, RateLimitSource::Process) => 6,
+            (RateLimitOutcome::Refused, RateLimitSource::Shared) => 7,
+            (RateLimitOutcome::Refused, RateLimitSource::LocalFallback) => 8,
+        }
+    }
 }
 
 #[cfg(feature = "metrics")]
@@ -176,8 +244,10 @@ impl RateLimitClientMetrics {
     pub fn new(
         provider: &aster_forge_metrics::MetricsProvider,
     ) -> aster_forge_metrics::MetricResult<Self> {
+        let metrics = Arc::new(RateLimitMetricSet::register(provider)?);
         Ok(Self {
-            metrics: Arc::new(RateLimitMetricSet::register(provider)?),
+            metrics,
+            bound: Arc::new(RateLimitBoundSeries::new()),
         })
     }
 }
@@ -194,13 +264,6 @@ impl std::fmt::Debug for RateLimitClientMetrics {
 #[cfg(feature = "metrics")]
 impl RateLimitMetricsRecorder for RateLimitClientMetrics {
     fn record(&self, event: RateLimitEvent<'_>) {
-        self.metrics
-            .decisions
-            .bind(&[
-                event.tier().as_str(),
-                event.outcome().as_str(),
-                event.source().as_str(),
-            ])
-            .inc(1);
+        self.bound.record(&self.metrics, event);
     }
 }

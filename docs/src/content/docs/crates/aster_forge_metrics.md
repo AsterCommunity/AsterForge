@@ -134,7 +134,7 @@ provider 的 clone 共享实例，创建第二个 provider 才有独立系列和
 | Gauge | `bind` → `BoundGauge::set`、`add` / `try_set`、`try_add` | 有限 `f64`；可升可降，set/add 按系列同步 |
 | Histogram | `bind` → `BoundHistogram::observe` / `try_observe` | 有限非负 `f64`；显式递增桶边界 |
 
-macro 中 labels 是有序 schema，`bind` 的值按相同顺序和数量传入。 默认属性为字符串；descriptor 或 macro 链式调用 `.with_integer_labels(&["http.response.status_code"])` 将指定 key 声明为整数类型，记录时解析为 i64，非法值拒绝且不占系列预算。整数 key 必须是 labels 的唯一子集；空值仍省略。OTLP 保留整数，Prometheus 将属性呈现为标签文本。subsystem 非空时 OTel 名为 `subsystem.name`；属性允许点分 key。Prometheus 自动转换下划线、单位和 Counter 后缀，公开 `descriptor.prometheus_name()` 供消费端验证。转换后属性、指标和 histogram 派生名冲突在整批注册时拒绝。
+macro 中 labels 是有序 schema，`bind` 的值按相同顺序和数量传入。 默认属性为字符串；descriptor 或 macro 链式调用 `.with_integer_labels(&["http.response.status_code"])` 将指定 key 声明为整数类型，记录时解析为 i64，非法值拒绝且不占系列预算；整数标签按解析后的值归并 series（`"200"` 与 `"0200"` 指向同一 series），空值仍省略并按缺失处理（不同于 0）。整数 key 必须是 labels 的唯一子集。OTLP 保留整数，Prometheus 将属性呈现为标签文本。subsystem 非空时 OTel 名为 `subsystem.name`；属性允许点分 key。Prometheus 自动转换下划线、单位和 Counter 后缀，公开 `descriptor.prometheus_name()` 供消费端验证。转换后属性、指标和 histogram 派生名冲突在整批注册时拒绝。
 
 | `MetricsLimits` 字段 | 默认值 | 构建时上限 |
 | --- | --- | --- |
