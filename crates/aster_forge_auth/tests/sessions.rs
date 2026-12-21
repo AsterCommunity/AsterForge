@@ -64,6 +64,8 @@ database_support::backend_tests! {
         bearer_and_browser_sessions_end_apart,
         a_restricted_account_gets_no_bearer_session,
         #[cfg(feature = "test-support")]
+        a_test_support_bearer_session_is_live,
+        #[cfg(feature = "test-support")]
         a_refresh_during_the_cleanup_survives_clock_skew,
         extras_go_with_their_session,
         the_count_is_what_live_accepts,
@@ -96,6 +98,8 @@ mod count;
 #[path = "sessions/store.rs"]
 mod store;
 
+#[cfg(feature = "test-support")]
+use bearer::a_test_support_bearer_session_is_live;
 use bearer::{
     a_bearer_session_is_live_until_it_ends, a_bearer_session_is_read_by_its_id,
     a_restricted_account_gets_no_bearer_session, a_rotation_replaces_the_token_once,
