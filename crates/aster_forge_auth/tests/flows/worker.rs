@@ -166,8 +166,10 @@ async fn one_entry_per_waiting_address() {
 }
 
 /// With the worker busy and the queue full, a request is refused as `Full`, and the first such
-/// answer of the episode logs one WARN.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// answer of the episode logs one WARN. One thread, so the worker's first poll takes both
+/// requests into its two slots before either delivery runs (and before the exact capacity is
+/// counted), whatever the scheduler would do with more threads.
+#[tokio::test]
 async fn a_full_queue_refuses_and_warns_once() {
     let (database, world) = sqlite_world().await;
     seed(&world.db, 1, "assumed", "active").await;
