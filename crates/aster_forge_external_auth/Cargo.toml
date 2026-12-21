@@ -16,8 +16,9 @@ publish = true
 # Protocol only: the provider drivers over L0 crates, no tables. `aster_forge_auth`'s `external`
 # feature holds the sign-in kernel and its tables.
 layer = "L1"
+same-layer-deps = ["aster_forge_oauth"]
 
-# An isolated downstream consumer keeps reqwest and aster_forge_crypto to the features it needs.
+# An isolated downstream consumer keeps reqwest and the protocol crate to the features it needs.
 [[package.metadata.aster-forge.test]]
 name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
@@ -79,33 +80,36 @@ features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm"]
 default = ["oidc", "oauth2"]
 openapi = ["dep:utoipa"]
 sea-orm = ["dep:sea-orm"]
-oidc = ["dep:aster_forge_http", "dep:aster_forge_validation", "dep:openidconnect", "dep:reqwest"]
-oauth2 = [
-    "dep:aster_forge_crypto",
+oidc = [
+    "oauth2",
     "dep:aster_forge_http",
+    "dep:aster_forge_oauth",
+    "aster_forge_oauth?/oidc",
     "dep:aster_forge_validation",
-    "dep:base64",
-    "dep:rand",
+    "dep:reqwest",
+]
+oauth2 = [
+    "dep:aster_forge_http",
+    "dep:aster_forge_oauth",
+    "aster_forge_oauth?/oauth2",
+    "dep:aster_forge_validation",
     "dep:reqwest",
 ]
 github = ["oauth2"]
 google = ["oidc"]
-microsoft = ["oidc", "dep:base64"]
+microsoft = ["oidc"]
 qq = ["oauth2"]
 
 [dependencies]
-aster_forge_crypto = { workspace = true, features = ["sha256"], optional = true }
 aster_forge_http = { workspace = true, features = ["json"], optional = true }
 # Decision events at DEBUG (#294); no output selected.
 aster_forge_logging.workspace = true
+aster_forge_oauth = { workspace = true, optional = true }
 # `TlsNotCompiled`, for an https provider endpoint in a build without an HTTP TLS backend.
 aster_forge_tls.workspace = true
 aster_forge_utils = { workspace = true }
 aster_forge_validation = { workspace = true, optional = true }
 async-trait.workspace = true
-base64 = { workspace = true, optional = true }
-openidconnect = { workspace = true, optional = true }
-rand = { workspace = true, optional = true }
 # Deliberately no TLS feature here: the product selects the backend on aster_forge_http.
 reqwest = { workspace = true, default-features = false, features = ["json"], optional = true }
 sea-orm = { workspace = true, optional = true }
@@ -118,8 +122,10 @@ url.workspace = true
 [dev-dependencies]
 # `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
 actix-web = { workspace = true, features = ["macros"] }
-# The ID token claims' times in the profile tests.
-chrono.workspace = true
+base64.workspace = true
+http.workspace = true
+# Signing fixtures only in unit tests; production code can only verify through the facade.
+aster_forge_crypto = { workspace = true, features = ["test-support"] }
 # The token-reply tests' clock.
 aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }

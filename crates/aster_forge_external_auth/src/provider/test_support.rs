@@ -2,6 +2,93 @@
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
+#[cfg(feature = "oidc")]
+pub(super) fn signing_key(seed: u8) -> aster_forge_crypto::SignatureTestKey {
+    aster_forge_crypto::SignatureTestKey::ed25519_from_seed([seed; 32]).unwrap()
+}
+
+#[cfg(feature = "oidc")]
+pub(super) fn public_jwk(
+    key: &aster_forge_crypto::SignatureTestKey,
+    kid: &str,
+    algorithm: Option<&str>,
+) -> serde_json::Value {
+    use aster_forge_crypto::SignaturePublicKey;
+    use base64::Engine as _;
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let mut jwk = match key.public_key() {
+        SignaturePublicKey::Rsa { modulus, exponent } => serde_json::json!({
+            "kty": "RSA",
+            "n": encode(modulus),
+            "e": encode(exponent),
+        }),
+        SignaturePublicKey::P256 { x, y } => serde_json::json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "x": encode(x),
+            "y": encode(y),
+        }),
+        SignaturePublicKey::P384 { x, y } => serde_json::json!({
+            "kty": "EC",
+            "crv": "P-384",
+            "x": encode(x),
+            "y": encode(y),
+        }),
+        SignaturePublicKey::Ed25519(public) => serde_json::json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": encode(public),
+        }),
+    };
+    let object = jwk.as_object_mut().unwrap();
+    object.insert("kid".to_owned(), serde_json::Value::String(kid.to_owned()));
+    object.insert(
+        "use".to_owned(),
+        serde_json::Value::String("sig".to_owned()),
+    );
+    if let Some(algorithm) = algorithm {
+        object.insert(
+            "alg".to_owned(),
+            serde_json::Value::String(algorithm.to_owned()),
+        );
+    }
+    jwk
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "test call sites build JSON claims inline; the helper only serializes them"
+)]
+#[cfg(feature = "oidc")]
+pub(super) fn signed_token(
+    key: &aster_forge_crypto::SignatureTestKey,
+    kid: &str,
+    claims: serde_json::Value,
+) -> String {
+    use base64::Engine as _;
+    let header = serde_json::json!({
+        "alg": key.algorithm().jose_name(),
+        "kid": kid,
+        "typ": "JWT",
+    });
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let message = format!(
+        "{}.{}",
+        encode(header.to_string().as_bytes()),
+        encode(claims.to_string().as_bytes())
+    );
+    let signature = key.sign(message.as_bytes()).unwrap();
+    format!("{message}.{}", encode(&signature))
+}
+
+#[cfg(feature = "oidc")]
+pub(super) fn current_unix_seconds() -> i64 {
+    aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))
+        .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
+        .unwrap()
+        .timestamp()
+}
+
 /// Accept a request without responding and verify the injected deadline, always joining cleanup.
 pub(super) async fn assert_injected_timeout(client: aster_forge_http::HttpClient) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -73,7 +160,7 @@ pub(crate) fn tests_for_transport_config() -> crate::provider::ExternalAuthProvi
 
 /// [`tests_for_transport_config`] whose issuer is `issuer`, reached through the test product's
 /// client without a proxy.
-#[cfg(feature = "oidc")]
+#[cfg(feature = "microsoft")]
 pub(super) fn loopback_provider(issuer: String) -> crate::provider::ExternalAuthProviderConfig {
     let mut provider = tests_for_transport_config();
     provider.issuer_url = Some(issuer);
@@ -82,7 +169,7 @@ pub(super) fn loopback_provider(issuer: String) -> crate::provider::ExternalAuth
 }
 
 /// The problem of a discovery failure; any other error fails the test.
-#[cfg(feature = "oidc")]
+#[cfg(feature = "microsoft")]
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "test code: any other error fails the test"

@@ -6,23 +6,25 @@
     reason = "test code: a panic fails the test"
 )]
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use actix_web::http::StatusCode;
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_logging::test_support::CapturedLogs;
-use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use openidconnect::PrivateSigningKey as _;
-use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm};
+#[cfg(feature = "google")]
+use aster_forge_oauth::oidc::OidcRuntime;
+#[cfg(feature = "google")]
+use aster_forge_utils::time::SystemClock;
 use serde_json::json;
+use std::collections::HashMap;
+#[cfg(feature = "google")]
+use std::sync::Arc;
 
 use super::endpoint::{RESPONSE_MAX_BYTES, Replies, rfc_problem};
 use super::oauth2::{OAuth2ProviderDriver, fetch_userinfo, oauth2_http_client};
 use super::oidc::OidcProviderDriver;
-use super::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, http_builder, serve_once};
+use super::test_support::{
+    INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, current_unix_seconds, http_builder, public_jwk,
+    serve_once, signed_token, signing_key,
+};
 use crate::ProviderFailureClass::{Invalid, Refused, Unavailable};
 use crate::{
     ExternalAuthError, OAuth2ErrorCode, ProviderFailure, ProviderFailureClass, ProviderProblem,
@@ -32,30 +34,11 @@ use crate::{
 };
 
 const REDIRECT_URI: &str = "http://localhost/callback";
-
-/// The provider's key, or another one with the same key ID.
-fn signing_key(seed: u8) -> CoreEdDsaPrivateSigningKey {
-    // An Ed25519 PKCS #8 document is this prefix and the 32-byte seed.
-    let mut der = vec![
-        0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
-    ];
-    der.extend([seed; 32]);
-    let label = "PRIVATE KEY";
-    let pem = format!(
-        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-        STANDARD.encode(der)
-    );
-    let kid = openidconnect::JsonWebKeyId::new("key".to_string());
-    CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(kid)).unwrap()
-}
+const VERIFIER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// An ID token for the test client, signed by `key`.
-fn id_token(key: &CoreEdDsaPrivateSigningKey, issuer: &str, nonce: &str) -> String {
-    // The verifier reads the system clock, so a fixed time would expire.
-    let now = Clock::new(Arc::new(aster_forge_utils::time::SystemClock))
-        .now_unlocked(WaitBound::NoLock)
-        .unwrap()
-        .timestamp();
+fn id_token(key: &aster_forge_crypto::SignatureTestKey, issuer: &str, nonce: &str) -> String {
+    let now = current_unix_seconds();
     let claims = json!({
         "iss": issuer,
         "sub": "subject",
@@ -64,16 +47,7 @@ fn id_token(key: &CoreEdDsaPrivateSigningKey, issuer: &str, nonce: &str) -> Stri
         "exp": now + 300,
         "nonce": nonce,
     });
-    let header = json!({ "alg": "EdDSA", "kid": "key" });
-    let message = format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(header.to_string()),
-        URL_SAFE_NO_PAD.encode(claims.to_string())
-    );
-    let signature = key
-        .sign(&CoreJwsSigningAlgorithm::EdDsa, message.as_bytes())
-        .unwrap();
-    format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+    signed_token(key, "key", claims)
 }
 
 /// The issuer whose path names the token reply: `/{status}/{body}`.
@@ -92,7 +66,7 @@ async fn token(
     let field = |name: &str| form.get(name).map(String::as_str);
     assert_eq!(field("grant_type"), Some("authorization_code"));
     assert_eq!(field("code"), Some("canary-code"));
-    assert_eq!(field("code_verifier"), Some("canary-verifier"));
+    assert_eq!(field("code_verifier"), Some(VERIFIER));
     assert_eq!(field("redirect_uri"), Some(REDIRECT_URI));
 
     let issuer = issuer(&request, &path);
@@ -142,7 +116,9 @@ async fn discovery(request: HttpRequest, path: web::Path<(u16, String)>) -> Http
 }
 
 async fn jwks() -> HttpResponse {
-    HttpResponse::Ok().json(json!({ "keys": [signing_key(1).as_verification_key()] }))
+    HttpResponse::Ok().json(json!({
+        "keys": [public_jwk(&signing_key(1), "key", Some("EdDSA"))]
+    }))
 }
 
 /// Starts the provider and returns its origin.
@@ -203,7 +179,7 @@ fn callback() -> ExternalAuthCallback {
     ExternalAuthCallback {
         code: "canary-code".to_string(),
         nonce: Some("nonce".to_string()),
-        pkce_verifier: Some("canary-verifier".to_string()),
+        pkce_verifier: Some(VERIFIER.to_string()),
         redirect_uri: REDIRECT_URI.to_string(),
     }
 }
@@ -363,7 +339,12 @@ async fn google_reads_invalid_request_without_a_client_secret_as_misconfigured()
     ] {
         let mut provider = provider(&origin, &client, 400, "invalid_request");
         provider.client_secret = secret.map(str::to_string);
-        let google = unrendered(super::google::exchange_google(&provider, callback())).await;
+        let google = unrendered(super::google::exchange_google_with_runtime(
+            &provider,
+            callback(),
+            Arc::new(OidcRuntime::new(Arc::new(SystemClock))),
+        ))
+        .await;
         let failure = provider_failure(google);
         assert_eq!(failure.step(), ProviderStep::TokenExchange);
         assert_eq!(
@@ -377,8 +358,14 @@ async fn google_reads_invalid_request_without_a_client_secret_as_misconfigured()
     // Any other code is read by RFC 6749.
     let mut provider = provider(&origin, &client, 400, "invalid_grant");
     provider.client_secret = None;
-    let failure =
-        provider_failure(unrendered(super::google::exchange_google(&provider, callback())).await);
+    let failure = provider_failure(
+        unrendered(super::google::exchange_google_with_runtime(
+            &provider,
+            callback(),
+            Arc::new(OidcRuntime::new(Arc::new(SystemClock))),
+        ))
+        .await,
+    );
     assert_eq!(failure.class(), Refused);
     handle.stop(true).await;
 }
@@ -418,7 +405,7 @@ async fn oidc_accepts_only_a_200_json_reply_with_a_verified_id_token() {
 
 /// A response as reqwest returns it, with an optional `WWW-Authenticate`.
 fn response(status: u16, challenge: Option<&str>, body: impl Into<Vec<u8>>) -> reqwest::Response {
-    let mut response = openidconnect::http::Response::builder().status(status);
+    let mut response = http::Response::builder().status(status);
     if let Some(challenge) = challenge {
         response = response.header("WWW-Authenticate", challenge);
     }

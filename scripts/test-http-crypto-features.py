@@ -16,7 +16,15 @@ ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(R
 HTTP_TLS = ["rustls-aws-lc-rs", "native-tls", "native-tls-vendored"]
 HTTP_NON_TLS = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy"]
 HTTP = HTTP_NON_TLS + HTTP_TLS
-CRYPTO = ["password", "sha256", "hmac", "master-key", "secret-envelope-format", "secret-envelope"]
+CRYPTO_BASE = [
+    "password",
+    "sha256",
+    "hmac",
+    "master-key",
+    "secret-envelope-format",
+    "secret-envelope",
+]
+CRYPTO = CRYPTO_BASE + ["sha384", "random", "signature"]
 
 
 def cargo(path, args, features=(), failure=None):
@@ -286,20 +294,26 @@ def crypto_consumers(base):
     for selected in [[], *[[f] for f in CRYPTO], CRYPTO]:
         cargo(crypto, ["run"], selected)
         print(f"PASS crypto: {','.join(selected) or 'none'}", flush=True)
-    for mask in range(1 << len(CRYPTO)):
-        selected = [feature for index, feature in enumerate(CRYPTO) if mask & (1 << index)]
+    for mask in range(1 << len(CRYPTO_BASE)):
+        selected = [feature for index, feature in enumerate(CRYPTO_BASE) if mask & (1 << index)]
         cargo(crypto, ["run"], selected)
-    print(f"PASS crypto: all {1 << len(CRYPTO)} feature combinations", flush=True)
+    print(f"PASS crypto: all {1 << len(CRYPTO_BASE)} legacy-envelope feature combinations", flush=True)
     for feature, absent in [
         ("password", {"aes-gcm", "hkdf", "hmac", "sha1", "sha2"}),
         ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac", "sha1"}),
         ("hmac", {"argon2", "aes-gcm", "hkdf", "rand"}),
+        ("sha384", {"argon2", "aes-gcm", "base64", "hkdf", "hmac", "rand"}),
+        ("random", {"argon2", "aes-gcm", "aws-lc-rs", "base64", "sha2"}),
+        ("signature", {"argon2", "aes-gcm", "base64", "hmac", "rand", "sha2"}),
         ("master-key", {"argon2", "aes-gcm", "base64", "sha1"}),
         ("secret-envelope-format", {"argon2", "aes-gcm", "hkdf", "hmac", "rand", "sha1", "sha2", "zeroize"}),
         ("secret-envelope", {"argon2", "sha1"}),
     ]:
         deps = resolved(crypto, [feature])
         assert not absent & deps.keys(), (feature, absent & deps.keys())
+    assert "getrandom" in resolved(crypto, ["random"])
+    assert "aws-lc-rs" in resolved(crypto, ["signature"])
+    assert "sha2" in resolved(crypto, ["sha384"])
     for function, args in [
         ("sha256_hex", 'b"test"'),
         ("hash_password", '"test"'),
@@ -314,6 +328,9 @@ def crypto_consumers(base):
         )
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::TokenHash::of("t")', "TokenHash")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::Sha256Hasher::new()", "Sha256Hasher")
+    negative(crypto, crypto_source, "let _ = aster_forge_crypto::Sha384Hasher::new()", "Sha384Hasher")
+    negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SignatureAlgorithm::Rs256', "SignatureAlgorithm")
+    negative(crypto, crypto_source, "let _ = aster_forge_crypto::fill_random(&mut [0; 1])", "fill_random")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::HmacSha256Key::new(&[0; 32])", "HmacSha256Key")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
@@ -340,13 +357,12 @@ aster_forge_external_auth = {{ path = {json.dumps(str(ROOT / "crates/aster_forge
     assert not {"__tls", "__rustls", "native-tls"} & external_deps["reqwest"], external_deps["reqwest"]
     # aster_forge_tls is there for its shared error only, with no provider, and rustls is absent.
     assert not {"aws-lc-rs", "ring"} & external_deps.get("aster_forge_tls", set()), external_deps["aster_forge_tls"]
-    assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & external_deps.keys(), external_deps.keys()
+    assert not {"rustls", "native-tls", "ring"} & external_deps.keys(), external_deps.keys()
+    assert "aws-lc-rs" in external_deps, "OIDC signature verification must use the AWS-LC facade"
     assert (
         not {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy"} & external_deps["reqwest"]
     ), external_deps["reqwest"]
-    assert (
-        external_deps["aster_forge_crypto"] <= {"sha256", "default"} and "sha256" in external_deps["aster_forge_crypto"]
-    ), external_deps["aster_forge_crypto"]
+    assert {"oauth2", "oidc"} <= external_deps["aster_forge_oauth"], external_deps["aster_forge_oauth"]
 
 
 def metrics_consumer(base):

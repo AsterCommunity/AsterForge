@@ -3,7 +3,10 @@
 //! Google sign-in is implemented as a fixed-issuer wrapper around the generic OIDC driver. The
 //! wrapper prevents manual endpoint drift; mock servers exercise the generic OIDC driver.
 
+use aster_forge_oauth::oidc::{ExactIssuer, IssuerPolicy, OidcRuntime};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 use async_trait::async_trait;
+use std::sync::Arc;
 
 use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ProviderProblem, Result};
@@ -25,14 +28,35 @@ const GOOGLE_ISSUER_URL: &str = "https://accounts.google.com";
 const GOOGLE_DEFAULT_SCOPES: &str = "openid profile email";
 
 /// Dedicated Google sign-in provider backed by the generic OIDC driver.
-#[derive(Default)]
-pub struct GoogleProviderDriver;
+pub struct GoogleProviderDriver {
+    runtime: Arc<OidcRuntime>,
+}
+
+impl Default for GoogleProviderDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl GoogleProviderDriver {
     /// Creates a Google provider driver with the fixed Google Accounts issuer.
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::new_with_time_source(Arc::new(SystemClock))
+    }
+
+    /// Creates a Google driver over the product's shared time source.
+    #[must_use]
+    pub fn new_with_time_source(time_source: Arc<dyn TimeSource>) -> Self {
+        Self {
+            runtime: Arc::new(OidcRuntime::new(time_source)),
+        }
+    }
+
+    /// Creates a Google driver sharing protocol runtime state.
+    #[must_use]
+    pub fn with_runtime(runtime: Arc<OidcRuntime>) -> Self {
+        Self { runtime }
     }
 }
 
@@ -65,7 +89,7 @@ impl ExternalAuthProviderDriver for GoogleProviderDriver {
         provider: &ExternalAuthProviderConfig,
         redirect_uri: &str,
     ) -> Result<ExternalAuthAuthorizationStart> {
-        OidcProviderDriver::new()
+        OidcProviderDriver::with_runtime(Arc::clone(&self.runtime))
             .start_authorization(&google_oidc_config(provider), redirect_uri)
             .await
     }
@@ -75,14 +99,19 @@ impl ExternalAuthProviderDriver for GoogleProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        exchange_google(&google_oidc_config(provider), callback).await
+        exchange_google_with_runtime(
+            &google_oidc_config(provider),
+            callback,
+            Arc::clone(&self.runtime),
+        )
+        .await
     }
 
     async fn test_provider(
         &self,
         provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderTestResult> {
-        let mut result = OidcProviderDriver::new()
+        let mut result = OidcProviderDriver::with_runtime(Arc::clone(&self.runtime))
             .test_provider(&google_oidc_config(provider))
             .await?;
         result.provider = self.descriptor().display_name.to_string();
@@ -91,11 +120,13 @@ impl ExternalAuthProviderDriver for GoogleProviderDriver {
 }
 
 /// The sign-in against `provider`, already set to Google's issuer.
-pub(super) async fn exchange_google(
+pub(super) async fn exchange_google_with_runtime(
     provider: &ExternalAuthProviderConfig,
     callback: ExternalAuthCallback,
+    runtime: Arc<OidcRuntime>,
 ) -> Result<ExternalAuthProfile> {
-    exchange_profile(provider, callback, google_problem).await
+    let policy: Arc<dyn IssuerPolicy> = Arc::new(ExactIssuer);
+    exchange_profile(provider, callback, google_problem, runtime, policy, None).await
 }
 
 /// How Google's replies read. Google answers a web client's exchange without a client secret with

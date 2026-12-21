@@ -4,7 +4,7 @@ title: "aster_forge_external_auth"
 
 > API 参考：[docs.rs/aster_forge_external_auth](https://docs.rs/aster_forge_external_auth)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_external_auth` 提供外部认证 provider 的共享驱动、注册表、配置解析和协议类型。它负责 OAuth2/OIDC 连接器机制，不负责产品内的账号绑定、用户创建或权限策略。
+`aster_forge_external_auth` 提供外部认证 provider 的共享驱动、注册表、配置解析和协议类型。OAuth2/OIDC 的通用请求、Discovery、JWKS 与类型化 ID Token 验证由 [`aster_forge_oauth`](../aster_forge_oauth/) 拥有；本 crate 保留 Provider Kind、固定端点、Google/Microsoft 策略、Profile 和产品可见的错误分类。
 
 ## 适用场景
 

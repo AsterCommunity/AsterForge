@@ -1,0 +1,57 @@
+[package]
+name = "aster_forge_oauth-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+aster_forge_oauth = { path = "..", default-features = false, features = ["testing"] }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "jwt_token"
+path = "fuzz_targets/jwt_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jose_header"
+path = "fuzz_targets/jose_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwks"
+path = "fuzz_targets/jwks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwk"
+path = "fuzz_targets/jwk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "discovery"
+path = "fuzz_targets/discovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_response"
+path = "fuzz_targets/token_response.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

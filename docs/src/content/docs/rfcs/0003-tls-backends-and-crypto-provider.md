@@ -121,6 +121,8 @@ use ring as _;              // 两个 `ring` 同时存在 → E0659（名称歧�
 
 `aster_forge_auth` 的 JWT 签名和验签由 `aster_forge_crypto` 的 HMAC 提供。这里的规则只约束 rustls。
 
+2026-12-22（#465）补充非对称验签边界：OAuth/OIDC ID Token 的 RS256、PS256、ES256、ES384 与 EdDSA（仅 Ed25519）统一由 `aster_forge_crypto` 的受控 facade 调用 aws-lc-rs；`aster_forge_oauth` 及其他 crate 不直接依赖 aws-lc-rs、RSA、ECDSA 或 Ed25519 实现。这条密码学依赖与 rustls 的 TLS provider 选择相互独立：即使 HTTP 驱动选 native-tls，OIDC 验签仍使用 aws-lc-rs。它不会启用 rustls、ring 或新的 TLS 后端。
+
 等 redis-rs 可以接收调用方构造的 rustls 配置以后（redis-rs#2601，跟踪 #249），再评估是否还需要依赖进程默认值。
 
 ## 数据库后端（#293）

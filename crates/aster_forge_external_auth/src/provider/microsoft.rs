@@ -5,17 +5,13 @@
 //! appropriate, and validates token issuers against the configured tenant policy.
 
 use crate::flow::EmailVerification;
+use aster_forge_oauth::oidc::{IssuerPolicy, OidcRuntime, VerifiedIdToken};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 use async_trait::async_trait;
-use openidconnect::core::{
-    CoreClient, CoreIdTokenVerifier, CoreJsonWebKeySet, CoreProviderMetadata,
-};
-use openidconnect::{ClientId, IssuerUrl, Nonce};
+use std::sync::Arc;
 
 use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind, MicrosoftTenantId};
-use crate::{
-    ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
-    Result,
-};
+use crate::{ExternalAuthError, ExternalAuthFieldProblem, ProviderProblem, ProviderStep, Result};
 use crate::{
     flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
     provider::{
@@ -25,12 +21,8 @@ use crate::{
 };
 use aster_forge_utils::net::is_loopback_host;
 
-use super::endpoint::{ErrorReply, read_body, request_failed, rfc_problem};
-use super::oidc::{
-    OidcClient, discovery_failed, exchange_code, id_token_rejected, oidc_http_client,
-    profile_from_id_token, redirect_url, start_authorization_with_oidc_client,
-    stored_nonce_and_verifier, stored_redirect_uri,
-};
+use super::endpoint::{ErrorReply, rfc_problem};
+use super::oidc::{exchange_verified, oidc_client, profile_from_id_token, protocol_error};
 
 const MICROSOFT_DEFAULT_TENANT: &str = "common";
 const MICROSOFT_LOGIN_HOST: &str = "login.microsoftonline.com";
@@ -40,15 +32,36 @@ const MICROSOFT_ACCOUNT_TENANT_ID: &str = "9188040d-6c67-4c5b-b112-36a304b66dad"
 const MICROSOFT_TENANT_ID_LEN: usize = 36;
 const MICROSOFT_TENANT_ID_HYPHEN_POSITIONS: [usize; 4] = [8, 13, 18, 23];
 
-/// Dedicated Microsoft sign-in provider backed by the generic OIDC driver.
-#[derive(Default)]
-pub struct MicrosoftProviderDriver;
+/// Dedicated Microsoft sign-in provider backed by the generic OIDC engine.
+pub struct MicrosoftProviderDriver {
+    runtime: Arc<OidcRuntime>,
+}
+
+impl Default for MicrosoftProviderDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl MicrosoftProviderDriver {
     /// Creates a Microsoft provider driver with fixed Microsoft OIDC defaults.
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::new_with_time_source(Arc::new(SystemClock))
+    }
+
+    /// Creates a Microsoft driver over the product's shared time source.
+    #[must_use]
+    pub fn new_with_time_source(time_source: Arc<dyn TimeSource>) -> Self {
+        Self {
+            runtime: Arc::new(OidcRuntime::new(time_source)),
+        }
+    }
+
+    /// Creates a Microsoft driver sharing protocol runtime state.
+    #[must_use]
+    pub fn with_runtime(runtime: Arc<OidcRuntime>) -> Self {
+        Self { runtime }
     }
 }
 
@@ -82,8 +95,18 @@ impl ExternalAuthProviderDriver for MicrosoftProviderDriver {
         redirect_uri: &str,
     ) -> Result<ExternalAuthAuthorizationStart> {
         let provider = microsoft_oidc_config(provider)?;
-        let client = build_microsoft_client(&provider, redirect_uri).await?;
-        Ok(start_authorization_with_oidc_client(&provider, &client))
+        let policy: Arc<dyn IssuerPolicy> = Arc::new(MicrosoftIssuerPolicy);
+        let client = oidc_client(&provider, Arc::clone(&self.runtime), policy, None)?;
+        let metadata = client.discover().await.map_err(protocol_error)?;
+        let start = client
+            .start_authorization(&metadata, redirect_uri)
+            .map_err(protocol_error)?;
+        Ok(ExternalAuthAuthorizationStart {
+            authorization_url: start.authorization_url().to_owned(),
+            state: start.state().to_owned(),
+            nonce: Some(start.nonce().to_owned()),
+            pkce_verifier: Some(start.pkce_verifier().to_owned()),
+        })
     }
 
     async fn exchange_callback(
@@ -91,14 +114,19 @@ impl ExternalAuthProviderDriver for MicrosoftProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        exchange_microsoft_callback(&microsoft_oidc_config(provider)?, callback).await
+        exchange_microsoft_callback(
+            &microsoft_oidc_config(provider)?,
+            callback,
+            Arc::clone(&self.runtime),
+        )
+        .await
     }
 
     async fn test_provider(
         &self,
         provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderTestResult> {
-        test_microsoft_provider(&microsoft_oidc_config(provider)?).await
+        test_microsoft_provider(&microsoft_oidc_config(provider)?, Arc::clone(&self.runtime)).await
     }
 }
 
@@ -212,72 +240,17 @@ fn microsoft_effective_issuer_url(provider: &ExternalAuthProviderConfig) -> Resu
 async fn exchange_microsoft_callback(
     provider: &ExternalAuthProviderConfig,
     callback: ExternalAuthCallback,
+    runtime: Arc<OidcRuntime>,
 ) -> Result<ExternalAuthProfile> {
     let result = async {
-        let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
-        // The stored redirect URI is checked as stored state before it builds the client.
-        let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
-        let metadata = discover_microsoft_provider(provider).await?;
-        let client =
-            build_client_from_metadata(provider, &callback.redirect_uri, metadata.clone())?;
-        let token_response = exchange_code(
-            provider,
-            &client,
-            callback.code,
-            pkce_verifier,
-            redirect_uri,
-            microsoft_problem,
-        )
-        .await?;
-
-        let id_token =
-            token_response
-                .extra_fields()
-                .id_token()
-                .ok_or(ExternalAuthError::provider(
-                    ProviderStep::TokenExchange,
-                    ProviderProblem::MissingField { field: "id_token" },
-                ))?;
-        let verifier = CoreIdTokenVerifier::new_public_client(
-            ClientId::new(provider.client_id.clone()),
-            IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
-                ExternalAuthError::invalid(
-                    "issuer_url",
-                    ExternalAuthFieldProblem::NotUrl(error.into()),
-                )
-            })?,
-            metadata.jwks().clone(),
-        )
-        .require_issuer_match(false)
-        // Match the generic OIDC path: accept the signing algorithms the provider's
-        // discovery metadata advertises instead of openidconnect's RS256-only default.
-        .set_allowed_algs(
-            metadata
-                .id_token_signing_alg_values_supported()
-                .iter()
-                .cloned(),
-        );
-        let nonce = Nonce::new(nonce);
-        let claims = id_token
-            .claims(&verifier, &nonce)
-            .map_err(id_token_rejected)?;
-        let mut profile = profile_from_id_token(claims)?;
+        let policy: Arc<dyn IssuerPolicy> = Arc::new(MicrosoftIssuerPolicy);
+        let verified =
+            exchange_verified(provider, callback, microsoft_problem, runtime, policy).await?;
+        let mut profile = profile_from_id_token(&verified)?;
         apply_microsoft_profile_overrides(&mut profile);
-        validate_microsoft_token_issuer(
-            provider.require_issuer_url()?,
-            &profile.identity_namespace,
-            ProviderStep::IdToken,
-        )?;
-        // `Display` of the verified token emits the signing input it was verified over
-        // (openidconnect 4.1 `JsonWebToken::serialize`: `{signing_input}.{signature}`), so the
-        // payload read here is the verified one.
-        let payload = verified_payload(&id_token.to_string());
-        profile.tenant = payload
-            .as_ref()
-            .and_then(|payload| token_tenant(payload, &profile.identity_namespace));
-        profile.domain_owner_verified = payload.as_ref().is_some_and(|payload| {
-            member_with_verified_domain(payload, &profile.identity_namespace)
-        });
+        profile.tenant = token_tenant(&verified, &profile.identity_namespace);
+        profile.domain_owner_verified =
+            member_with_verified_domain(&verified, &profile.identity_namespace);
         Ok(profile)
     }
     .await;
@@ -313,22 +286,10 @@ fn apply_microsoft_profile_overrides(profile: &mut ExternalAuthProfile) {
     profile.email_verification = EmailVerification::Unverified;
 }
 
-/// The payload of a compact JWT whose signature, issuer, audience and nonce were checked; `None`
-/// when it doesn't decode.
-fn verified_payload(token: &str) -> Option<serde_json::Value> {
-    use base64::Engine as _;
-    let payload = token.split('.').nth(1).and_then(|payload| {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(payload)
-            .ok()
-    })?;
-    serde_json::from_slice(&payload).ok()
-}
-
 /// The tenant that issued a verified token (`payload`): its `tid`, when it is a tenant ID equal to
 /// the tenant of the token's (checked) `issuer`; `None` otherwise.
-fn token_tenant(payload: &serde_json::Value, issuer: &str) -> Option<MicrosoftTenantId> {
-    let tid = MicrosoftTenantId::parse(payload.get("tid")?.as_str()?)?;
+fn token_tenant(claims: &VerifiedIdToken, issuer: &str) -> Option<MicrosoftTenantId> {
+    let tid = MicrosoftTenantId::parse(claims.claim("tid")?.as_str()?)?;
     let issued_by = microsoft_tenant_from_issuer_string(issuer).ok()?;
     (issued_by == tid.as_str()).then_some(tid)
 }
@@ -337,14 +298,38 @@ fn token_tenant(payload: &serde_json::Value, issuer: &str) -> Option<MicrosoftTe
 /// the address's domain verified by that tenant. A B2B guest is homed elsewhere: an `idp` claim
 /// other than the issuer, or `acct` other than 0. The domain: Microsoft's `xms_edov` optional
 /// claim (email domain owner verified), `true` only; absent or anything else fails closed.
-fn member_with_verified_domain(payload: &serde_json::Value, issuer: &str) -> bool {
-    let member = payload
-        .get("idp")
+fn member_with_verified_domain(claims: &VerifiedIdToken, issuer: &str) -> bool {
+    let member = claims
+        .claim("idp")
         .is_none_or(|idp| idp.as_str() == Some(issuer))
-        && payload
-            .get("acct")
+        && claims
+            .claim("acct")
             .is_none_or(|acct| acct.as_i64() == Some(0));
-    member && payload.get("xms_edov") == Some(&serde_json::Value::Bool(true))
+    member
+        && claims
+            .claim("xms_edov")
+            .is_some_and(|value| value.as_bool() == Some(true))
+}
+
+/// Microsoft-only issuer policy. The generic OIDC engine always uses byte-exact matching.
+struct MicrosoftIssuerPolicy;
+
+impl IssuerPolicy for MicrosoftIssuerPolicy {
+    fn accepts_id_token(&self, expected: &str, actual: &str) -> bool {
+        validate_microsoft_token_issuer(expected, actual, ProviderStep::IdToken).is_ok()
+    }
+
+    fn accepts_discovery(&self, expected: &str, actual: &str) -> bool {
+        if expected == actual {
+            return true;
+        }
+        if expected.starts_with("https://login.microsoftonline.com/")
+            && actual == microsoft_issuer_url_for_tenant("{tenantid}")
+        {
+            return validate_microsoft_discovery_issuer(expected, actual).is_ok();
+        }
+        self.accepts_id_token(expected, actual)
+    }
 }
 
 /// The tenant a Microsoft provider's policy trusts for its authoritative domains
@@ -394,25 +379,21 @@ impl MicrosoftTenantId {
 
 async fn test_microsoft_provider(
     provider: &ExternalAuthProviderConfig,
+    runtime: Arc<OidcRuntime>,
 ) -> Result<ExternalAuthProviderTestResult> {
-    let metadata = discover_microsoft_provider(provider).await?;
-    let token_endpoint = metadata
-        .token_endpoint()
-        .ok_or(ExternalAuthError::provider(
-            ProviderStep::Discovery,
-            ProviderProblem::MissingField {
-                field: "token_endpoint",
-            },
-        ))?;
-    let jwks_key_count = metadata.jwks().keys().len();
+    let policy: Arc<dyn IssuerPolicy> = Arc::new(MicrosoftIssuerPolicy);
+    let client = oidc_client(provider, runtime, policy, None)?;
+    let metadata = client.discover().await.map_err(protocol_error)?;
+    let jwks_key_count = client
+        .jwks_key_count(&metadata)
+        .await
+        .map_err(protocol_error)?;
     Ok(ExternalAuthProviderTestResult {
         provider: "Microsoft".to_string(),
-        issuer: Some(metadata.issuer().as_str().to_string()),
-        authorization_endpoint: Some(metadata.authorization_endpoint().as_str().to_string()),
-        token_endpoint: Some(token_endpoint.as_str().to_string()),
-        userinfo_endpoint: metadata
-            .userinfo_endpoint()
-            .map(|url| url.as_str().to_string()),
+        issuer: Some(metadata.issuer().to_owned()),
+        authorization_endpoint: Some(metadata.authorization_endpoint().to_owned()),
+        token_endpoint: Some(metadata.token_endpoint().to_owned()),
+        userinfo_endpoint: metadata.userinfo_endpoint().map(str::to_owned),
         jwks_key_count: Some(jwks_key_count),
         checks: vec![
             ExternalAuthProviderTestCheck {
@@ -427,99 +408,6 @@ async fn test_microsoft_provider(
             },
         ],
     })
-}
-
-async fn build_microsoft_client(
-    provider: &ExternalAuthProviderConfig,
-    redirect_uri: &str,
-) -> Result<OidcClient> {
-    let metadata = discover_microsoft_provider(provider).await?;
-    build_client_from_metadata(provider, redirect_uri, metadata)
-}
-
-fn build_client_from_metadata(
-    provider: &ExternalAuthProviderConfig,
-    redirect_uri: &str,
-    metadata: CoreProviderMetadata,
-) -> Result<OidcClient> {
-    let client_secret = provider
-        .client_secret
-        .clone()
-        .filter(|secret| !secret.is_empty())
-        .map(openidconnect::ClientSecret::new);
-    let redirect_uri = redirect_url(redirect_uri)?;
-    Ok(CoreClient::from_provider_metadata(
-        metadata,
-        ClientId::new(provider.client_id.clone()),
-        client_secret,
-    )
-    .set_redirect_uri(redirect_uri))
-}
-
-async fn discover_microsoft_provider(
-    provider: &ExternalAuthProviderConfig,
-) -> Result<CoreProviderMetadata> {
-    let result = async {
-        let configured_issuer = provider.require_issuer_url()?;
-        let discovery_url = microsoft_discovery_url(configured_issuer)?;
-        let http_client = oidc_http_client(provider)?;
-        let response = http_client
-            .http()
-            .get(discovery_url.as_str())
-            .send()
-            .await
-            .map_err(|error| request_failed(ProviderStep::Discovery, error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(ExternalAuthError::provider(
-                ProviderStep::Discovery,
-                ProviderProblem::Status {
-                    status: status.as_u16(),
-                    error_code: None,
-                },
-            ));
-        }
-        let body = read_body(response, ProviderStep::Discovery).await?;
-        let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|error| {
-            ExternalAuthError::from(
-                ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::InvalidResponse)
-                    .with_raw(error),
-            )
-        })?;
-        validate_microsoft_discovery_issuer(configured_issuer, metadata.issuer().as_str())?;
-        let jwks = CoreJsonWebKeySet::fetch_async(metadata.jwks_uri(), &http_client)
-            .await
-            .map_err(|error| discovery_failed(ProviderStep::Jwks, error))?;
-        Ok(metadata.set_jwks(jwks))
-    }
-    .await;
-    super::logged_step(provider.provider_kind, ProviderStep::Discovery, result)
-}
-
-fn microsoft_discovery_url(configured_issuer: &str) -> Result<reqwest::Url> {
-    let issuer = parse_issuer_url(configured_issuer)?;
-    if issuer.scheme() == "https" && issuer.host_str() == Some(MICROSOFT_LOGIN_HOST) {
-        let tenant = microsoft_tenant_from_issuer_url(&issuer)?;
-        // A canonical tenant is a known alias or a UUID, so this URL always parses.
-        return parse_issuer_url(&format!(
-            "{MICROSOFT_LOGIN_BASE}/{tenant}/v2.0/.well-known/openid-configuration"
-        ));
-    }
-    append_well_known_openid_configuration(issuer)
-}
-
-fn append_well_known_openid_configuration(mut issuer: reqwest::Url) -> Result<reqwest::Url> {
-    {
-        let mut paths = issuer.path_segments_mut().map_err(|()| {
-            ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotHierarchical)
-        })?;
-        paths.pop_if_empty();
-        paths.push(".well-known");
-        paths.push("openid-configuration");
-    }
-    issuer.set_query(None);
-    issuer.set_fragment(None);
-    Ok(issuer)
 }
 
 fn validate_microsoft_discovery_issuer(

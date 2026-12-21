@@ -20,6 +20,7 @@ members = [
     "crates/aster_forge_db",
     "crates/aster_forge_db_migration",
     "crates/aster_forge_external_auth",
+    "crates/aster_forge_oauth",
     "crates/aster_forge_events",
     "crates/aster_forge_file_classification",
     "crates/aster_forge_http",
@@ -108,6 +109,7 @@ aster_forge_external_auth = { path = "crates/aster_forge_external_auth", version
 aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-beta.1", default-features = false }
 # No output through the workspace: only a product selects logging outputs (#295).
 aster_forge_logging = { path = "crates/aster_forge_logging", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_oauth = { path = "crates/aster_forge_oauth", version = "=0.1.0-beta.1", default-features = false }
 aster_forge_mail = { path = "crates/aster_forge_mail", version = "=0.1.0-beta.1", default-features = false }
 aster_forge_macros = { path = "crates/aster_forge_macros", version = "=0.1.0-beta.1" }
 aster_forge_metrics = { path = "crates/aster_forge_metrics", version = "=0.1.0-beta.1", default-features = false }
@@ -163,6 +165,7 @@ axum = "0.8.9"
 aes-gcm = "0.11"
 async-trait = "0.1"
 argon2 = "0.6.0"
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 bytes = "1"
 chrono = { version = "0.4.46", default-features = false, features = ["serde"] }
@@ -173,6 +176,7 @@ csv = "1.4"
 data-encoding = "2.11"
 criterion = { version = "0.8", features = ["async_tokio"] }
 fs2 = "0.4"
+getrandom = "0.4.4"
 fuser = "0.21.0"
 futures = "0.3"
 governor = "0.10"
@@ -198,7 +202,6 @@ proc-macro-crate = "3.5.0"
 syn = { version = "3", features = ["full"] }
 quick-xml = { version = "0.42", default-features = false }
 quote = "1"
-openidconnect = { version = "4.1.0", default-features = false }
 rand = { version = "0.10.5", default-features = false, features = ["std", "std_rng", "thread_rng"] }
 redis = { version = "1.8.5", default-features = false, features = ["connection-manager", "tokio-comp", "script"] }
 # Test certificates only. aws-lc-rs, not its default ring: Forge's one crypto provider (RFC 0003).

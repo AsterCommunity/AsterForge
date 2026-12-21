@@ -31,7 +31,17 @@ script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
 
 [package.metadata.docs.rs]
-all-features = true
+features = [
+    "password",
+    "sha256",
+    "hmac",
+    "sha384",
+    "random",
+    "signature",
+    "master-key",
+    "secret-envelope-format",
+    "secret-envelope",
+]
 
 [features]
 default = []
@@ -39,6 +49,14 @@ password = ["dep:argon2"]
 sha256 = ["dep:sha2"]
 # HMAC-SHA-1/256/384/512 (HmacAlgorithm, hmac_sign, hmac_verify) and HmacSha256Key, including `sha256`.
 hmac = ["sha256", "dep:hmac", "dep:sha1", "dep:zeroize"]
+# SHA-384 for protocol-binding comparisons such as OpenID Connect `at_hash`.
+sha384 = ["dep:sha2"]
+# Operating-system random bytes for nonces, state and PKCE verifiers.
+random = ["dep:getrandom"]
+# Fixed, allow-listed asymmetric signature verification (never HMAC or `none`).
+signature = ["dep:aws-lc-rs"]
+# Signing fixtures for downstream protocol tests. Never enable in production binaries.
+test-support = ["signature", "dep:base64"]
 # MasterKey: validation, generation and HKDF-SHA256 subkeys; no AEAD.
 master-key = ["dep:hkdf", "dep:rand", "dep:zeroize", "sha256"]
 # The envelope's text format alone (`SecretEnvelope`): a stored envelope checked without a key.
@@ -49,7 +67,9 @@ secret-envelope = ["master-key", "secret-envelope-format", "dep:aes-gcm"]
 [dependencies]
 aes-gcm = { workspace = true, optional = true }
 argon2 = { workspace = true, optional = true }
+aws-lc-rs = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 hkdf = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }

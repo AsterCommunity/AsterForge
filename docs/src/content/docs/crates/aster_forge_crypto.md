@@ -13,6 +13,7 @@ authenticated secret envelope。
 - 密码校验。
 - 密码哈希工作因子、验证资源上限和渐进重哈希判断。
 - SHA-256 digest 和 hex 编码。
+- SHA-384 digest（`at_hash` 等协议绑定）、操作系统随机字节和受控非对称验签。
 - HMAC-SHA-1（只用于 TOTP/HOTP）/256/384/512 签名和验签。
 - 带密钥的存储摘要（`HmacSha256Key`，可由 `MasterKey` 按标签派生）。
 - 可流式更新、可按长度分帧写入字段的 SHA-256 hasher（`Sha256Hasher`）。
@@ -40,6 +41,9 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | --- | --- |
 | `password` | Argon2id、PHC 校验和密码策略；只引入 Argon2 |
 | `sha256` | SHA-256 digest（`sha256_hex`）和增量 hasher `Sha256Hasher` |
+| `sha384` | SHA-384 增量摘要 `Sha384Hasher` |
+| `random` | 读取操作系统 CSPRNG 的 `fill_random`；不引入签名或 TLS 实现 |
+| `signature` | RS256/PS256/ES256/ES384/EdDSA（仅 Ed25519）验签 facade；不提供签名、`none` 或 HMAC 验签 |
 | `hmac` | HMAC-SHA-1/256/384/512 的统一类型化 API（`HmacAlgorithm`、`hmac_sign`、`hmac_verify`）和带密钥存储摘要 `HmacSha256Key`（同时开 `master-key` 时可用 `HmacSha256Key::derive`），同时启用 `sha256` |
 | `master-key` | 校验型 `MasterKey`、生成与 HKDF-SHA256 子密钥（`derive_subkey`）；同时启用 `sha256`，不引入 AEAD |
 | `secret-envelope-format` | 只检查 envelope 文本格式的 `SecretEnvelope`（不需要 key、不解密）；只引入 base64 |

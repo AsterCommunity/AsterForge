@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+### Added
+
+- `aster_forge_oauth` now owns the shared OAuth 2.0 Authorization Code mechanics and the OpenID
+  Connect client: explicit Basic/post/public client authentication, PKCE S256, Discovery, bounded
+  JWKS caching and rotation, strict JOSE parsing, typed `VerifiedIdToken`, and UserInfo subject
+  binding (#465).
+- `aster_forge_crypto` adds SHA-384, OS-backed random bytes and an opaque AWS-LC signature
+  verification facade for RS256, PS256, ES256, ES384 and Ed25519 EdDSA (#465).
+
+### Changed
+
+- Provider adapters delegate OAuth/OIDC protocol mechanics to `aster_forge_oauth` while retaining
+  provider kinds, fixed endpoints, profiles, Microsoft tenant/domain-owner policy, and the #462
+  error classification (#465).
+- Microsoft tenant and domain-owner claims are read only from a fully verified ID token; the
+  previous re-decode of serialized token text is removed (#465).
+
+### Removed
+
+- The OIDC feature no longer depends on `openidconnect`, its `oauth2` dependency or the `rsa 0.9`
+  verification stack; SQLx's independently used `rsa 0.10` remains (#465).
+
 ### Migrations
 
 This release introduces the Forge migration history `aster_forge_migrations`,

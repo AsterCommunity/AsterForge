@@ -6,6 +6,7 @@
 
 # 测试结果
 /coverage/
+/mutants.out/
 /tests/performance/results/
 /managed-ingress
 
