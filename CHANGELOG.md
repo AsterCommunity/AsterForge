@@ -2509,6 +2509,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Runtime lease renewal errors retry before the local deadline (`aster_forge_runtime`, #899)** —
+  a failed `store.renew()` (a guarded transaction holding the lease row until a lock timeout or
+  deadlock, a dropped connection) no longer cancels the leased workload on the first error. The
+  supervisor retries every half renewal tick, capped at one second, until the local deadline; a
+  successful retry resets the deadline and keeps the same acquisition, while the deadline passing
+  without a successful renewal stops the workload and reacquires as before. `FencedWrite::Fenced`
+  still stops the workload immediately, and the fence and local deadline semantics are unchanged.
+  Renewal failures are edge-triggered in logs (first WARN, repeats DEBUG, recovery INFO).
 - **Refused registration mails and a full deferred queue are reported (`aster_forge_auth`,
   feature `accounts`, #944)** — `AccountFlows::queue_registration_mail` returns
   `Result<(), RequestRefused>`: `Err(RequestRefused::WorkerStopped)` or

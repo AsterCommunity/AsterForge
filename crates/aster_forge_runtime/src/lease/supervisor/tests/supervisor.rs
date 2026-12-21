@@ -66,6 +66,8 @@ struct TestLeaseStore {
     /// Paused-clock delay before each scripted acquisition is applied.
     acquire_delays: Mutex<VecDeque<Duration>>,
     renewals: AtomicUsize,
+    /// When each renewal call started, on the (paused) runtime clock.
+    renewal_instants: Mutex<Vec<Instant>>,
     /// Renewals that blocked their thread and then succeeded in the store.
     blocked_successes: AtomicUsize,
     releases: Mutex<Vec<RuntimeLeaseFence>>,
@@ -81,6 +83,7 @@ impl Default for TestLeaseStore {
             renew_steps: Mutex::default(),
             acquire_delays: Mutex::default(),
             renewals: AtomicUsize::default(),
+            renewal_instants: Mutex::default(),
             blocked_successes: AtomicUsize::default(),
             releases: Mutex::default(),
         }
@@ -161,6 +164,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
         ttl: Duration,
     ) -> Result<FencedWrite, Self::Error> {
         self.renewals.fetch_add(1, Ordering::SeqCst);
+        self.renewal_instants.lock().await.push(Instant::now());
         let step = self.renew_steps.lock().await.pop_front();
         let blocked = matches!(step, Some(RenewStep::BlockThread(_)));
         match step {
@@ -917,3 +921,5 @@ async fn takeover_after_a_stalled_leader_gets_the_next_generation() {
     shutdown_b.cancel();
     handle_b.await.expect("follower should join");
 }
+
+mod renewal;

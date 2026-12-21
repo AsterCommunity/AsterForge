@@ -716,6 +716,13 @@ mod races;
 #[cfg(feature = "database-container-tests")]
 use races::*;
 
+// --- Supervisor renewal retries (every backend, #899) ----------------------------------------
+
+#[path = "runtime_lease_table/supervisor_renewal.rs"]
+mod supervisor_renewal;
+
+use supervisor_renewal::supervisor_retries_a_transient_renewal_error;
+
 // --- Adoption of the legacy table -------------------------------------------------------------
 
 #[path = "runtime_lease_table/adoption.rs"]
@@ -747,6 +754,7 @@ async fn contract(backend: Backend) {
     a_guarded_write_between_a_takeovers_read_and_write_commits_first(backend).await;
     adoption_discards_the_legacy_leases(backend).await;
     adoption_can_import_a_lease_without_generation(backend).await;
+    supervisor_retries_a_transient_renewal_error(backend).await;
 }
 
 #[tokio::test]

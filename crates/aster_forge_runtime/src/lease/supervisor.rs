@@ -20,6 +20,9 @@ pub const DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL: Duration = Duration::from_secs(5
 /// Divisor of the TTL used as the default local-deadline safety margin (one fifth).
 #[cfg(any(feature = "store", test))]
 const DEFAULT_SAFETY_MARGIN_DIVISOR: u32 = 5;
+/// Longest wait before retrying a failed renewal: half the renewal tick, capped at this.
+#[cfg(any(feature = "store", test))]
+const RENEW_RETRY_CAP: Duration = Duration::from_secs(1);
 
 /// Runtime lease settings for one singleton worker group: built with [`Self::new`] and the
 /// chained setters, the one way to configure a lease (#640). A leased scheduled task group takes
@@ -171,6 +174,14 @@ impl RuntimeLeaseConfig {
         )]
         let half_gap = renewal_gap / 2;
         margin.min(half_gap)
+    }
+
+    #[cfg(any(feature = "store", test))]
+    /// Wait between retries of a failed renewal: half the renewal tick, capped at one second.
+    /// A short TTL retries before its shorter deadline; the default 10s tick retries every
+    /// second. The next retry still races the local deadline.
+    fn effective_renew_retry_interval(&self) -> Duration {
+        duration_half(self.effective_renew_interval()).min(RENEW_RETRY_CAP)
     }
 
     #[cfg(any(feature = "store", test))]
@@ -335,16 +346,19 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 /// Runs one singleton worker group behind a runtime lease.
 ///
 /// The supervisor stays alive until `shutdown_token` is cancelled. Standby
-/// instances retry acquisition periodically. The active owner renews its lease;
-/// if renewal fails, reports lost ownership, or does not succeed before the
-/// local deadline, the workload is cancelled and stopped before the supervisor
-/// returns to standby mode. `start_workload` receives the workload's
-/// cancellation token and the [`RuntimeLeaseFence`] of this acquisition.
+/// instances retry acquisition periodically. The active owner renews its lease; a
+/// renewal error is retried (every half renewal tick, at most every second)
+/// until the local deadline. If a renewal succeeds before the deadline the
+/// workload keeps running; if the owner reports lost ownership (`Fenced`), or
+/// the local deadline passes before a renewal succeeds, the workload is
+/// cancelled and stopped before the supervisor returns to standby mode.
+/// `start_workload` receives the workload's cancellation token and the
+/// [`RuntimeLeaseFence`] of this acquisition.
 ///
 /// The supervisor runs inside a `runtime_lease` span carrying `lease_id` and `owner_id`, and the
-/// `generation` of this process's latest acquisition once it has one. Acquisition failures are
-/// edge-triggered: the first of a run is a WARN, repeats are DEBUG, and the first acquisition
-/// attempt that reaches the store again is an INFO.
+/// `generation` of this process's latest acquisition once it has one. Acquisition and renewal
+/// failures are edge-triggered: the first of a run is a WARN, repeats are DEBUG, and the first
+/// attempt that succeeds again is an INFO.
 ///
 /// A runtime lease protects process-level singleton groups such as schedulers,
 /// cleanup loops, outbox dispatchers, and other background producers that must
@@ -354,9 +368,11 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 /// group.
 ///
 /// The store is the product's `RuntimeLeaseDbStore` (feature `store`), and `health` reports
-/// whether it answers ([`RuntimeLeaseHealth`]). The supervisor remains
-/// conservative: if renewal fails or ownership is lost, it cancels the leased
-/// workload before trying to acquire the lease again.
+/// whether it answers ([`RuntimeLeaseHealth`]). A transient renewal error (a
+/// guarded transaction holding the lease row, a dropped connection) does not
+/// stop the workload before the local deadline: the stored lease still covers
+/// the deadline and guarded writes still check the fence. Only a lost fence or
+/// the deadline passing without a successful renewal cancels the workload.
 ///
 /// # Guarantees
 ///
@@ -367,9 +383,10 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 ///
 /// - **Local deadline.** Every successful acquisition or renewal sets a
 ///   deadline on the monotonic clock: the instant the request was sent, plus
-///   the TTL, minus the safety margin. When the deadline passes before a
-///   renewal succeeds, the supervisor cancels the workload token and stops the
-///   workload without waiting for the pending renewal call. Cancellation is
+///   the TTL, minus the safety margin. A failed renewal is retried until that
+///   deadline; when the deadline passes before a renewal succeeds, the
+///   supervisor cancels the workload token and stops the workload without
+///   waiting for the pending renewal call. Cancellation is
 ///   cooperative: a workload that checks the token before each new unit of
 ///   work stops starting new work at that point, while one that does not may
 ///   still start work until `stop_workload` returns, and running work keeps
@@ -459,7 +476,7 @@ pub(crate) async fn supervise<Store, StartFn, Workload, StopFn, StopFut>(
 /// [`Self::available`] holds after an acquisition attempt that reached the store (acquired or
 /// standing by) and after a renewal that kept the lease. A failed acquisition, a failed or lost
 /// renewal, and a renewal abandoned at the lease's local deadline make it unavailable, until the
-/// next acquisition that reaches the store.
+/// next acquisition or successful renewal reaches the store.
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeLeaseHealth(std::sync::Arc<LeaseHealthState>);
 
@@ -698,7 +715,6 @@ enum OwnedLeaseExit {
     Shutdown,
     DeadlinePassed,
     Lost,
-    RenewFailed,
 }
 
 #[cfg(any(feature = "store", test))]
@@ -708,7 +724,6 @@ impl OwnedLeaseExit {
             Self::Shutdown => "shutdown",
             Self::DeadlinePassed => "deadline_passed",
             Self::Lost => "lost",
-            Self::RenewFailed => "renew_failed",
         }
     }
 }
@@ -733,8 +748,8 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     let exit = renew_until_exit(store, config, &fence, acquire_sent_at, &shutdown_token).await;
 
     match exit {
-        // Shutdown is the cooperative path and renewal errors were already logged.
-        OwnedLeaseExit::Shutdown | OwnedLeaseExit::RenewFailed => {}
+        // Shutdown is the cooperative path; renewal errors were already logged.
+        OwnedLeaseExit::Shutdown => {}
         OwnedLeaseExit::DeadlinePassed => aster_forge_logging::warn!(
             "runtime lease local deadline passed before renewal succeeded; stopping workload"
         ),
@@ -764,12 +779,15 @@ async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &Ru
 }
 
 #[cfg(any(feature = "store", test))]
-/// Renews the lease until shutdown, loss, a renewal error, or the local deadline.
+/// Renews the lease until shutdown, loss, or the local deadline.
 ///
 /// The deadline races both the idle wait and the renewal call itself, so a
 /// stalled store cannot keep the workload running past it. Renewals are sent
 /// every renew interval measured from the previous send, so a slow but
-/// successful renewal does not push the next one toward the deadline.
+/// successful renewal does not push the next one toward the deadline. A
+/// failed renewal (a transient error before the deadline) is retried at the
+/// shorter retry interval until the deadline; a `Fenced` answer still stops
+/// the workload immediately.
 async fn renew_until_exit<Store: RuntimeLeaseStore>(
     store: &Store,
     config: &RuntimeLeaseConfig,
@@ -778,6 +796,8 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
     shutdown_token: &CancellationToken,
 ) -> OwnedLeaseExit {
     let renew_interval = config.effective_renew_interval();
+    let retry_interval = config.effective_renew_retry_interval();
+    let renew_failures = FailureEdge::new();
     let mut deadline = config.local_deadline(acquire_sent_at);
     let mut next_send = acquire_sent_at.checked_add(renew_interval);
 
@@ -804,17 +824,28 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
                 if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                     return OwnedLeaseExit::DeadlinePassed;
                 }
+                if renew_failures.recovered() == aster_forge_logging::Recovery::RunEnded {
+                    aster_forge_logging::info!("runtime lease renewal recovered");
+                }
                 deadline = config.local_deadline(sent_at);
                 next_send = sent_at.checked_add(renew_interval);
                 aster_forge_logging::trace!("runtime lease renewed");
             }
             Ok(FencedWrite::Fenced) => return OwnedLeaseExit::Lost,
             Err(error) => {
-                aster_forge_logging::warn!(
-                    error = &error as &dyn std::error::Error,
-                    "runtime lease renewal failed; stopping workload"
-                );
-                return OwnedLeaseExit::RenewFailed;
+                let error = &error as &dyn std::error::Error;
+                if renew_failures.failed() == aster_forge_logging::FailureRun::Started {
+                    aster_forge_logging::warn!(
+                        error,
+                        "runtime lease renewal failed; retrying until the local deadline"
+                    );
+                } else {
+                    aster_forge_logging::debug!(
+                        error,
+                        "runtime lease renewal failed; retrying until the local deadline"
+                    );
+                }
+                next_send = tokio::time::Instant::now().checked_add(retry_interval);
             }
         }
     }
