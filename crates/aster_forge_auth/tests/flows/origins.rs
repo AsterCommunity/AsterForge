@@ -96,7 +96,9 @@ async fn register_from(
     })
     .await
     .expect("registered");
-    flows.queue_registration_mail(mail, "register");
+    flows
+        .queue_registration_mail(mail, "register")
+        .expect("queued");
 }
 
 /// Issues an invitation to `email` from `request`.

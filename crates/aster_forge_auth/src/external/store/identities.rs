@@ -3,7 +3,7 @@
 
 use crate::accounts::Held;
 use crate::stage::Identity;
-use crate::{AccountId, AuthTxn, Precedes};
+use crate::{AccountId, AuthTxn};
 
 use aster_forge_api::{CursorPage, PageLimit};
 use aster_forge_db::clock::Clock;
@@ -25,7 +25,7 @@ pub(crate) mod link;
 /// The most identities one [`ExternalIdentityStore::list_for_account`] page holds.
 pub const MAX_IDENTITY_PAGE: u64 = 100;
 
-/// What [`ExternalIdentityStore::unlink_in`] did.
+/// What [`ExternalFlows::unlink_in`](crate::external::sign_in::ExternalFlows::unlink_in) did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Unlink {
@@ -43,7 +43,8 @@ pub enum Unlink {
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExternalIdentity {
-    /// Its id, for [`ExternalIdentityStore::unlink_in`].
+    /// Its id, for [`ExternalFlows::unlink_in`](crate::external::sign_in::ExternalFlows::unlink_in)
+    /// and [`ExternalIdentityStore::find_for_account`].
     pub id: IdentityId,
     /// The product account it signs in to.
     pub account: AccountId,
@@ -133,9 +134,11 @@ pub struct IdentityCursor {
 /// provider fence): a second provider configured with the same issuer or origin cannot sign in as
 /// it.
 ///
-/// Products read an account's identities ([`Self::list_for_account`], [`Self::find`]) and delete
-/// them ([`Self::unlink_in`]; a provider's through `ExternalFlows::delete_provider_in`).
-/// Linking and signing in happen only through this crate's sign-in kernel.
+/// Products read an account's identities ([`Self::list_for_account`], [`Self::find`],
+/// [`Self::find_for_account`]) and remove one through
+/// [`ExternalFlows::unlink_in`](crate::external::sign_in::ExternalFlows::unlink_in) (a provider's
+/// through `ExternalFlows::delete_provider_in`). Linking and signing in happen only through this
+/// crate's sign-in kernel.
 ///
 /// There are no foreign keys to the product's accounts or providers: when an account's
 /// credentials go (a deletion, an unproven reset, an administrator's temporary password with
@@ -152,25 +155,7 @@ pub struct IdentityCursor {
 /// transaction's database while the reads use the verified one.
 ///
 /// Its writes take the `Identity` stage of the lock order, the last one, so nothing locks after
-/// them. The product hands over the witness as it holds it and the store moves to that stage
-/// itself (#704). An unlink needs the account the product locked (each `compile_fail` has a twin
-/// that compiles, so only the witness fails):
-///
-/// ```compile_fail,E0308
-/// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open}};
-/// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
-/// # async fn anonymous(store: &ExternalIdentityStore, auth: AuthTxn<'_, Open, NoAccount>) {
-/// let _ = store.unlink_in(auth, IdentityId::new(1)).await;
-/// # }
-/// ```
-///
-/// ```
-/// # use aster_forge_auth::accounts::Held;
-/// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
-/// # async fn held(store: &ExternalIdentityStore, held: Held<'_>) {
-/// let _ = store.unlink_in(held, IdentityId::new(1)).await;
-/// # }
-/// ```
+/// them: an unlink takes the account the product locked at any earlier stage (#704).
 #[derive(Clone)]
 pub struct ExternalIdentityStore {
     db: DatabaseConnection,
@@ -214,6 +199,25 @@ impl ExternalIdentityStore {
         let row = identity::Entity::find()
             .filter(identity::Column::IdentityNamespace.eq(namespace.as_str()))
             .filter(identity::Column::Subject.eq(subject.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        Ok(row.map(ExternalIdentity::from))
+    }
+
+    /// The identity `identity` if it is linked to `account`; read without a lock. `None` when
+    /// no identity has that id or it is another account's.
+    ///
+    /// # Errors
+    ///
+    /// [`super::ExternalAuthStoreError::Database`].
+    pub async fn find_for_account(
+        &self,
+        account: AccountId,
+        identity: IdentityId,
+    ) -> Result<Option<ExternalIdentity>> {
+        let row = identity::Entity::find_by_id(identity.get())
+            .filter(identity::Column::AccountId.eq(account.get()))
             .one(&self.db)
             .await
             .map_err(database)?;
@@ -284,13 +288,17 @@ impl ExternalIdentityStore {
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the transaction
     /// callback so the transaction rolls back.
-    pub async fn unlink_in<S: Precedes<Identity>>(
+    pub(crate) async fn unlink_row_in(
         &self,
-        held: Held<'_, S>,
+        held: &Held<'_, Identity>,
         identity: IdentityId,
-    ) -> Result<Unlink> {
-        let held = held.advance::<Identity>();
+    ) -> Result<Option<ExternalIdentity>> {
         let txn = held.auth();
+        let row = identity::Entity::find_by_id(identity.get())
+            .filter(identity::Column::AccountId.eq(txn.account().get()))
+            .one(&txn.transaction())
+            .await
+            .map_err(database)?;
         let unlink = delete_linked(&txn.transaction(), identity, txn.account()).await?;
         aster_forge_db::pause_point!("external_auth_identities.unlink.deleted");
         aster_forge_logging::debug!(
@@ -302,7 +310,10 @@ impl ExternalIdentityStore {
             },
             "external identity unlink decided"
         );
-        Ok(unlink)
+        Ok(match unlink {
+            Unlink::Unlinked => row.map(ExternalIdentity::from),
+            Unlink::NotLinked => None,
+        })
     }
 
     /// Deletes every identity linked through `provider`, after the product's provider row, for

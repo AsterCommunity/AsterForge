@@ -88,6 +88,22 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **External identity unlink as an account flow, its audit event, and identity reads by id
+  (`aster_forge_auth`, feature `external`, #943, #945)** —
+  `ExternalFlows::unlink_in(held, IdentityId, &context) -> Result<Unlink,
+  ExternalFlowError<H::Error>>` deletes the identity of the account `held` locks in the
+  product's transaction and audits `AccountEvent::IdentityUnlinked` (`identity_unlinked`); no
+  mail is sent (its owner removed a way to sign in). `Unlink::NotLinked` (an unknown id,
+  another account's identity, already unlinked) writes nothing. `FlowAudit::identity()` returns
+  the `IdentityAudit` (`provider()`, `namespace()`, `subject()`) both `IdentityLinked` and
+  `IdentityUnlinked` audits now name; `Debug` hides the subject.
+  `ExternalIdentityStore::find_for_account(account, id)` reads one identity by its id scoped to
+  its owning account (`None` for another account's or an unknown id), so
+  `DELETE /links/{id}` routes no longer page through `list_for_account` to resolve an id.
+  Breaking: `ExternalIdentityStore::unlink_in` is no longer public — products call
+  `ExternalFlows::unlink_in` with the locked account and session (`Held` from
+  `lock_session`); `AccountEvent` has a new variant, so exhaustive matches add an arm.
+
 - **Delta reads of the audit writer's counters (`aster_forge_audit`, #914)** —
   `AuditWriter::checkpoint()` returns an `AuditWriterCheckpoint` and
   `AuditWriter::snapshot_since(&mut checkpoint)` returns an `AuditWriterDelta`: the growth
@@ -2444,6 +2460,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Refused registration mails and a full deferred queue are reported (`aster_forge_auth`,
+  feature `accounts`, #944)** — `AccountFlows::queue_registration_mail` returns
+  `Result<(), RequestRefused>`: `Err(RequestRefused::WorkerStopped)` or
+  `Err(RequestRefused::Full)` means the registration's mail (or a taken address's notice) was
+  not queued; the registration itself committed and its answer is unchanged. A full queue is
+  also no longer answered `Ok(())` by `request_password_reset` and `request_activation`: it
+  returns the new `RequestRefused::Full` (answer it like `WorkerStopped`, 503), and the
+  per-episode WARN now reads `account flow queue full: requests are refused`. Breaking:
+  `RequestRefused` has a new variant (exhaustive matches add an arm) and
+  `queue_registration_mail` returns a `Result`.
 - **Dropped `#[non_exhaustive]` from product-facing enums (breaking, #915)** — `AuditLogField`
   (`aster_forge_audit`), `CredentialRejectionReason`, `ExternalAuthField`, `MfaField`,
   `CooldownField` and `VerificationField` (`aster_forge_auth`), `GcraRefusal`

@@ -82,6 +82,9 @@ mod mail_step;
 #[cfg(feature = "database-container-tests")]
 mod race;
 mod start;
+mod support;
+mod unlink;
+use support::*;
 
 use callback::{
     a_callback_is_taken_once_in_its_browser, a_signed_in_callback_sets_the_session_cookies,
@@ -119,6 +122,10 @@ use race::{
     an_identity_linked_meanwhile_signs_in_through_the_link, two_first_callbacks_create_one_account,
 };
 use start::{debug_shows_no_state, the_started_cookie_is_forges_and_each_start_names_its_own};
+use unlink::{
+    a_link_audit_names_the_identity, an_unlink_deletes_and_audits_the_identity,
+    an_unlink_of_something_not_linked_writes_nothing,
+};
 
 /// The provider the scenarios sign in through.
 const PROVIDER: ProviderId = ProviderId::new(1);
@@ -246,6 +253,14 @@ impl AccountHooks for Product {
         audit: &FlowAudit<'_>,
         context: &&'static str,
     ) -> Result<Option<AuditLogCreate>, Failed> {
+        let details = audit.identity().map(|identity| {
+            serde_json::json!({
+                "provider": identity.provider().get(),
+                "namespace": identity.namespace(),
+                "subject": identity.subject(),
+            })
+            .to_string()
+        });
         Ok(Some(AuditLogCreate {
             idempotency_key: audit.idempotency_key().clone(),
             user_id: audit.account().id().map_or(0, AccountId::get),
@@ -253,7 +268,7 @@ impl AccountHooks for Product {
             entity_type: "user".to_owned(),
             entity_id: audit.account().id().map(AccountId::get),
             entity_name: None,
-            details: None,
+            details,
             ip_address: None,
             user_agent: Some((*context).to_owned()),
         }))
@@ -744,69 +759,6 @@ fn set_policy(world: &World, change: impl FnOnce(&mut ProviderPolicy)) {
     *policy = Some(current);
 }
 
-async fn account_by(world: &World, email: &str) -> Account {
-    world
-        .accounts
-        .find_by_email_in(&world.db, &NormalizedEmail::parse(email).expect("email"))
-        .await
-        .expect("find")
-        .expect("an account")
-}
-
-async fn has_password(world: &World, id: AccountId) -> bool {
-    world
-        .db
-        .query_one_raw(Statement::from_string(
-            world.db.get_database_backend(),
-            format!(
-                "SELECT password_hash FROM aster_forge_auth_accounts WHERE id = {}",
-                id.get()
-            ),
-        ))
-        .await
-        .expect("query")
-        .expect("a row")
-        .try_get_by_index::<Option<String>>(0)
-        .expect("hash")
-        .is_some()
-}
-
-/// One value `sql` reads.
-async fn scalar<T: sea_orm::TryGetable>(world: &World, sql: String) -> T {
-    world
-        .db
-        .query_one_raw(Statement::from_string(world.db.get_database_backend(), sql))
-        .await
-        .expect("query")
-        .expect("a row")
-        .try_get_by_index::<T>(0)
-        .expect("a value")
-}
-
-/// How many identities with `subject` are linked.
-async fn links_of(world: &World, subject: &str) -> i64 {
-    scalar(
-        world,
-        format!(
-            "SELECT COUNT(*) FROM aster_forge_external_auth_identities WHERE subject = '{subject}'"
-        ),
-    )
-    .await
-}
-
-/// The provider address the pending flow of `subject` kept (m2: only one the provider vouches
-/// for).
-async fn pending_email_of(world: &World, subject: &str) -> Option<String> {
-    scalar(
-        world,
-        format!(
-            "SELECT provider_email FROM aster_forge_external_auth_pending_flows \
-             WHERE subject = '{subject}'"
-        ),
-    )
-    .await
-}
-
 /// A verified address creates an assumed account without a password, an authoritative one a
 /// proven account; the product's profile hook runs; a second sign-in goes through the link.
 async fn a_vouched_address_creates_the_account(backend: Backend) {
@@ -942,6 +894,9 @@ crate::testing::backend_tests! {
         the_account_and_the_flow_must_allow_it,
         the_snapshot_follows_and_never_links,
         a_deletion_removes_the_accounts_identities,
+        an_unlink_deletes_and_audits_the_identity,
+        an_unlink_of_something_not_linked_writes_nothing,
+        a_link_audit_names_the_identity,
         the_cookie_outlives_every_step_that_checks_it,
         the_link_page_at_the_last_microsecond,
         the_newest_cookie_is_checked,
@@ -959,28 +914,4 @@ crate::testing::backend_tests! {
         a_provider_deleted_during_a_sign_in_keeps_no_identity,
         a_provider_deleted_after_a_plain_read_keeps_no_identity,
     ],
-}
-
-/// The test product's mail-step page.
-const LINK_PAGE: crate::flows::LinkPage = crate::flows::LinkPage::new("/auth/external/confirm");
-
-/// A link URL's origin and fragment, after checking its page.
-fn split_link(url: &str) -> (&str, &str) {
-    url.split_once("/auth/external/confirm#")
-        .expect("the origin, the page, then the fragment")
-}
-
-/// The origin of a link URL.
-fn origin_of(url: &str) -> String {
-    split_link(url).0.to_owned()
-}
-
-/// The value of `key` in a link URL's fragment.
-fn fragment_value(url: &str, key: &str) -> String {
-    split_link(url)
-        .1
-        .split('&')
-        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
-        .expect("the key")
-        .to_owned()
 }

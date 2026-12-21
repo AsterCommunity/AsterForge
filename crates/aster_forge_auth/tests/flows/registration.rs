@@ -94,7 +94,12 @@ pub(super) async fn register_as(
     .await?;
     Ok(match mail {
         Some(mail) => {
-            flows.queue_registration_mail(mail, "register");
+            // The registration committed; a refusal (no worker, a full queue) is reported by
+            // `queue_registration_mail` and does not change the answer.
+            assert!(matches!(
+                flows.queue_registration_mail(mail, "register"),
+                Ok(()) | Err(RequestRefused::WorkerStopped | RequestRefused::Full)
+            ));
             Answer::CheckYourMail
         }
         None => Answer::UsernameTaken,
@@ -578,6 +583,49 @@ pub(super) async fn a_stopped_worker_still_registers_and_a_resend_mails(backend:
         1,
         "the resend mails the link"
     );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// With no worker running, queueing the registration's mail answers `WorkerStopped` instead of
+/// reporting a queued mail: the account still committed, and the resend recovers it.
+pub(super) async fn a_refused_registration_mail_is_reported(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _not_running) = world.flows();
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("alice")
+        .expect("username");
+    let email = NormalizedEmail::parse("alice@example.com").expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    let new = NewRegistration {
+        username: &username,
+        email: &email,
+        password: &aster_forge_auth::accounts::test_support::new_password_hash(hash),
+        standing: NewStanding::AwaitingActivation,
+        request: &REQUEST,
+    };
+    let mail = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        Ok::<_, FlowError<HookFailed>>(match flows.register_in(auth, new).await? {
+            Registration::Created {
+                then: AfterRegistration::Activation(mail),
+                ..
+            } => mail,
+            other => panic!("awaiting activation: an activation mail, not {other:?}"),
+        })
+    })
+    .await
+    .expect("registered");
+    assert_eq!(
+        flows.queue_registration_mail(mail, "register"),
+        Err(RequestRefused::WorkerStopped),
+        "the refusal is reported"
+    );
+    assert!(
+        find(&world, "alice").await.is_some(),
+        "the account committed anyway"
+    );
+    assert_eq!(world.mails().await, []);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

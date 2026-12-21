@@ -173,9 +173,15 @@ pub enum AccountEvent {
     #[cfg(feature = "external")]
     ProvenThroughProvider,
     /// An external provider's identity was linked to the account, on the link page after a recent
-    /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail.
+    /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail
+    /// and named by [`FlowAudit::identity`](crate::flows::FlowAudit::identity).
     #[cfg(feature = "external")]
     IdentityLinked,
+    /// An external provider's identity was unlinked from the account
+    /// (`ExternalFlows::unlink_in`): a way to sign in removed by its owner, no mail and named by
+    /// [`FlowAudit::identity`](crate::flows::FlowAudit::identity).
+    #[cfg(feature = "external")]
+    IdentityUnlinked,
     /// An invitation was accepted (`AccountFlows::accept_invitation_in`): the account was
     /// created with the invited address, proven by the mailbox the invitation went to.
     #[cfg(feature = "invitations")]
@@ -233,6 +239,8 @@ impl AccountEvent {
             Self::ProvenThroughProvider => "proven_through_provider",
             #[cfg(feature = "external")]
             Self::IdentityLinked => "identity_linked",
+            #[cfg(feature = "external")]
+            Self::IdentityUnlinked => "identity_unlinked",
             #[cfg(feature = "invitations")]
             Self::CreatedThroughInvitation => "created_through_invitation",
             Self::Administered(action) => action.as_str(),

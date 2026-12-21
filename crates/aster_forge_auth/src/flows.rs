@@ -14,12 +14,14 @@
 //!   entry to the audit log, both composed by the product: all of it, or none, within
 //!   the policy's [`DeliveryDeadline`].
 //! - **What can be lost, and what that costs.** A request refused because the queue was full
-//!   (answered as accepted), one dropped after three retries, another error or the deadline,
+//!   ([`RequestRefused::Full`]), one dropped after three retries, another error or the deadline,
 //!   and those waiting when the process is killed: none of them wrote anything or took any
 //!   allowance, and the user asks again. A registration's mail is queued after its transaction
-//!   committed: when an activation mail is lost (no worker, a full queue, a crash before the
-//!   delivery), the account awaits activation without its mail, and "send the activation mail
-//!   again" recovers it within the window; a lost taken-address notice is not sent again.
+//!   committed and answers whether it was queued ([`RequestRefused::WorkerStopped`] or
+//!   [`RequestRefused::Full`] say it was not): when an activation mail is lost (a refused
+//!   enqueue, a crash before the delivery), the account awaits activation without its mail, and
+//!   "send the activation mail again" recovers it within the window; a lost taken-address notice
+//!   is not sent again.
 //!
 //! | State of the account | Password reset | Activation mail |
 //! |---|---|---|
@@ -138,6 +140,7 @@
 //!     Err(RequestRefused::Disabled) => answer_password_sign_in_off(),
 //!     Err(RequestRefused::Malformed) => answer_malformed(),
 //!     Err(RequestRefused::WorkerStopped) => answer_unavailable(),
+//!     Err(RequestRefused::Full) => answer_unavailable(),
 //! }
 //!
 //! // In the handler of POST /register (with activation on): one transaction, then one mail.
@@ -181,7 +184,9 @@
 //! // Committed: only now is the first factor valid (a rolled-back attempt's never leaves it).
 //! match registered {
 //!     Registered::CheckYourMail(mail) => {
-//!         flows.queue_registration_mail(mail, request_info);
+//!         // The account is committed: a refusal (no worker, a full queue) is not the answer's
+//!         // failure; the user asks for the mail again from the sign-in page.
+//!         let _ = flows.queue_registration_mail(mail, request_info);
 //!         answer_check_your_mail()
 //!     }
 //!     // Assumed: the password it registered with, no second hash (then the second factor).
@@ -281,7 +286,7 @@ pub use hooks::{
     MailFlow, NoticeMail,
 };
 #[cfg(feature = "external")]
-pub use hooks::{ExternalStepMail, MethodNotice};
+pub use hooks::{ExternalStepMail, IdentityAudit, MethodNotice};
 #[cfg(feature = "invitations")]
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use link_page::LinkPage;
@@ -533,7 +538,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// [`RequestRefused::Disabled`] when password sign-in is off, before the address is read;
     /// [`RequestRefused::NoPublicOrigin`] while no public origin is configured;
     /// [`RequestRefused::Malformed`] for an address that does not parse;
-    /// [`RequestRefused::WorkerStopped`] when no worker runs.
+    /// [`RequestRefused::WorkerStopped`] when no worker runs;
+    /// [`RequestRefused::Full`] when the deferred queue is full.
     pub fn request_password_reset(
         &self,
         email: &str,
@@ -594,23 +600,19 @@ impl<H: AccountHooks> AccountFlows<H> {
         origin: PublicOrigin,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        if self.enqueue(flow, Target::Login(identifier), origin, context) {
-            Ok(())
-        } else {
-            Err(RequestRefused::WorkerStopped)
-        }
+        self.enqueue(flow, Target::Login(identifier), origin, context)
     }
 
-    /// Pushes a request and logs how it went: `false` when no worker runs (one ERROR per
-    /// episode, counted). A full queue answers `true`: the request is dropped silently, with one
-    /// WARN per episode.
+    /// Pushes a request and logs how it went: [`RequestRefused::WorkerStopped`] when no worker
+    /// runs (one ERROR per episode, counted) and [`RequestRefused::Full`] when the queue is full
+    /// (one WARN per episode). Either way nothing was queued.
     fn enqueue(
         &self,
         flow: MailFlow,
         target: Target,
         origin: PublicOrigin,
         context: H::Context,
-    ) -> bool {
+    ) -> Result<(), RequestRefused> {
         let pushed = self.inner.queue.push(Request {
             flow,
             target,
@@ -625,15 +627,17 @@ impl<H: AccountHooks> AccountFlows<H> {
                         "account flow requests refused: the deferred mail worker is not running"
                     );
                 }
-                false
+                Err(RequestRefused::WorkerStopped)
             }
-            Ok(Pushed::Full { first: true }) => {
-                aster_forge_logging::warn!(
-                    flow = flow.as_str(),
-                    capacity = DEFERRED_QUEUE_CAPACITY,
-                    "account flow queue full: requests are answered but dropped"
-                );
-                true
+            Ok(Pushed::Full { first }) => {
+                if first {
+                    aster_forge_logging::warn!(
+                        flow = flow.as_str(),
+                        capacity = DEFERRED_QUEUE_CAPACITY,
+                        "account flow queue full: requests are refused"
+                    );
+                }
+                Err(RequestRefused::Full)
             }
             Ok(pushed) => {
                 aster_forge_logging::debug!(
@@ -641,7 +645,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     queued = pushed.as_str(),
                     "account flow request queued"
                 );
-                true
+                Ok(())
             }
         }
     }

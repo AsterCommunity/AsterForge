@@ -635,6 +635,7 @@ database_support::backend_tests! {
         a_delivered_mail_wakes_the_outbox_consumer,
         registration_mails_the_link_after_the_commit,
         a_stopped_worker_still_registers_and_a_resend_mails,
+        a_refused_registration_mail_is_reported,
         an_assumed_registration_mails_and_holds_nothing,
         an_assumed_registration_signs_in_with_its_first_factor,
         password_sign_in_off_refuses_every_registration,
@@ -952,8 +953,8 @@ use races::{
 #[cfg(feature = "database-container-tests")]
 use read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile;
 use registration::{
-    a_stopped_worker_still_registers_and_a_resend_mails, a_taken_address_answers_as_a_free_one,
-    an_assumed_registration_mails_and_holds_nothing,
+    a_refused_registration_mail_is_reported, a_stopped_worker_still_registers_and_a_resend_mails,
+    a_taken_address_answers_as_a_free_one, an_assumed_registration_mails_and_holds_nothing,
     an_assumed_registration_signs_in_with_its_first_factor,
     password_sign_in_off_refuses_every_registration, registration_mails_the_link_after_the_commit,
     taken_address_notices_have_their_own_allowance, the_registration_window_follows_the_policy,

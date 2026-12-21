@@ -39,6 +39,7 @@ mod policy;
 mod start;
 #[cfg(all(test, feature = "migrations"))]
 mod tests;
+mod unlink;
 
 pub use callback::{ExternalRejection, ExternalSignIn, PendingLink, SignedInHow};
 pub use link::{LinkCompletion, LinkDescription, NotLinked, ReportedAddress};

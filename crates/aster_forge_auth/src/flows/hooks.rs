@@ -15,6 +15,8 @@ use super::purge::PurgeStep;
 use crate::AccountId;
 use crate::accounts::lifecycle::ResetCredentials;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
+#[cfg(feature = "external")]
+use crate::external::store::ProviderId;
 use crate::verification::{LinkSecret, Mailing};
 use aster_forge_db::transaction::{TransactionEffects, TransactionRef};
 
@@ -439,6 +441,59 @@ impl LinkMail<'_> {
     }
 }
 
+/// The external identity an [`AccountEvent::IdentityLinked`] or [`AccountEvent::IdentityUnlinked`]
+/// audit names, from [`FlowAudit::identity`]: its provider, the namespace (issuer) of its subject,
+/// and the subject itself (`Debug` hides the subject).
+#[cfg(feature = "external")]
+#[derive(Clone, Copy)]
+pub struct IdentityAudit<'a> {
+    provider: ProviderId,
+    namespace: &'a str,
+    subject: &'a str,
+}
+
+#[cfg(feature = "external")]
+impl std::fmt::Debug for IdentityAudit<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("IdentityAudit")
+            .field("provider", &self.provider)
+            .field("namespace", &self.namespace)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "external")]
+impl<'a> IdentityAudit<'a> {
+    /// The identity's `provider`, `namespace` and `subject`, as stored on its row.
+    pub(crate) const fn new(provider: ProviderId, namespace: &'a str, subject: &'a str) -> Self {
+        Self {
+            provider,
+            namespace,
+            subject,
+        }
+    }
+
+    /// The provider the identity was linked through: the product's provider row id.
+    #[must_use]
+    pub const fn provider(&self) -> ProviderId {
+        self.provider
+    }
+
+    /// Who issued the subject: an `OpenID` Connect issuer, `qq:<client id>`, or an `OAuth2`
+    /// origin.
+    #[must_use]
+    pub const fn namespace(&self) -> &'a str {
+        self.namespace
+    }
+
+    /// The subject at the provider (its user id there).
+    #[must_use]
+    pub const fn subject(&self) -> &'a str {
+        self.subject
+    }
+}
+
 /// An audit entry for [`AccountHooks::flow_audit`] to compose: an event of an account, written
 /// by Forge in the transaction that made it happen.
 #[derive(Debug)]
@@ -448,6 +503,11 @@ pub struct FlowAudit<'a> {
     pub(super) actor: Option<AccountId>,
     /// How the link was mailed, for a mailed link's event; `None` for every other event.
     pub(super) mailing: Option<Mailing>,
+    /// The external identity the event names, for [`AccountEvent::IdentityLinked`] and
+    /// [`AccountEvent::IdentityUnlinked`]; `None` for every other event. Borrowed so a flow's
+    /// future grows by a pointer only.
+    #[cfg(feature = "external")]
+    pub(super) identity: Option<&'a IdentityAudit<'a>>,
     pub(super) key: &'a IdempotencyKey,
 }
 
@@ -482,6 +542,15 @@ impl FlowAudit<'_> {
     #[must_use]
     pub const fn is_repeat(&self) -> bool {
         matches!(self.mailing, Some(Mailing::Again))
+    }
+
+    /// The external identity the event names, for [`AccountEvent::IdentityLinked`] and
+    /// [`AccountEvent::IdentityUnlinked`]: its provider, namespace and subject. `None` for every
+    /// other event.
+    #[cfg(feature = "external")]
+    #[must_use]
+    pub const fn identity(&self) -> Option<&IdentityAudit<'_>> {
+        self.identity
     }
 
     /// The audit row's idempotency key: this event's own. Use it as

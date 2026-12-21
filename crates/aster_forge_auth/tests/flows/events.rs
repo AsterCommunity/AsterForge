@@ -30,6 +30,8 @@ const EVENTS: &[AccountEvent] = &[
     AccountEvent::ProvenThroughProvider,
     #[cfg(feature = "external")]
     AccountEvent::IdentityLinked,
+    #[cfg(feature = "external")]
+    AccountEvent::IdentityUnlinked,
     #[cfg(feature = "invitations")]
     AccountEvent::CreatedThroughInvitation,
 ];

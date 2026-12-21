@@ -16,7 +16,7 @@ use super::super::flows::{
 };
 use super::super::identities::link::{NewIdentity, ProfileSnapshot};
 use crate::external::store::{
-    ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId, Unlink,
+    ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
 };
 use crate::testing::{Backend, SecondsClock, accounts_of, hold, stores};
 
@@ -211,13 +211,12 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
         .expect("sign in");
         assert_eq!(signed_in.as_str(), "provider_mismatch");
         let unlinked = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
-            identities
-                .unlink_in(hold(&accounts, auth, ALICE).await, identity.id)
-                .await
+            let held = hold(&accounts, auth, ALICE).await.advance::<Identity>();
+            identities.unlink_row_in(&held, identity.id).await
         })
         .await
         .expect("unlink");
-        assert_eq!(unlinked, Unlink::Unlinked);
+        assert!(unlinked.is_some(), "the unlink deleted the identity");
     })
     .await;
 

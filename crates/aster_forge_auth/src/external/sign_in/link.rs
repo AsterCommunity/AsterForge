@@ -16,6 +16,7 @@ use crate::cookies::{Answered, CookieHeaders, CookieIntent};
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowHash, PendingFlow};
 use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
+use crate::flows::IdentityAudit;
 
 /// What the link page shows: nothing preselected (m18, m19).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,8 +290,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             .preferred_username
             .as_deref()
             .unwrap_or_else(|| flow.subject.as_str());
+        let identity = IdentityAudit::new(
+            flow.provider,
+            flow.namespace.as_str(),
+            flow.subject.as_str(),
+        );
         self.accounts
-            .identity_linked_in(&held, &policy.display_name, external, context)
+            .identity_linked_in(&held, &policy.display_name, external, identity, context)
             .await?;
         Ok(Some(consumed))
     }
