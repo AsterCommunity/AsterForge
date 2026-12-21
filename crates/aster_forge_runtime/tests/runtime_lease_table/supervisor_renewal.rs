@@ -147,7 +147,7 @@ async fn hold_lease_row(
     let release = Arc::new(Notify::new());
     let guard_db = guard_db.clone();
     let fence = fence.clone();
-    let task = {
+    let mut task = {
         let locked = locked.clone();
         let release = release.clone();
         tokio::spawn(async move {
@@ -160,7 +160,18 @@ async fn hold_lease_row(
             .await
         })
     };
-    locked.notified().await;
+    let locked_in_time = tokio::time::timeout(SCENARIO_TIMEOUT, async {
+        tokio::select! {
+            biased;
+            outcome = &mut task => Err(outcome.expect("the guarded task joins")),
+            () = locked.notified() => Ok(()),
+        }
+    })
+    .await
+    .expect("the guarded transaction locks the lease row in time");
+    if let Err(error) = locked_in_time {
+        panic!("the guarded transaction ended before locking the lease row: {error:?}");
+    }
     (task, release)
 }
 
