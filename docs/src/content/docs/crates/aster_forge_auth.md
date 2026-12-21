@@ -797,7 +797,7 @@ AsterYggdrasil（`accounts` + `external` + `invitations`，#828）实现 12 个�
 
 | 表 | 内容 | 可见性 |
 | --- | --- | --- |
-| `aster_forge_external_auth_identities` | 外部身份（namespace + subject）关联到哪个产品账号（`account_id`）、经由哪个 provider（`provider_id`） | `ExternalIdentityStore`：读和删除公开，关联和登录只在 crate 内（内核用） |
+| `aster_forge_external_auth_identities` | 外部身份（namespace + subject）关联到哪个产品账号（`account_id`）、经由哪个 provider（`provider_id`） | `ExternalIdentityStore`：读公开（`find`、`find_for_account`、`list_for_account`），解绑经 `ExternalFlows::unlink_in`；关联和登录只在 crate 内（内核用） |
 | `aster_forge_external_auth_login_flows` | 已开始的登录：`state` 的哈希、浏览器绑定、PKCE、nonce、回跳地址 | crate 内（登录 kernel 专用） |
 | `aster_forge_external_auth_pending_flows` | 回调后还需要一步（邮件步骤、登录后关联）的身份；不指向任何账号 | crate 内（登录 kernel 专用） |
 

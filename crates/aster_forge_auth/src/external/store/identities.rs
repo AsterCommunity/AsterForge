@@ -1,5 +1,6 @@
-//! [`ExternalIdentityStore`]: reads and deletes of linked external identities (public), and the
-//! kernel's link and sign-in (crate-private, in [`link`]).
+//! [`ExternalIdentityStore`]: reads of linked external identities (public), and the kernel's
+//! link, sign-in and row delete (crate-private, in [`link`]); unlinking is public only through
+//! `ExternalFlows::unlink_in` in `crate::external::sign_in`.
 
 use crate::accounts::Held;
 use crate::stage::Identity;

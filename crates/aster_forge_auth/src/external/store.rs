@@ -2,8 +2,9 @@
 //!
 //! - `aster_forge_external_auth_identities`: which product account an external identity
 //!   (namespace and subject) is linked to, through which provider. [`ExternalIdentityStore`] is
-//!   public for reads and deletes; linking and signing in happen only through the sign-in kernel
-//!   of this crate, so those methods are crate-private.
+//!   public for reads; unlinking is the sign-in kernel's flow entry
+//!   (`ExternalFlows::unlink_in` in `crate::external::sign_in`), and linking and signing in
+//!   happen only through that kernel, so the store's own writes are crate-private.
 //! - `aster_forge_external_auth_login_flows` and `aster_forge_external_auth_pending_flows`: the
 //!   short-lived state of a sign-in, used only by the kernel (crate-private).
 //!
