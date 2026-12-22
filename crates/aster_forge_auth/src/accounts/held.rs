@@ -55,6 +55,14 @@ impl<'t, S> Held<'t, S> {
             locked_at: self.locked_at,
         }
     }
+
+    /// The witness alone, at the same stage, for a Forge entry that takes a `HeldSession` for
+    /// its proof and then reaches a store that needs only the stage and not the account
+    /// (`ExternalFlows::delete_provider_in`). Never public: no product drops a held account.
+    #[cfg(feature = "external")]
+    pub(crate) fn into_auth(self) -> AuthTxn<'t, S> {
+        self.auth
+    }
 }
 
 impl<'t> Held<'t> {

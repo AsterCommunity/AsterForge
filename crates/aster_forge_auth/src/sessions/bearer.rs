@@ -397,11 +397,13 @@ async fn revoke_beyond(
     if live.len() <= keep {
         return Ok(0);
     }
-    // Newest first, by the latest rotation or the issue.
+    // Newest first, by the latest rotation or the issue. A rotation stamped earlier than the
+    // session's issue comes from an instance whose clock runs behind, and must not sort the
+    // session older than when it was issued.
     live.sort_by(
         |(a_id, a_created, a_rotated), (b_id, b_created, b_rotated)| {
             let latest = |created: &DateTime<Utc>, rotated: &Option<DateTime<Utc>>| {
-                rotated.unwrap_or(*created)
+                rotated.unwrap_or(*created).max(*created)
             };
             latest(b_created, b_rotated)
                 .cmp(&latest(a_created, a_rotated))

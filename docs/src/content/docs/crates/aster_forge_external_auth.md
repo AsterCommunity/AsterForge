@@ -170,6 +170,8 @@ fn runtime_provider_config(
 
 **担保程度**：`ExternalAuthProfile::evidence(Authority { kind, authoritative_domains, trusted_tenant }, email)` 给出 `Evidence::{Authoritative, Verified, None}`：权威域名里、provider 报告已核实（Microsoft、QQ 的标志不算），或受信任的 Microsoft 租户为自己的成员担保（`tenant()` 等于受信任的租户、`domain_owner_verified()`）时是 `Authoritative`；其他报告已核实的是 `Verified`；否则 `None`。外部登录内核（`aster_forge_auth` 的 `external`）按它判断，从不按地址关联账号。
 
+**Microsoft 声明与 openidconnect 升级（A07-N2）**：`microsoft.rs` 用已验签 `id_token` 的 `Display`（openidconnect 4.1 `JsonWebToken::serialize` 的形状 `{signing_input}.{signature}`）取第二段 JSON，读 `tid`、`idp`、`acct`、`xms_edov`。这是对上游 `Display` 内部形状的依赖：升级 `openidconnect` 时（含小版本）先核对 `JsonWebToken` 的 `Display`/`serialize` 形状并跑 Microsoft 测试 `a_token_reports_the_tenant_that_issued_it`、`only_a_member_with_a_verified_domain_vouches`、`a_trusted_tenant_vouches_only_for_its_own_tokens`。形状若变，`verified_payload` 返回 `None`，`tenant` 与 `domain_owner_verified` 全部失效（fail closed：受信任租户不再为任何地址担保，登录照常），需更新 `verified_payload` 并在 CHANGELOG 记录这次 openidconnect 升级与核对结果。
+
 ## 规范化规则
 
 模块：`aster_forge_external_auth::provider::normalize`

@@ -12,6 +12,7 @@ use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use crate::accounts::AccountLock;
+use crate::sessions::{Recency, SessionLock};
 use crate::stage::Identity;
 use crate::{AccountId, AuthConnection};
 use aster_forge_db::ExecuteSql as _;
@@ -258,6 +259,12 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
         .provider_table
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let (flows, session, connection) = second_flows(&database, &world).await;
+    let proof = super::link::session_of(
+        &world,
+        &super::account_by(&world, "user4@example.com").await,
+        0,
+    )
+    .await;
     let (reached, release) = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -285,7 +292,15 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
     reached.notified().await;
     let mut deletion = tokio::spawn(async move {
         let deleted = with_transaction(&AuthConnection::new(&connection), async |auth| {
-            flows.delete_provider_in(auth, super::PROVIDER).await
+            let SessionLock::Held(held) = flows
+                .accounts
+                .account_store()
+                .lock_session(auth, &proof, Recency::Any)
+                .await?
+            else {
+                panic!("the session is live");
+            };
+            flows.delete_provider_in(held, super::PROVIDER).await
         })
         .await;
         connection.close().await.expect("close");
@@ -350,6 +365,12 @@ pub(super) async fn a_provider_deleted_after_a_plain_read_keeps_no_identity(back
         .provider_table
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let (flows, session, connection) = second_flows(&database, &world).await;
+    let proof = super::link::session_of(
+        &world,
+        &super::account_by(&world, "user4@example.com").await,
+        0,
+    )
+    .await;
     let (reached, release) = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -384,7 +405,15 @@ pub(super) async fn a_provider_deleted_after_a_plain_read_keeps_no_identity(back
                 .execute_sql("SELECT COUNT(*) FROM product_providers")
                 .await
                 .expect("a plain read");
-            flows.delete_provider_in(auth, super::PROVIDER).await
+            let SessionLock::Held(held) = flows
+                .accounts
+                .account_store()
+                .lock_session(auth, &proof, Recency::Any)
+                .await?
+            else {
+                panic!("the session is live");
+            };
+            flows.delete_provider_in(held, super::PROVIDER).await
         })
         .await;
         connection.close().await.expect("close");

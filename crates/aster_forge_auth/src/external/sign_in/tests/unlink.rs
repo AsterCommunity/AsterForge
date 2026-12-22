@@ -46,10 +46,7 @@ async fn unlink_by(world: &World, by: &SessionProof, identity: IdentityId) -> Un
             else {
                 panic!("the session is live");
             };
-            world
-                .flows
-                .unlink_in(held.into_held(), identity, &"unlink")
-                .await
+            world.flows.unlink_in(held, identity, &"unlink").await
         },
     )
     .await
