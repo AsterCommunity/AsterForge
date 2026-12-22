@@ -4,10 +4,6 @@
 //! runs on `PostgreSQL` and `MySQL`; `cutoff` is unit-tested in the module.
 
 #![cfg(feature = "database-container-tests")]
-#![expect(
-    clippy::arithmetic_side_effects,
-    reason = "test code: a panic fails the test"
-)]
 
 use std::num::NonZeroU32;
 use std::time::Duration;

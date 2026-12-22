@@ -140,6 +140,7 @@ impl std::fmt::Display for MigrationLockStep {
 }
 
 /// A failed lock or transaction statement at `stage`.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 fn lock_session(stage: DriverStage) -> impl FnOnce(DbErr) -> MigrationLockError {
     move |error| MigrationLockError::Database(DriverError::new(stage, error))
 }
@@ -753,11 +754,12 @@ mod tests {
         });
         let events = logs.events();
         assert_eq!(events.len(), 1, "{}", logs.text());
-        assert_eq!(events[0].level, Level::Info, "{}", logs.text());
+        let event = events.first().expect("one lock wait event");
+        assert_eq!(event.level, Level::Info, "{}", logs.text());
         assert_eq!(
-            events[0].message,
+            event.message,
             "waiting for the migration lock held by another instance or another writer in this process"
         );
-        assert_eq!(events[0].field("backend"), Some("sqlite"));
+        assert_eq!(event.field("backend"), Some("sqlite"));
     }
 }
