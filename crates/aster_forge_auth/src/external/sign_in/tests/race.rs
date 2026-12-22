@@ -347,6 +347,10 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
 /// commits, and `KeyOrdered`'s key read of the provider's identities still finds the new identity
 /// and deletes it: Forge's write transactions read each statement fresh (`READ COMMITTED`, #799),
 /// where `MySQL`'s `REPEATABLE READ` answered from the snapshot of that first read.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one deterministic READ COMMITTED race scenario: setup, pause point and assertions share the same world"
+)]
 pub(super) async fn a_provider_deleted_after_a_plain_read_keeps_no_identity(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = Arc::new(world_on(db).await);
