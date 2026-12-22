@@ -65,6 +65,8 @@ struct TestLeaseStore {
     renew_steps: Mutex<VecDeque<RenewStep>>,
     /// Paused-clock delay before each scripted acquisition is applied.
     acquire_delays: Mutex<VecDeque<Duration>>,
+    /// Paused-clock delay before each scripted release is applied.
+    release_delays: Mutex<VecDeque<Duration>>,
     renewals: AtomicUsize,
     /// When each renewal call started, on the (paused) runtime clock.
     renewal_instants: Mutex<Vec<Instant>>,
@@ -82,6 +84,7 @@ impl Default for TestLeaseStore {
             rows: Mutex::default(),
             renew_steps: Mutex::default(),
             acquire_delays: Mutex::default(),
+            release_delays: Mutex::default(),
             renewals: AtomicUsize::default(),
             renewal_instants: Mutex::default(),
             blocked_successes: AtomicUsize::default(),
@@ -193,6 +196,10 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
     }
 
     async fn release(&self, fence: &RuntimeLeaseFence) -> Result<(), Self::Error> {
+        let delay = self.release_delays.lock().await.pop_front();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         let mut rows = self.rows.lock().await;
         if let Some(row) = rows.get_mut(fence.lease_id.as_str())
             && row.owner_id == fence.owner_id
@@ -922,4 +929,5 @@ async fn takeover_after_a_stalled_leader_gets_the_next_generation() {
     handle_b.await.expect("follower should join");
 }
 
+mod panic_isolation;
 mod renewal;

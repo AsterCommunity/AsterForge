@@ -2,7 +2,12 @@
 
 #[cfg(any(feature = "store", test))]
 use std::future::Future;
+#[cfg(any(feature = "store", test))]
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
+
+#[cfg(any(feature = "store", test))]
+use futures::FutureExt as _;
 
 #[cfg(any(feature = "store", test))]
 use aster_forge_logging::{FailureEdge, Instrument as _};
@@ -401,6 +406,20 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 ///   is rejected once another acquisition has happened, which closes the
 ///   window for guarded writes. Unguarded writes have no such protection.
 ///
+/// # Panic isolation
+///
+/// `start_workload` and `stop_workload` are product closures and run under
+/// `catch_unwind`, so a panic does not unwind out of the supervisor. A panic is
+/// logged at ERROR with a fixed message and no payload, and is treated as a
+/// workload failure: the supervisor does not trust either closure's state after
+/// a panic. When `start_workload` panics, no workload exists to stop; the
+/// supervisor releases the just-acquired lease (bounded and best effort, like a
+/// late acquisition) so standbys do not wait a full TTL, then waits the standby
+/// retry interval before acquiring again, until shutdown. When `stop_workload`
+/// panics, the existing release rule still runs: the lease is released after a
+/// shutdown or when shutdown was requested, and not after a lost fence or the
+/// local deadline.
+///
 /// # Time
 ///
 /// The supervisor reads no wall clock: its deadlines are monotonic. The store reads the
@@ -645,21 +664,7 @@ async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
                     // Release (bounded, best effort) so a persistently slow
                     // acquirer does not hold the lease against healthy standbys,
                     // then wait like a standby before trying again.
-                    match tokio::time::timeout(
-                        config.effective_renew_interval(),
-                        store.release(&fence),
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => aster_forge_logging::warn!(
-                            error = &error as &dyn std::error::Error,
-                            "failed to release a late runtime lease acquisition"
-                        ),
-                        Err(_) => aster_forge_logging::warn!(
-                            "releasing a late runtime lease acquisition timed out"
-                        ),
-                    }
+                    release_bounded(&store, &config, &fence, "late_acquisition").await;
                     sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token)
                         .await;
                     continue;
@@ -744,7 +749,24 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     StopFut: Future<Output = ()> + Send,
 {
     let workload_token = CancellationToken::new();
-    let workload = start_workload(workload_token.clone(), fence.clone());
+    let workload = match std::panic::catch_unwind(AssertUnwindSafe(|| {
+        start_workload(workload_token.clone(), fence.clone())
+    })) {
+        Ok(workload) => workload,
+        Err(_) => {
+            aster_forge_logging::error!(
+                reason = "start_panicked",
+                "runtime lease workload start panicked"
+            );
+            // No workload exists to stop and the closure's state is not trusted.
+            // Give the lease back (bounded, best effort) so standbys do not wait a
+            // full TTL, then back off like a standby so a start closure that keeps
+            // panicking cannot spin hot.
+            release_bounded(store, config, &fence, "start_panicked").await;
+            sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
+            return;
+        }
+    };
     let exit = renew_until_exit(store, config, &fence, acquire_sent_at, &shutdown_token).await;
 
     match exit {
@@ -756,7 +778,23 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
         OwnedLeaseExit::Lost => aster_forge_logging::warn!("runtime lease ownership lost"),
     }
     workload_token.cancel();
-    stop_workload(workload).await;
+    // The owning async block runs the product closure and drops its future inside
+    // the unwind boundary, so neither construction nor polling can skip the release
+    // rule below.
+    #[expect(
+        clippy::redundant_async_block,
+        reason = "the owning async block runs the stop closure and drops its future inside catch_unwind"
+    )]
+    let stopped = AssertUnwindSafe(async { stop_workload(workload).await })
+        .catch_unwind()
+        .await;
+    if stopped.is_err() {
+        aster_forge_logging::error!(
+            exit = exit.as_str(),
+            reason = "stop_panicked",
+            "runtime lease workload stop panicked"
+        );
+    }
     aster_forge_logging::debug!(exit = exit.as_str(), "runtime lease workload stopped");
 
     // Shutdown may also arrive while the workload is stopping after a lost
@@ -765,6 +803,28 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     // cannot touch a lease another instance has taken over.
     if matches!(exit, OwnedLeaseExit::Shutdown) || shutdown_token.is_cancelled() {
         release_on_shutdown(store, &fence).await;
+    }
+}
+
+#[cfg(any(feature = "store", test))]
+/// Releases `fence` with the renewal interval as its bound, so a stalled store cannot keep the
+/// lease held against standbys. Best effort: failures are logged at WARN. `reason` records why
+/// the lease is being given back (`late_acquisition` or `start_panicked`); callers back off
+/// afterwards.
+async fn release_bounded<Store: RuntimeLeaseStore>(
+    store: &Store,
+    config: &RuntimeLeaseConfig,
+    fence: &RuntimeLeaseFence,
+    reason: &'static str,
+) {
+    match tokio::time::timeout(config.effective_renew_interval(), store.release(fence)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => aster_forge_logging::warn!(
+            reason,
+            error = &error as &dyn std::error::Error,
+            "failed to release runtime lease"
+        ),
+        Err(_) => aster_forge_logging::warn!(reason, "releasing runtime lease timed out"),
     }
 }
 
