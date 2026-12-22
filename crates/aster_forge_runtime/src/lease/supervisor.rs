@@ -207,6 +207,11 @@ impl RuntimeLeaseConfig {
 /// `now`, and held at [`LATEST_STORABLE`] when the sum would pass it (an absurd TTL is a lease
 /// that never expires in practice, never a panic or an unstorable time).
 ///
+/// A zero `ttl` returns `now`: the lease is immediately expired (`expires_at <= now`) and another
+/// owner can take it over at the same reading. The supervisor never passes zero
+/// ([`RuntimeLeaseConfig`] substitutes [`DEFAULT_RUNTIME_LEASE_TTL`]); direct store callers must
+/// pass a positive TTL.
+///
 /// `RuntimeLeaseDbStore` dates an acquisition and a renewal with it, from its own reading
 /// of its clock (whole microseconds, so the expiry is too).
 #[must_use]
@@ -226,7 +231,8 @@ pub struct RuntimeLeaseClaim<'a> {
     /// The claiming process's runtime id.
     pub owner_id: &'a RuntimeId,
     /// How long an acquisition lasts: the store stores
-    /// [`runtime_lease_expires_at`]`(now, ttl)` for its own reading `now`.
+    /// [`runtime_lease_expires_at`]`(now, ttl)` for its own reading `now`. A zero TTL stores
+    /// `now`, leaving a lease another owner can take over at once; pass a positive duration.
     pub ttl: Duration,
 }
 

@@ -7,10 +7,10 @@
 //! whose reply was lost is simply repeated.
 //!
 //! Unlike the group path there is no root to collapse into — byte keys are the product's
-//! arbitrary strings — so past [`BYTE_PENDING_DELETES_CAP`] keys the oldest is evicted and the
-//! loss is made visible (`CacheEvent::ByteDeletesEvicted`): that key's staleness window falls
-//! back to its Redis TTL when it has one (keys without a TTL can stay readable until an explicit
-//! delete succeeds), counted instead of a silent resurface.
+//! arbitrary strings — so past [`BYTE_PENDING_DELETES_CAP`] keys the oldest are evicted and the
+//! loss is made visible (one `CacheEvent::ByteDeletesEvicted` per evicted key): an evicted key's
+//! staleness window falls back to its Redis TTL when it has one (keys without a TTL can stay
+//! readable until an explicit delete succeeds), counted instead of a silent resurface.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -31,6 +31,12 @@ impl Snapshot {
     pub(super) fn keys(&self) -> impl Iterator<Item = &[u8]> {
         self.0.iter().map(|(key, _)| key.as_slice())
     }
+
+    /// Whether the snapshot holds no keys to replay: `DEL` with no arguments is a Redis command
+    /// error, so an empty snapshot must not reach Redis.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -41,10 +47,6 @@ pub(super) struct BytePendingDeletes {
 impl BytePendingDeletes {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.state().keys.is_empty()
     }
 
     /// Whether `key` is kept: this instance's delete of it has not landed on Redis.
@@ -71,7 +73,7 @@ impl BytePendingDeletes {
         }
     }
 
-    /// Keeps `keys`, and says whether the oldest had to be evicted past the cap.
+    /// Keeps `keys`, and says how many of the oldest were evicted past the cap.
     pub(super) fn record(&self, keys: &[Vec<u8>]) -> Recorded {
         let mut state = self.state();
         state.sequence = state.sequence.wrapping_add(1);
@@ -79,8 +81,9 @@ impl BytePendingDeletes {
         for key in keys {
             state.keys.insert(key.clone(), sequence);
         }
-        let mut evicted = false;
-        while state.keys.len() > BYTE_PENDING_DELETES_CAP {
+        let excess = state.keys.len().saturating_sub(BYTE_PENDING_DELETES_CAP);
+        let mut evicted = 0_usize;
+        while evicted < excess {
             let oldest = state
                 .keys
                 .iter()
@@ -90,12 +93,12 @@ impl BytePendingDeletes {
                 break;
             };
             state.keys.remove(&oldest);
-            evicted = true;
+            evicted = evicted.saturating_add(1);
         }
-        if evicted {
-            Recorded::EvictedOldest
-        } else {
+        if evicted == 0 {
             Recorded::Kept
+        } else {
+            Recorded::Evicted(evicted)
         }
     }
 
@@ -131,8 +134,8 @@ impl BytePendingDeletes {
 pub(super) enum Recorded {
     /// Kept as they are.
     Kept,
-    /// The set went over its cap and the oldest was evicted.
-    EvictedOldest,
+    /// The set went over its cap and this many of the oldest keys were evicted.
+    Evicted(usize),
 }
 
 #[cfg(test)]

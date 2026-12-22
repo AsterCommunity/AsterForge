@@ -207,3 +207,54 @@ pub(super) async fn acquisitions_run_the_fewest_statements(backend: Backend) {
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// A zero TTL stores the store's own reading as the expiry, so a direct caller's acquisition or
+/// renewal is immediately takeoverable at that reading; `renew` still answers `Applied` while the
+/// fence holds. The supervisor substitutes `DEFAULT_RUNTIME_LEASE_TTL` for zero instead.
+pub(super) async fn zero_ttl_is_immediately_takeoverable(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
+    let contender_db = second_connection(&database).await;
+    let contender = store_on(&contender_db).await;
+
+    store.clock.set(start());
+    assert_eq!(
+        store
+            .store
+            .try_acquire(RuntimeLeaseClaim {
+                lease_id: &LEASE_ID,
+                owner_id: &owner("node-a"),
+                ttl: std::time::Duration::ZERO,
+            })
+            .await
+            .expect("acquire"),
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    assert_eq!(stored_lease(&db).await.expires_at, start());
+    // `expires_at <= now`: another owner takes over at the same reading.
+    assert_eq!(
+        acquire(&contender, "node-b", start(), 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 2 }
+    );
+
+    // A zero-TTL renewal is applied, stores the reading, and leaves the lease immediately
+    // takeoverable again.
+    contender.clock.set(start());
+    assert_eq!(
+        contender
+            .store
+            .renew(&fence("node-b", 2), std::time::Duration::ZERO)
+            .await
+            .expect("renew"),
+        FencedWrite::Applied
+    );
+    assert_eq!(stored_lease(&db).await.expires_at, start());
+    assert_eq!(
+        acquire(&store, "node-a", start(), 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 3 }
+    );
+
+    contender_db.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

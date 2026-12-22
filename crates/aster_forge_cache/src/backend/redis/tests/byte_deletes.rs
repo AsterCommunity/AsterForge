@@ -175,3 +175,138 @@ async fn a_write_does_not_cancel_a_delete_recorded_while_it_was_in_flight() {
         );
     }
 }
+
+/// A pending delete of this key whose replay lands before the claim: Redis is not asked about
+/// the old value, and the claim writes the new value and cancels the kept delete.
+#[tokio::test]
+async fn a_claim_after_redis_recovers_replays_the_delete_before_deciding() {
+    let (cache, redis) = cache_with_fake_redis(60);
+    redis.insert("slot", b"old");
+
+    redis.set_fail_operations(Faults::Injected);
+    cache.delete("slot").await;
+    assert!(cache.byte_pending.contains(b"slot"));
+    redis.set_fail_operations(Faults::Cleared);
+    close_fallback_circuit(&cache);
+
+    assert_eq!(
+        cache
+            .set_bytes_if_absent("slot", b"new".to_vec(), Some(60))
+            .await,
+        crate::SetIfAbsent::Claimed
+    );
+    assert_eq!(redis.stored_value("slot"), Some(b"new".to_vec()));
+    assert!(
+        !cache.byte_pending.contains(b"slot"),
+        "the replayed delete was settled before the claim"
+    );
+}
+
+/// The old Redis value a kept delete should have hidden must not answer `NotClaimed`, on either
+/// the zero-TTL or the non-zero-TTL path.
+#[tokio::test]
+async fn a_stale_redis_value_does_not_answer_not_claimed_for_a_pending_delete() {
+    for ttl in [Some(0), Some(60)] {
+        let (cache, redis) = cache_with_fake_redis(60);
+        redis.insert("slot", b"old");
+        redis.refuse_deletes.store(true, Ordering::SeqCst);
+        cache.delete("slot").await;
+        assert!(cache.byte_pending.contains(b"slot"));
+
+        assert_eq!(
+            cache
+                .set_bytes_if_absent("slot", b"new".to_vec(), ttl)
+                .await,
+            crate::SetIfAbsent::Claimed,
+            "{ttl:?}: the stale value must not answer NotClaimed"
+        );
+        if ttl == Some(0) {
+            // Zero TTL retains nothing, and the old Redis value stays hidden while pending.
+            assert_eq!(cache.get_bytes("slot").await, None);
+        } else {
+            // The local claim serves this instance while the delete stays pending.
+            assert_eq!(cache.get_bytes("slot").await, Some(b"new".to_vec()));
+            assert_eq!(redis.stored_value("slot"), Some(b"old".to_vec()));
+        }
+    }
+}
+
+/// A live local shadow is the value this instance sees while a delete is pending, so a claim
+/// must be refused rather than writing to Redis.
+#[tokio::test]
+async fn a_local_shadow_value_answers_not_claimed_while_the_delete_is_pending() {
+    for ttl in [Some(0), Some(60)] {
+        let (cache, redis) = cache_with_fake_redis(60);
+        redis.set_fail_operations(Faults::Injected);
+        cache.delete("slot").await;
+        cache.set_bytes("slot", b"local".to_vec(), Some(60)).await;
+        assert!(cache.byte_pending.contains(b"slot"));
+        assert_eq!(cache.get_bytes("slot").await, Some(b"local".to_vec()));
+        redis.set_fail_operations(Faults::Cleared);
+        close_fallback_circuit(&cache);
+        redis.refuse_deletes.store(true, Ordering::SeqCst);
+
+        assert_eq!(
+            cache
+                .set_bytes_if_absent("slot", b"new".to_vec(), ttl)
+                .await,
+            crate::SetIfAbsent::NotClaimed,
+            "{ttl:?}"
+        );
+        assert!(
+            !redis.contains_key("slot"),
+            "{ttl:?}: nothing written to redis"
+        );
+    }
+}
+
+/// An empty pending set never sends an argument-less `DEL` to Redis; a non-empty one replays.
+#[tokio::test]
+async fn an_empty_pending_set_sends_no_delete_command() {
+    let (cache, redis) = cache_with_fake_redis(60);
+    cache.flush_byte_deletes().await;
+    assert_eq!(
+        redis.delete_keys_call_count(),
+        0,
+        "an empty snapshot must not send DEL"
+    );
+
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    cache.delete("kept").await;
+    redis.refuse_deletes.store(false, Ordering::SeqCst);
+    cache.flush_byte_deletes().await;
+    assert_eq!(
+        redis.delete_keys_call_count(),
+        1,
+        "the kept delete is replayed once"
+    );
+}
+
+/// Every key a batch evicts past the bound is counted, not one per batch.
+#[tokio::test]
+async fn a_batch_eviction_counts_every_evicted_key() {
+    use crate::backend::redis::byte_pending::BYTE_PENDING_DELETES_CAP;
+    use crate::rate::gcra::tests::CountingRecorder;
+
+    let redis = Arc::new(FakeRedisClient::default());
+    let recorder = Arc::new(CountingRecorder::default());
+    let cache = RedisCacheInner::new(
+        redis.clone(),
+        60,
+        crate::CacheMetrics::new(recorder.clone()),
+    );
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    let keys: Vec<String> = (0..BYTE_PENDING_DELETES_CAP + 5)
+        .map(|index| format!("evict:{index}"))
+        .collect();
+    cache.delete_many(&keys).await;
+
+    let evicted = recorder
+        .others
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| **event == crate::CacheEvent::ByteDeletesEvicted)
+        .count();
+    assert_eq!(evicted, 5);
+}

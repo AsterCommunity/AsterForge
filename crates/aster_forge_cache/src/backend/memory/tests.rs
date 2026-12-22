@@ -425,3 +425,29 @@ async fn gcra_capacity_is_set_at_construction() {
         }
     );
 }
+
+/// `set_bytes` replaces a claimed value unconditionally, so the old committed reservation is
+/// stale: it must not keep refusing `set_bytes_if_absent` until its old TTL passes.
+#[tokio::test]
+async fn set_bytes_clears_a_committed_reservation() {
+    let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
+    assert_eq!(
+        cache
+            .set_bytes_if_absent("slot", b"first".to_vec(), Some(60))
+            .await,
+        SetIfAbsent::Claimed
+    );
+    assert_eq!(
+        cache.reservations.reserve("slot", Some(60)),
+        Reservation::Refused,
+        "the claim committed a reservation"
+    );
+
+    cache.set_bytes("slot", b"second".to_vec(), Some(60)).await;
+
+    assert_eq!(
+        cache.reservations.reserve("slot", Some(60)),
+        Reservation::Reserved,
+        "overwriting the value cleared its reservation"
+    );
+}

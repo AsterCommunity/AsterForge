@@ -482,7 +482,44 @@ where
         value: Vec<u8>,
         ttl_secs: Option<u64>,
     ) -> SetIfAbsent {
+        // Replay kept deletes first: if this key's delete lands, Redis no longer holds the value
+        // the delete should have hidden when the claim is decided (M06-1).
+        self.flush_byte_deletes().await;
         let ttl = ttl_secs.unwrap_or(self.default_ttl);
+        if self.byte_pending.contains(key.as_bytes()) {
+            // The key's delete has not landed on Redis, so Redis may still hold the value it
+            // should have hidden. The local shadow decides whether a live value exists, as it
+            // does for `get_bytes` and `take_bytes`; the stale Redis value must not answer
+            // `NotClaimed`.
+            if self.get_local_bytes(key).await.is_some() {
+                return SetIfAbsent::NotClaimed;
+            }
+            if ttl == 0 {
+                // A zero-TTL claim retains nothing, so its answer is just whether a live value
+                // exists, which the local shadow above showed it does not.
+                return SetIfAbsent::Claimed;
+            }
+            // A successful NX is a real claim and cancels the kept delete, like the normal
+            // path. A miss (the stale Redis value) or no answer falls back to the local claim,
+            // which serves this instance until the replay lands.
+            let pending_before = self.byte_pending.sequence();
+            return match self
+                .redis_operation(
+                    RedisOperation::SetIfAbsent,
+                    self.redis.set_nx_ex(key, value.clone(), ttl),
+                )
+                .await
+                .ok()
+            {
+                Some(Some(_)) => {
+                    self.byte_pending
+                        .remove_recorded_up_to(key.as_bytes(), pending_before);
+                    self.delete_local(key).await;
+                    SetIfAbsent::Claimed
+                }
+                Some(None) | None => self.set_local_bytes_if_absent(key, value, ttl_secs).await,
+            };
+        }
         if ttl == 0 {
             // A zero-TTL insert expires immediately, so the outcome only depends on
             // whether a live value exists; nothing is retained either way.

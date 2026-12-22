@@ -1,5 +1,12 @@
 //! Private recovery publication; never includes driver errors or replays records.
 //!
+//! Publication writes a 0600 `.audit-<uuid>.tmp` file, syncs it, renames it to
+//! `audit-<uuid>.json` and syncs the directory. A crash between the file sync and the rename
+//! leaves the `.tmp` file behind: it is a private crash leftover that an operator may delete, or
+//! rename to `audit-<uuid>.json` to replay with `recovered` (a partial file fails as malformed).
+//! The success path does not sweep old `.tmp` files, because a concurrent publisher may be
+//! writing its own in the same directory.
+//!
 #![cfg_attr(
     target_os = "macos",
     expect(

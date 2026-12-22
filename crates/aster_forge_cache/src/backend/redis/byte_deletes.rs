@@ -16,10 +16,13 @@ where
     /// `take_bytes` never read Redis for them: this instance must not serve the value its own
     /// delete should have hidden. Keys recorded again since the flushed snapshot stay kept.
     pub(super) async fn flush_byte_deletes(&self) {
-        if self.byte_pending.is_empty() {
+        // Snapshot once: an empty snapshot can arise when a concurrent flush settled the last
+        // keys after `is_empty` would have checked, and `DEL` with no arguments is a Redis
+        // command error that would be counted as one.
+        let snapshot = self.byte_pending.snapshot();
+        if snapshot.is_empty() {
             return;
         }
-        let snapshot = self.byte_pending.snapshot();
         let keys: Vec<&[u8]> = snapshot.keys().collect();
         if self
             .redis_operation(RedisOperation::DeleteMany, self.redis.delete_keys(&keys))
@@ -30,22 +33,26 @@ where
         }
     }
 
-    /// Keeps `keys` as deletes Redis did not confirm, and makes an eviction past the bound
-    /// visible: the evicted key's staleness window falls back to its Redis TTL when it has one
-    /// (keys without a TTL can stay readable until an explicit delete succeeds), counted instead
-    /// of silent. The WARN is edge-triggered, once per failure run.
+    /// Keeps `keys` as deletes Redis did not confirm, and makes evictions past the bound visible:
+    /// each evicted key's staleness window falls back to its Redis TTL when it has one (keys
+    /// without a TTL can stay readable until an explicit delete succeeds), counted per evicted
+    /// key instead of silent. The WARN is edge-triggered, once per failure run.
     pub(super) fn record_byte_deletes(&self, keys: &[&[u8]]) {
         if keys.is_empty() {
             return;
         }
         let owned: Vec<Vec<u8>> = keys.iter().map(|key| (*key).to_vec()).collect();
-        if self.byte_pending.record(&owned) == Recorded::EvictedOldest {
-            self.metrics.record(crate::CacheEvent::ByteDeletesEvicted);
+        if let Recorded::Evicted(count) = self.byte_pending.record(&owned) {
+            // One event per evicted key: the metrics mapping increments a counter per event,
+            // and a single batch can push several keys past the bound.
+            for _ in 0..count {
+                self.metrics.record(crate::CacheEvent::ByteDeletesEvicted);
+            }
             if self.byte_pending_evicted.failed() == aster_forge_logging::FailureRun::Started {
                 aster_forge_logging::warn!(
                     operation = RedisOperation::Delete.as_str(),
-                    "redis cache byte deletes kept past their bound; the oldest was evicted and \
-                     its staleness window is the key's redis ttl (until an explicit delete \
+                    "redis cache byte deletes kept past their bound; the oldest were evicted and \
+                     their staleness window is the key's redis ttl (until an explicit delete \
                      succeeds when it has none)"
                 );
             } else {

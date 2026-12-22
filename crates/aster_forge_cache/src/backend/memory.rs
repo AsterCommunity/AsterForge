@@ -325,6 +325,10 @@ impl CacheBackend for MemoryCache {
             .entry(key.to_string())
             .and_compute_with(|_| std::future::ready(Op::Put(self.cache_value(value, ttl_secs))))
             .await;
+        // A committed reservation co-lives with the value it claimed; replacing that value
+        // unconditionally makes the old reservation stale, and keeping it would refuse a later
+        // `set_bytes_if_absent` until its old TTL passed.
+        self.reservations.remove(key);
     }
 
     async fn set_bytes_if_absent(

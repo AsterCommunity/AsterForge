@@ -116,6 +116,14 @@ impl FakeRedisClient {
             .contains_key(key)
     }
 
+    fn stored_value(&self, key: &str) -> Option<Vec<u8>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+
     fn get_call_count(&self) -> usize {
         self.get_calls.load(Ordering::SeqCst)
     }
