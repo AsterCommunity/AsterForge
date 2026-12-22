@@ -20,7 +20,13 @@
 //! chooses or installs a provider at run time, and products call nothing at startup. A second
 //! provider that any other dependency (or the product) enables on rustls directly fails to compile
 //! here: a compile-time probe checks that rustls itself has only aws-lc-rs. rustls's
-//! `custom-provider` feature turns the derivation off and is not supported.
+//! `custom-provider` feature turns the derivation off and is not supported. It is an empty
+//! toggle inside rustls with no public module or cfg a dependent can observe, so the probe cannot
+//! reject it at compile time: if a product or any dependency enables it, the build still
+//! succeeds and the first `rustls::ClientConfig::builder()` (redis-rs) panics at run time with
+//! "Could not automatically determine the process-level CryptoProvider from Rustls crate
+//! features". Find the edge with `cargo tree -e features -i rustls`: a line
+//! `rustls feature "custom-provider"` means it is on; disable that feature on the dependency.
 //!
 //! No backend at all stays allowed. A configuration that requires TLS then fails at construction
 //! with [`TlsNotCompiled`], which each crate wraps in one variant.
@@ -51,9 +57,18 @@
 /// default features). The `mixed-provider-consumers` test set builds such a consumer and expects
 /// this error, which pins the module name the probe relies on.
 ///
+/// **If the build succeeds but the first rustls client panics with "Could not automatically
+/// determine the process-level CryptoProvider":** a dependency enabled rustls's
+/// `custom-provider` feature, which this probe cannot see; run `cargo tree -e features -i rustls`
+/// and look for `rustls feature "custom-provider"`.
+///
 /// FIXME(TLS): rustls exposes no compile-time way to ask which providers are compiled in, so the
 /// probe relies on the public module names under `rustls::crypto`; remove when rustls offers such
 /// a check (tracked in #249).
+///
+/// FIXME(TLS): rustls's `custom-provider` feature is an empty toggle with no public marker, so the
+/// probe cannot reject it at compile time; detection is the documented `cargo tree -e features -i
+/// rustls` check; remove when rustls exposes a compile-time provider query (#249).
 #[cfg(feature = "aws-lc-rs")]
 mod single_provider {
     mod fallback {

@@ -16,6 +16,11 @@ pub const MIN_MASTER_KEY_BYTES: usize = 32;
 pub const MAX_MASTER_KEY_BYTES: usize = 1024;
 /// Fewest distinct characters a master key must contain; rejects keys such as
 /// a repeated character or a short repeated pattern.
+///
+/// This is a heuristic, not an entropy measure (A08-6): a 64-character hex key cycling through
+/// 8 distinct digits passes it while carrying far less than 256 bits of entropy. Acceptance only
+/// rejects the crudest mistakes; generate keys with [`MasterKey::generate`] (32 random bytes) or
+/// supply equivalent randomness, and never read acceptance as a strength guarantee.
 pub const MIN_MASTER_KEY_DISTINCT_BYTES: usize = 8;
 /// Random bytes in a generated key (hex-encoded to twice as many characters).
 const GENERATED_KEY_BYTES: usize = 32;
@@ -68,6 +73,10 @@ impl std::fmt::Display for MasterKeyProblem {
 /// [`MAX_MASTER_KEY_BYTES`] long, no surrounding whitespace, at least
 /// [`MIN_MASTER_KEY_DISTINCT_BYTES`] distinct characters. The key bytes are
 /// used as given (never trimmed), so existing envelopes stay readable.
+///
+/// The rules are sanity checks (shape and a repetition heuristic), not an entropy guarantee:
+/// [`MIN_MASTER_KEY_DISTINCT_BYTES`] is not a measure of entropy, so a low-entropy pattern that
+/// still has 8 distinct characters is accepted; the product's key source must be random (A08-6).
 ///
 /// `Debug` and `Display` never show the key, and its memory is zeroed on
 /// drop.

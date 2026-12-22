@@ -225,6 +225,26 @@ rustls = {{ version = "0.23", default-features = false, features = ["ring"] }}
 """)
     cargo(mixed, ["check"], failure="`ring` is ambiguous")
     print("PASS a third-party ring provider next to aws-lc-rs is a compile error", flush=True)
+    # `custom-provider` is an empty toggle inside rustls: it leaves the public modules in place,
+    # so the probe cannot see it. Pins the feature name the detection command in the probe docs
+    # relies on, and that there is no compile-time rejection today (A08-4, #249).
+    custom = base / "rustls-custom-provider"
+    custom.mkdir()
+    (custom / "src").mkdir()
+    (custom / "src/main.rs").write_text("fn main() {}\n")
+    (custom / "Cargo.toml").write_text(f"""[workspace]
+[package]
+name = "rustls-custom-provider-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+aster_forge_http = {{ path = {json.dumps(str(ROOT / "crates" / "aster_forge_http"))} }}
+rustls = {{ version = "0.23", default-features = false, features = ["custom-provider"] }}
+""")
+    cargo(custom, ["check"])
+    custom_deps = resolved(custom, [])
+    assert "custom-provider" in custom_deps["rustls"], custom_deps["rustls"]
+    print("PASS rustls custom-provider builds and is visible in cargo tree", flush=True)
 
 
 def mail_consumers(base):

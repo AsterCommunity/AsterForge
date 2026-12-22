@@ -19,6 +19,9 @@ pub(crate) const TAG_LEN: usize = 16;
 
 /// The nonce and the ciphertext of `envelope`.
 ///
+/// The input length is the caller's contract (A08-1): `split` does no size check and allocates
+/// the decoded ciphertext proportionally; see `decrypt_secret`.
+///
 /// # Errors
 ///
 /// [`CryptoError::InvalidSecretEnvelope`] for a malformed envelope (not three `:`-separated
@@ -85,11 +88,22 @@ pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
 /// ```
 ///
 /// `Debug` hides the envelope; errors never contain it.
+///
+/// `PartialEq` compares the envelope text with ordinary `==`: ciphertext is not a secret, so
+/// comparing it need not be constant time (unlike `MasterKey`, which holds key material and
+/// implements `PartialEq` in constant time). Do not copy this derive onto a type that holds a
+/// secret (A08-2).
+///
+/// Like the parser it wraps, [`Self::parse`] has no input length cap: bound untrusted text before
+/// parsing it (A08-1).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretEnvelope(String);
 
 impl SecretEnvelope {
     /// `text` when it is a well-formed envelope.
+    ///
+    /// The input length is the caller's contract (A08-1): parsing does no size check and
+    /// allocates the decoded ciphertext proportionally.
     ///
     /// # Errors
     ///
