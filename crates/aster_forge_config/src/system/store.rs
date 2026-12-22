@@ -14,9 +14,9 @@ use sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
-#[cfg(doc)]
-use crate::system::CustomValue;
 use crate::system::registry::{ConfigSeedRecord, StoreRegistry};
+#[cfg(doc)]
+use crate::system::{CheckedValue, CustomValue};
 use crate::{
     ConfigCoreError, ConfigValueProblem,
     system::{
