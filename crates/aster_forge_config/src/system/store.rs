@@ -25,8 +25,8 @@ use crate::{
     },
 };
 
+pub(crate) mod dependency_lock;
 pub(crate) mod entity;
-pub(crate) mod lock_entity;
 mod rows;
 #[cfg(feature = "test-support")]
 mod test_support;
@@ -337,7 +337,7 @@ impl ForgeStore for SystemConfigStore {
     fn tables() -> Vec<TableSpec> {
         vec![
             TableSpec::of::<Entity>(),
-            TableSpec::of::<lock_entity::Entity>(),
+            TableSpec::of::<dependency_lock::Entity>(),
         ]
     }
 
