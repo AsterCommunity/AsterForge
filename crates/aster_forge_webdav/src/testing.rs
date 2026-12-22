@@ -3,7 +3,7 @@
 //! Forge builds the values the lock port takes only while it runs a request: a
 //! [`DavLockAcquireRequest`] inside [`lock`](crate::methods::lock::lock), a [`DavLockRemoval`]
 //! inside [`unlock`](crate::methods::lock::unlock), and credentials with lock tokens only from an
-//! `If` header that held. A test that calls a product's [`DavLockSystem`](crate::ports::backend::DavLockSystem)
+//! `If` header that held. A test that calls a product's [`DavLockSystem`]
 //! directly builds them here, from a target it resolved itself, without a request head. Enable
 //! the feature in `[dev-dependencies]` only: production code never makes these values.
 //!
