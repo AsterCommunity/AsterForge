@@ -2,11 +2,6 @@
 //! round cap starves every delivery or drain, and an unbounded `mark_sent` retry total stretches
 //! the takeover window.
 
-#![expect(
-    clippy::arithmetic_side_effects,
-    reason = "test code: a panic fails the test"
-)]
-
 use std::time::Duration;
 
 use super::config;
@@ -67,11 +62,8 @@ fn mark_sent_retry_delays_total_at_most_five_minutes() {
         .clone()
         .mark_sent_retry_delays_ms(&[100_000, 200_000])
         .expect("exactly five minutes is accepted");
-    assert_eq!(
-        exact.processing_stale(send_timeout),
-        base.processing_stale(send_timeout) - Duration::from_millis(7_600)
-            + Duration::from_secs(300)
-    );
+    let expected = send_timeout.get() + Duration::from_mins(5) + MAIL_OUTBOX_TAKEOVER_MARGIN;
+    assert_eq!(exact.processing_stale(send_timeout), expected);
     for refused in [
         &[300_001_u64][..],
         &[300_000, 1][..],
@@ -87,11 +79,5 @@ fn mark_sent_retry_delays_total_at_most_five_minutes() {
     assert_eq!(
         MailOutboxDispatchConfigError::MarkSentRetriesTooLong { max_ms: 300_000 }.to_string(),
         "the mail outbox mark_sent retry delays may total at most 300000 ms"
-    );
-    // The cap is far below the margin's effect on the window: the takeover window still derives
-    // from the send timeout plus the accepted delays and the fixed margin.
-    assert_eq!(
-        exact.processing_stale(send_timeout),
-        send_timeout.get() + Duration::from_secs(300) + MAIL_OUTBOX_TAKEOVER_MARGIN
     );
 }
