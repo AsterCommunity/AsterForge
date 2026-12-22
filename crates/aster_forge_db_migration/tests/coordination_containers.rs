@@ -8,7 +8,9 @@
     reason = "test code: a panic fails the test"
 )]
 use aster_forge_db::ExecuteSql as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io::{Read as _, Write as _};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -22,7 +24,7 @@ use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement,
+    ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait,
 };
 use tokio::sync::{Barrier, Notify};
 
@@ -235,6 +237,195 @@ async fn assert_lock_wait_is_announced_once(
     );
 }
 
+/// A TCP relay in front of PostgreSQL that swallows every server-to-client byte once the client
+/// sends the lock probe: the query reaches the server (which may grant the lock) but its answer
+/// never returns to the client.
+struct StallingProxy {
+    port: u16,
+    stalled: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    accept: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StallingProxy {
+    fn start(upstream: SocketAddr) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("proxy listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let port = listener.local_addr().expect("proxy address").port();
+        let stalled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stalled_for_accept = Arc::clone(&stalled);
+        let stop_for_accept = Arc::clone(&stop);
+        let accept = std::thread::spawn(move || {
+            while !stop_for_accept.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((client, _)) => {
+                        let stalled = Arc::clone(&stalled_for_accept);
+                        std::thread::spawn(move || relay(client, upstream, stalled));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            port,
+            stalled,
+            stop,
+            accept: Some(accept),
+        }
+    }
+
+    /// The database URL routed through this proxy, without TLS.
+    fn url_for(&self, original: &str) -> String {
+        let (scheme, rest) = original.split_once("://").expect("postgres URL scheme");
+        let (auth, host_path) = rest.rsplit_once('@').expect("credentials in the test URL");
+        let (_, database) = host_path.split_once('/').expect("database in the test URL");
+        format!(
+            "{scheme}://{auth}@127.0.0.1:{}/{database}?sslmode=disable",
+            self.port
+        )
+    }
+}
+
+impl Drop for StallingProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+    }
+}
+
+fn relay(client: TcpStream, upstream: SocketAddr, stalled: Arc<AtomicBool>) {
+    // On macOS an accepted socket inherits the listener's nonblocking flag.
+    if client.set_nonblocking(false).is_err() {
+        return;
+    }
+    let Ok(server) = TcpStream::connect(upstream) else {
+        return;
+    };
+    let (Ok(mut client_read), Ok(mut client_write), Ok(mut server_read), Ok(mut server_write)) = (
+        client.try_clone(),
+        client.try_clone(),
+        server.try_clone(),
+        server.try_clone(),
+    ) else {
+        return;
+    };
+    let stalled_for_reader = Arc::clone(&stalled);
+    let reader = std::thread::spawn(move || {
+        let mut buffer = [0_u8; 8192];
+        let mut tail: Vec<u8> = Vec::new();
+        loop {
+            match client_read.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    let chunk = &buffer[..read];
+                    tail.extend_from_slice(chunk);
+                    if tail
+                        .windows(b"pg_try_advisory_lock".len())
+                        .any(|window| window == b"pg_try_advisory_lock")
+                    {
+                        stalled_for_reader.store(true, Ordering::SeqCst);
+                    }
+                    if tail.len() > 64 {
+                        tail.drain(..tail.len() - 64);
+                    }
+                    if server_write.write_all(chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = server_write.shutdown(Shutdown::Both);
+        let _ = client_read.shutdown(Shutdown::Both);
+    });
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match server_read.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                if !stalled.load(Ordering::SeqCst)
+                    && client_write.write_all(&buffer[..read]).is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = server_read.shutdown(Shutdown::Both);
+    let _ = client_write.shutdown(Shutdown::Both);
+    let _ = reader.join();
+}
+
+fn upstream_addr(url: &str) -> SocketAddr {
+    let rest = url.split_once("://").expect("postgres URL scheme").1;
+    let host_path = rest
+        .rsplit_once('@')
+        .map_or(rest, |(_, host_path)| host_path);
+    let authority = host_path
+        .split_once('/')
+        .map_or(host_path, |(authority, _)| authority);
+    authority.parse().expect("PostgreSQL test URL authority")
+}
+
+/// A probe whose response never arrives times out inside the lock wait, not only after the
+/// driver returns, and the timed-out session releases any lock its probe acquired on the server.
+async fn assert_lock_probe_stalled_times_out_and_releases(
+    database: &DatabaseConnection,
+    url: &str,
+    namespace: &str,
+) {
+    let proxy = StallingProxy::start(upstream_addr(url));
+    let proxied = Database::connect(&proxy.url_for(url))
+        .await
+        .expect("connect through the proxy");
+    let options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(1);
+    let key = options.postgres_advisory_key();
+    let error = tokio::time::timeout(
+        Duration::from_secs(8),
+        with_migration_lock(&proxied, &options, |_| Box::pin(async { Ok(()) })),
+    )
+    .await
+    .expect("a stalled lock probe must time out instead of waiting forever")
+    .unwrap_err();
+    assert!(matches!(error, MigrationLockError::Timeout), "{error:?}");
+    assert!(
+        proxy.stalled.load(Ordering::SeqCst),
+        "the lock probe reached the proxy"
+    );
+    // The timed-out session is closed; a transaction-scoped probe from another session can take
+    // the same advisory lock.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let transaction = database.begin().await.expect("probe transaction");
+            let row = transaction
+                .query_one_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT pg_try_advisory_xact_lock($1)",
+                    [key.into()],
+                ))
+                .await
+                .expect("probe xact lock")
+                .expect("row");
+            let acquired = row.try_get_by_index::<bool>(0).expect("try lock result");
+            transaction.rollback().await.expect("rollback probe");
+            if acquired {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the timed-out session must release the advisory lock");
+    proxied.close().await.expect("close proxy connection");
+}
+
 async fn assert_lock_timeout(database: &DatabaseConnection, namespace: &str) {
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Notify::new());
@@ -436,6 +627,12 @@ async fn postgres_serializes_migrations_and_releases_after_error() {
     .await;
     assert_callback_error_releases_lock(&database, "forge:postgres:error-release").await;
     assert_lock_timeout(&database, "forge:postgres:timeout").await;
+    assert_lock_probe_stalled_times_out_and_releases(
+        &database,
+        test_database.url(),
+        "forge:postgres:stalled-probe",
+    )
+    .await;
 
     database.close().await.unwrap();
     test_database.cleanup().await;
