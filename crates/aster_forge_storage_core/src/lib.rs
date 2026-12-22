@@ -20,7 +20,7 @@
 //! beginning and ending with a letter or digit, no two adjacent periods).
 //!
 //! The endpoint may point at any host, including loopback, private-network and link-local
-//! addresses: that is operator configuration, not request input, and internal MinIO or
+//! addresses: that is operator configuration, not request input, and internal `MinIO` or
 //! on-premises deployments are legitimate. The configuration surface that supplies it must be
 //! trusted and authenticated; this crate deliberately does not filter addresses.
 #![cfg_attr(

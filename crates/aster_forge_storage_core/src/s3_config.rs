@@ -95,7 +95,7 @@ impl std::fmt::Display for S3EndpointProblem {
 /// # Endpoint trust
 ///
 /// `endpoint` may name any host, including loopback, private-network and link-local/metadata
-/// addresses. This helper deliberately does not block them: an internal MinIO or on-premises S3
+/// addresses. This helper deliberately does not block them: an internal `MinIO` or on-premises S3
 /// deployment is legitimate. The endpoint is operator configuration, never untrusted request
 /// input; the configuration surface that supplies it (config file, environment, administration
 /// API) must be trusted and authenticated, because a writer can point storage traffic at any
