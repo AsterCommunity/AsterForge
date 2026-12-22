@@ -615,12 +615,17 @@ impl<R: 'static> ConfigRegistry<R> {
     /// only an envelope: the product checks the plaintext by its own rules, seals it, and passes
     /// the envelope here.
     ///
-    /// Check against a lookup read in the transaction that writes the value: the dependency
-    /// validators read it now, and a `CheckedValue` kept and written later carries a decision
-    /// made on older rows. A request uses the runtime snapshot; startup seeding and repair pass a
-    /// lookup over the stored rows: `SyncConfigSnapshot::from_configs` of
-    /// `SystemConfigStore::list_all_in` in the same transaction.
+    /// The dependency check here is an early check against the caller-supplied lookup: a request
+    /// passes the runtime snapshot, so another transaction may change a row the validator read
+    /// between this check and the write. It stays the fast refusal for non-writing callers and
+    /// the normal case, but it is not the last word for a write: [`SystemConfigStore`] locks the
+    /// row and re-validates any key that has a dependency validator against the rows of the
+    /// writing transaction, so the stored combination is always valid on `SQLite`, `PostgreSQL`
+    /// and `MySQL`. Startup seeding and repair likewise check in the store's transaction over
+    /// the stored rows (`SyncConfigSnapshot::from_configs` of `SystemConfigStore::list_all_in`).
     /// This method has no persistence, snapshot, audit, or notification side effects.
+    ///
+    /// [`SystemConfigStore`]: crate::system::SystemConfigStore
     ///
     /// # Errors
     ///

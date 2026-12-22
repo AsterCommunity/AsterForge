@@ -254,9 +254,18 @@ async fn legacy_adoption(backend: Backend) {
     database.cleanup().await;
 }
 
+async fn revalidation(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, revalidation::REVALIDATION_CONFIG).await;
+    revalidation::revalidation(&db, &store).await;
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 async fn every_scenario(backend: Backend) {
     contract(backend).await;
     write_boundary(backend).await;
+    revalidation(backend).await;
     legacy_adoption(backend).await;
 }
 
@@ -333,6 +342,8 @@ mod facade;
 mod locking;
 #[path = "system_config_table/reads.rs"]
 mod reads;
+#[path = "system_config_table/revalidation.rs"]
+mod revalidation;
 #[path = "system_config_table/store.rs"]
 mod store;
 

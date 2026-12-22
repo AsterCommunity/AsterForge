@@ -111,10 +111,13 @@ pub enum SystemConfigStoreError {
     /// rejected one).
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
-    /// The store's registry refused a value a write passed as a string
+    /// The store's registry refused a value: a write that passes a storage string
     /// ([`SystemConfigStore::rewrite_value_in`],
-    /// [`SystemConfigStore::ensure_system_value_if_missing`]): the source names the key and the
-    /// rule, never the value. Nothing was written.
+    /// [`SystemConfigStore::ensure_system_value_if_missing`]), or an upsert of a key with a
+    /// dependency validator whose in-transaction re-check fails
+    /// ([`SystemConfigStore::upsert`] / [`SystemConfigStore::upsert_in`]). The source names the
+    /// key and the rule, never the value. Roll the transaction back (or nothing was written): a
+    /// refused write commits nothing.
     #[error("the config registry refused the value")]
     RefusedValue(#[source] ConfigCoreError),
     /// The clock, read under the row's lock for an update, reads a time no backend stores
@@ -260,10 +263,13 @@ impl SystemConfigStoreConfig {
 /// custom value's key must not be one the registry declares. Anything else is refused. Write and
 /// audit in one transaction; update snapshots and publish reload hints only after it commits.
 ///
-/// The check needs a lookup for dependency validators. A request uses the runtime cache. Startup
-/// seeding ([`Self::ensure_system_value_if_missing`]) and repair ([`Self::rewrite_value_in`])
-/// take a storage string and the store checks it with its own registry in its transaction,
-/// against the stored rows when the setting has a dependency validator (#613).
+/// The check needs a lookup for dependency validators. A request uses the runtime cache: that
+/// caller-side dependency check is an early check on the caller's lookup, not a guarantee that
+/// the rows hold the same values at commit. Every write therefore re-validates a registered key
+/// with a dependency validator after locking its row, with the store's own registry and against
+/// the rows of the writing transaction (the same in-transaction check startup seeding
+/// ([`Self::ensure_system_value_if_missing`]) and repair ([`Self::rewrite_value_in`]) run,
+/// #613): the stored combination is always valid on `SQLite`, `PostgreSQL` and `MySQL`.
 ///
 /// An unchecked write does not compile:
 ///
@@ -489,8 +495,14 @@ impl SystemConfigStore {
     ///
     /// A registered key gets the registry's metadata on insert; any other key is a custom
     /// `string` row. `request.value` is a value the store's own registry made (see
-    /// [`SystemConfigStore`]'s write boundary). Neither commits nor updates snapshots: do that
-    /// after the commit.
+    /// [`SystemConfigStore`]'s write boundary); its dependency validator ran earlier, against
+    /// the caller's lookup (an early check). After the row is locked (whether it was inserted
+    /// or already existed), a registered key with a dependency validator is checked again by
+    /// the store's own registry against the rows of `txn`, so a value another transaction
+    /// committed since the caller's lookup cannot leave an invalid combination stored. A
+    /// refusal is [`SystemConfigStoreError::RefusedValue`]; the caller must roll its
+    /// transaction back, which removes an inserted row and leaves an existing row unchanged.
+    /// Neither commits nor updates snapshots: do that after the commit.
     ///
     /// # Errors
     ///
@@ -498,8 +510,9 @@ impl SystemConfigStore {
     /// [`SYSTEM_CONFIG_VALUE_MAX_BYTES`], [`SystemConfigStoreError::ForeignCheckedValue`] for a
     /// checked value another registry made and [`SystemConfigStoreError::RegisteredKeyAsCustom`]
     /// for a custom value of a key the store's registry declares, all before any statement;
-    /// [`SystemConfigStoreError::SensitivityOnSystemKey`] and
-    /// [`SystemConfigStoreError::SensitivityRemoval`] for a refused sensitivity;
+    /// [`SystemConfigStoreError::RefusedValue`] when the registry's dependency validator refuses
+    /// the value against the rows of `txn`; [`SystemConfigStoreError::SensitivityOnSystemKey`]
+    /// and [`SystemConfigStoreError::SensitivityRemoval`] for a refused sensitivity;
     /// [`SystemConfigStoreError::KeyNotFound`] when the row vanished twice between the insert
     /// attempt and the lock; [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn upsert_in(
@@ -510,7 +523,8 @@ impl SystemConfigStore {
         upsert_row(txn, &self.clock, self.config.registry, request).await
     }
 
-    /// [`Self::upsert_in`] in a transaction of its own on the store's connection.
+    /// [`Self::upsert_in`] in a transaction of its own on the store's connection. That
+    /// transaction rolls back on any error, so a refused value leaves nothing written.
     ///
     /// # Errors
     ///
@@ -555,7 +569,10 @@ impl SystemConfigStore {
     /// the rewrite of an older one, and returns the new value in storage form. The store checks it
     /// with its registry ([`ConfigRegistry::normalize_value`]) in `txn`, against the rows of `txn`
     /// when the setting has a dependency validator, and a refusal is an error (#613): a repair
-    /// never writes a value its registry refuses, and the product learns why.
+    /// never writes a value its registry refuses, and the product learns why. This in-transaction
+    /// check is the authoritative one; the caller-side dependency check `normalize_value` runs
+    /// for requests is only an early check against the caller's lookup, and the same lock- and
+    /// transaction-scoped re-check guards [`Self::upsert`] / [`Self::upsert_in`].
     ///
     /// A repair's dependency validators read the stored rows, and a row still in its legacy form
     /// reads as that form: repair a setting another one's validator depends on first.
@@ -713,7 +730,12 @@ fn check_value_size(key: &str, value: &str) -> Result<()> {
 }
 
 /// `value` of the registered `key`, checked by `registry` in `txn`: against the rows of `txn` when
-/// the setting has a dependency validator, which reads them, and against no rows otherwise.
+/// the setting has a dependency validator, which reads them, and against no rows otherwise. This
+/// is the store's authoritative check: startup seeding and repair use it, and `upsert` re-runs it
+/// after the row's lock for a dependency-validated key so the stored combination is always valid
+/// in the writing transaction. The caller-side check in
+/// [`ConfigRegistry::normalize_value`](crate::system::ConfigRegistry::normalize_value) is an early
+/// check against the caller's lookup, not a substitute for this one.
 async fn check_in(
     txn: &impl InTransaction,
     registry: &dyn StoreRegistry,
@@ -866,7 +888,16 @@ async fn upsert_row(
             |definition| system_row(definition, value.to_owned(), now, request.updated_by),
         )
     };
-    let existing = match insert_or_lock(txn, new_row, key).await? {
+    let existing = insert_or_lock(txn, new_row, key).await?;
+    // The value's dependency validator ran earlier against the caller's lookup (usually the
+    // runtime snapshot). Re-check after the row is locked, against the rows of this transaction:
+    // another transaction may have committed a value since the caller's lookup, and two upserts
+    // of dependency-validated keys could otherwise each pass on an old read and commit a
+    // combination neither check saw whole.
+    if registry.has_dependency_validator(key) {
+        check_in(txn, registry, key, value).await?;
+    }
+    let existing = match existing {
         InsertOrLock::Inserted(inserted) => {
             stamp(clock, inserted).await?;
             return find_entry(txn, key)

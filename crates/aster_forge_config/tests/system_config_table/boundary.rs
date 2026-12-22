@@ -138,7 +138,9 @@ impl<'a> WriteFixture<'a> {
     async fn new(db: &'a DatabaseConnection, store: &'a SystemConfigStore) -> Self {
         reset_write_boundary(db).await;
         create_product_audit(db).await;
-        for (key, value) in [("ttl", "5"), ("restart_ttl", "5"), ("enabled", "true")] {
+        // `ttl` and `restart_ttl` have a dependency validator requiring `enabled` in the stored
+        // rows, so seed it first: every upsert re-checks against the transaction's rows.
+        for (key, value) in [("enabled", "true"), ("ttl", "5"), ("restart_ttl", "5")] {
             store
                 .upsert(upsert(&write_value(key, value)))
                 .await

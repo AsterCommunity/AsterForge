@@ -347,3 +347,69 @@ async fn set_plain(store: &SystemConfigStore, value: &str) {
         .await
         .expect("set plain");
 }
+
+/// An upsert re-validates a dependency-validated key against the rows of its transaction with
+/// exactly one full-row read, and a key without a dependency validator runs the same statements
+/// as a custom key (no extra read).
+#[tokio::test]
+async fn an_upsert_reads_the_rows_only_for_a_dependency_validator() {
+    use aster_forge_db::DbQueryKind::Select;
+    use aster_forge_db::testing::statement_log::{
+        LoggedStatement, LoggedStatement::Succeeded, StatementLog,
+    };
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let store = recorded_store(&log).await;
+    store.ensure_defaults().await.expect("seed");
+    let lookup = VALIDATED_REGISTRY.lookup(HashMap::<String, String>::new());
+    let custom = VALIDATED_REGISTRY
+        .storage_value(&lookup, "custom.key", "v1")
+        .expect("a custom key");
+    store.upsert(upsert(&custom)).await.expect("custom row");
+
+    log.clear();
+    let custom_v2 = VALIDATED_REGISTRY
+        .storage_value(&lookup, "custom.key", "v2")
+        .expect("a custom key");
+    store
+        .upsert(upsert(&custom_v2))
+        .await
+        .expect("custom upsert");
+    let unvalidated = log.take();
+
+    let plain = VALIDATED_REGISTRY
+        .storage_value(&lookup, "plain", "on")
+        .expect("plain");
+    store.upsert(upsert(&plain)).await.expect("plain upsert");
+    let plain_statements = log.take();
+
+    let checked = VALIDATED_REGISTRY
+        .storage_value(&lookup, "checked", "false")
+        .expect("checked");
+    store
+        .upsert(upsert(&checked))
+        .await
+        .expect("checked upsert");
+    let checked_statements = log.take();
+
+    assert_eq!(
+        plain_statements, unvalidated,
+        "a key without a dependency validator runs the same statements as a custom key"
+    );
+    let selects = |statements: &[LoggedStatement]| {
+        statements
+            .iter()
+            .filter(|statement| **statement == Succeeded(Select))
+            .count()
+    };
+    assert_eq!(
+        checked_statements.len(),
+        plain_statements.len() + 1,
+        "{checked_statements:?}"
+    );
+    assert_eq!(
+        selects(&checked_statements),
+        selects(&plain_statements) + 1,
+        "the validated upsert runs exactly one read of the rows: {checked_statements:?}"
+    );
+}
