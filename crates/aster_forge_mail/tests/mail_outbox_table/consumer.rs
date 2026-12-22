@@ -359,6 +359,9 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
     let before_drain = scenario
         .arm("mail_outbox_drain.before")
         .expect("arm the drain boundary");
+    let before_background_shutdown = scenario
+        .arm("background_tasks.shutdown.before")
+        .expect("arm the background-tasks shutdown boundary");
     let runtime_task = scenario.spawn("runtime", runtime_future);
 
     // One mail in flight, held by the gate when shutdown begins.
@@ -389,7 +392,33 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
     assert_eq!(captured(&sender).len(), 0, "nothing sent");
     assert_eq!(*events.lock().unwrap(), ["producer stopped"]);
     hold.notify_one();
+    // Two background-task shutdown phases pause before joining: the producer's group first,
+    // then the mail consumer's runner. Drain must not run before the runner phase has joined.
+    let producer_shutdown = before_background_shutdown
+        .reached()
+        .await
+        .expect("the producer background-tasks shutdown phase pauses");
+    producer_shutdown.release();
+    let runner_shutdown = tokio::select! {
+        biased;
+        runner = before_background_shutdown.reached() => {
+            runner.expect("the mail consumer background-tasks shutdown phase pauses")
+        }
+        drain = before_drain.reached() => {
+            let _ = drain;
+            panic!("the mail drain phase ran before the consumer runner shutdown phase");
+        }
+    };
+    // The first delivery is still gated while the runner shutdown phase is paused: if drain had
+    // run before the runner join, it would already have started the last mail beside it.
+    assert_eq!(captured(&sender).len(), 0, "nothing sent yet");
+    assert_eq!(
+        most_in_flight.load(Ordering::SeqCst),
+        1,
+        "the first delivery is still held"
+    );
     gate.add_permits(2);
+    runner_shutdown.release();
     let paused = before_drain
         .reached()
         .await

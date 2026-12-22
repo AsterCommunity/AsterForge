@@ -222,6 +222,7 @@ impl RuntimeComponentBundle for SpawnedComponent {
             None,
             groups,
             |groups| async move {
+                aster_forge_db::pause_point!("background_tasks.shutdown.before");
                 futures::future::join_all(groups.into_iter().map(BackgroundTasks::shutdown)).await;
                 Ok(())
             },
