@@ -48,4 +48,62 @@ async function gate({github, context, core}) {
   }
   core.setOutput('sha', sha);
 }
-module.exports = {branch, trustedReleasePr, checksPassed, releasePr, gate};
+// Release tags are `<crate>/<version>` (for example `aster_forge_db/0.1.0-beta.1`): the
+// machine-checkable "released" signal of RFC 0001 revision 4, created once the batch publishes.
+const CRATE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const VERSION = /^[0-9A-Za-z.+-]+$/;
+
+function releaseTags(plan) {
+  if (!plan || plan.format_version !== 1 || !plan.plan || !Array.isArray(plan.plan.publish_order)) {
+    throw new Error('Invalid release plan: expected format_version 1 with publish_order');
+  }
+  if (plan.plan.publish_order.length === 0) throw new Error('Release plan has no crates to tag');
+  const tags = [];
+  const seen = new Set();
+  for (const crate of plan.plan.publish_order) {
+    if (!crate || typeof crate.name !== 'string' || !CRATE_NAME.test(crate.name) ||
+        typeof crate.version !== 'string' || !VERSION.test(crate.version)) {
+      throw new Error(`Invalid release plan entry: ${JSON.stringify(crate)}`);
+    }
+    const tag = `${crate.name}/${crate.version}`;
+    if (seen.has(tag)) throw new Error(`Duplicate release tag ${tag}`);
+    seen.add(tag);
+    tags.push({name: crate.name, version: crate.version, tag});
+  }
+  return tags;
+}
+
+async function tagRelease({github, context, core, sha, plan}) {
+  const repo = context.repo;
+  if (!/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('Tagging requires a full commit SHA');
+  for (const {tag} of releaseTags(plan)) {
+    const ref = `tags/${tag}`;
+    let existing = null;
+    try {
+      const {data} = await github.rest.git.getRef({...repo, ref});
+      existing = data.object;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    if (existing) {
+      if (existing.sha !== sha) {
+        throw new Error(`Tag ${tag} already points at ${existing.sha}, not release ${sha}`);
+      }
+      core.info(`Tag ${tag} already points at ${sha}.`);
+      continue;
+    }
+    try {
+      await github.rest.git.createRef({...repo, ref: `refs/${ref}`, sha});
+      core.info(`Tagged ${tag} at ${sha}.`);
+    } catch (error) {
+      if (error.status !== 422) throw error;
+      // A concurrent run may have created it after the lookup; accept only the same commit.
+      const {data} = await github.rest.git.getRef({...repo, ref});
+      if (data.object.sha !== sha) {
+        throw new Error(`Tag ${tag} already points at ${data.object.sha}, not release ${sha}`);
+      }
+    }
+  }
+}
+
+module.exports = {branch, trustedReleasePr, checksPassed, releasePr, gate, releaseTags, tagRelease};

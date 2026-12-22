@@ -96,7 +96,9 @@ as authoritative for migration coordination and schema helpers.
   release-PR workflow (`scripts/ci/stamp-schema-snapshots.py`) marks the entries of each published
   crate `(released)` and records the released schema; after that a change to a released entry's
   schema fails, a released entry cannot be renamed, removed or reordered, and once every entry is
-  released a schema change needs a new entry (`AddForgeColumns`, `CreateForgeTable`). Before the
+  released a schema change needs a new entry (`AddForgeColumns`, `CreateForgeTable`). The
+  released signal outside the snapshots is the git tag `<crate>/<version>` (for example
+  `aster_forge_db/0.1.0-beta.1`), created by `forge-release.yml` after the batch publishes. Before the
   first release nothing is stamped and entries may still be edited: regenerate with
   `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`, which never rewrites a released schema. A table added
   after a release gets an empty released schema (it did not ship). Never edit or stamp a snapshot

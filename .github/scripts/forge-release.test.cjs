@@ -106,3 +106,89 @@ test('dispatch errors stop the gate without falling back to a workflow_run uploa
   await assert.rejects(gate(harness),/GitHub unavailable/);
   assert.deepEqual(harness.outputs,{});
 });
+
+const {releaseTags, tagRelease} = require('./forge-release.cjs');
+
+function planOf(order) {
+  return {format_version: 1, plan: {changed: order, runtime_or_build_impact: order, dev_only_impact: [], publish_order: order}};
+}
+
+test('release tags follow crate_name/version in publish order', () => {
+  const plan = planOf([{name: 'aster_forge_db', version: '0.1.0-beta.1'}, {name: 'aster_forge_audit', version: '0.1.0-beta.1'}]);
+  assert.deepEqual(releaseTags(plan).map(({tag}) => tag), ['aster_forge_db/0.1.0-beta.1', 'aster_forge_audit/0.1.0-beta.1']);
+});
+
+test('invalid or empty release plans cannot produce tags', () => {
+  for (const plan of [
+    null,
+    {},
+    {format_version: 2, plan: {publish_order: [{name: 'a', version: '1.0.0'}]}},
+    planOf([]),
+    planOf([{name: 'Bad Name', version: '1.0.0'}]),
+    planOf([{name: 'ok', version: 'not a version'}]),
+    planOf([{name: 'ok', version: '1.0.0'}, {name: 'ok', version: '1.0.0'}]),
+  ]) {
+    assert.throws(() => releaseTags(plan));
+  }
+});
+
+function tagHarness({refs = {}, createError = null} = {}) {
+  const created = [];
+  const existing = new Map(Object.entries(refs));
+  const github = {rest: {git: {
+    getRef: async ({ref}) => {
+      if (!existing.has(ref)) { const error = new Error('Not Found'); error.status = 404; throw error; }
+      return {data: {object: {sha: existing.get(ref)}}};
+    },
+    createRef: async ({ref, sha}) => {
+      if (createError) throw createError;
+      const key = ref.replace(/^refs\//, '');
+      if (existing.has(key)) { const error = new Error('Reference already exists'); error.status = 422; throw error; }
+      existing.set(key, sha);
+      created.push({ref, sha});
+      return {data: {ref, object: {sha}}};
+    },
+  }}};
+  const core = {info: () => {}};
+  return {github, core, created, existing};
+}
+
+test('publishing tags every crate at the release commit and is idempotent', async () => {
+  const plan = planOf([{name: 'aster_forge_db', version: '0.1.0-beta.1'}, {name: 'aster_forge_audit', version: '0.1.0-beta.1'}]);
+  const harness = tagHarness({refs: {'tags/aster_forge_audit/0.1.0-beta.1': sha}});
+  await tagRelease({...harness, context: {repo}, sha, plan});
+  assert.deepEqual(harness.created, [{ref: 'refs/tags/aster_forge_db/0.1.0-beta.1', sha}]);
+});
+
+test('an existing tag at another commit fails without moving it', async () => {
+  const plan = planOf([{name: 'aster_forge_db', version: '0.1.0-beta.1'}]);
+  const other = 'b'.repeat(40);
+  const harness = tagHarness({refs: {'tags/aster_forge_db/0.1.0-beta.1': other}});
+  await assert.rejects(
+    tagRelease({...harness, context: {repo}, sha, plan}),
+    /already points at/,
+  );
+  assert.deepEqual(harness.created, []);
+});
+
+test('a concurrent tag creation accepts the same commit and rejects another', async () => {
+  const plan = planOf([{name: 'aster_forge_db', version: '0.1.0-beta.1'}]);
+  const raceSame = tagHarness({createError: {status: 422}});
+  raceSame.github.rest.git.getRef = async () => ({data: {object: {sha}}});
+  await tagRelease({...raceSame, context: {repo}, sha, plan});
+  const raceOther = tagHarness({createError: {status: 422}});
+  raceOther.github.rest.git.getRef = async () => ({data: {object: {sha: 'c'.repeat(40)}}});
+  await assert.rejects(tagRelease({...raceOther, context: {repo}, sha, plan}), /already points at/);
+});
+
+test('tagging requires a full release SHA and rethrows unexpected API errors', async () => {
+  const plan = planOf([{name: 'aster_forge_db', version: '0.1.0-beta.1'}]);
+  const harness = tagHarness();
+  for (const bad of ['', 'abc123', 'a'.repeat(39), 'a'.repeat(41)]) {
+    await assert.rejects(tagRelease({...harness, context: {repo}, sha: bad, plan}), /full commit SHA/);
+  }
+  const failing = tagHarness();
+  failing.github.rest.git.getRef = async () => { const error = new Error('GitHub unavailable'); error.status = 500; throw error; };
+  await assert.rejects(tagRelease({...failing, context: {repo}, sha, plan}), /GitHub unavailable/);
+  assert.deepEqual(harness.created, []);
+});
