@@ -61,7 +61,7 @@
 
 use crate::ExecuteSql as _;
 use crate::{DbError, DriverError, DriverStage, Result};
-use aster_forge_logging::{Instrument, Span};
+use aster_forge_logging::{FailureEdge, FailureRun, Instrument, Recovery, Span};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use sea_orm::DbErr;
 use std::{future::Future, ops::AsyncFnOnce, panic::Location, time::Duration};
@@ -240,6 +240,10 @@ impl BoundaryEnd<'_> {
     }
 }
 
+/// A failure run of boundary futures dropped before completing: the first dropped future of a
+/// run logs WARN, repeats log DEBUG, and the next boundary that finishes ends the run (INFO).
+static DROPPED_BOUNDARY: FailureEdge = FailureEdge::new();
+
 /// Per-future stage timing; captures no SQL, connection URL, or callback error text.
 struct TransactionObservation {
     /// 1-based, counting the attempts of a retried boundary.
@@ -276,6 +280,9 @@ impl TransactionObservation {
     /// failure (the caller decides what to log), WARN for a failure it swallows.
     fn finish(&mut self, end: BoundaryEnd<'_>) {
         self.finished = true;
+        if DROPPED_BOUNDARY.recovered() == Recovery::RunEnded {
+            aster_forge_logging::info!("transaction boundary completed after a dropped future");
+        }
         let attempt = self.attempt;
         let phase = self.phase;
         let outcome = end.as_str();
@@ -319,17 +326,27 @@ impl TransactionObservation {
 
 impl Drop for TransactionObservation {
     fn drop(&mut self) {
-        // A dropped boundary future is a caller bug, one incident per dropped future; unlike a
-        // repeating backend failure this is not a failure run, so each incident logs WARN once
-        // (at most once per future).
+        // A dropped boundary future is a caller bug. Like any cause that can repeat per call,
+        // its warning is edge-triggered across the process: the first dropped future of a run
+        // logs WARN, repeats log DEBUG, and the next boundary that finishes ends the run.
         if !self.finished {
-            aster_forge_logging::warn!(
-                attempt = self.attempt,
-                phase = self.phase,
-                elapsed_ms = duration_to_u64_millis_saturating(self.started.elapsed()),
-                outcome = "dropped_outcome_unknown",
-                "transaction future dropped before boundary completion"
-            );
+            let elapsed_ms = duration_to_u64_millis_saturating(self.started.elapsed());
+            match DROPPED_BOUNDARY.failed() {
+                FailureRun::Started => aster_forge_logging::warn!(
+                    attempt = self.attempt,
+                    phase = self.phase,
+                    elapsed_ms,
+                    outcome = "dropped_outcome_unknown",
+                    "transaction future dropped before boundary completion"
+                ),
+                FailureRun::Continued => aster_forge_logging::debug!(
+                    attempt = self.attempt,
+                    phase = self.phase,
+                    elapsed_ms,
+                    outcome = "dropped_outcome_unknown",
+                    "transaction future dropped before boundary completion"
+                ),
+            }
         }
     }
 }

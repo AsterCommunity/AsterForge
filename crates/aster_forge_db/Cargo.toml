@@ -341,6 +341,11 @@ path = "tests/sqlite.rs"
 required-features = ["sqlite"]
 
 [[test]]
+name = "transaction_drop_logs"
+path = "tests/transaction_drop_logs.rs"
+required-features = ["sqlite"]
+
+[[test]]
 name = "pool_metrics"
 path = "tests/pool_metrics.rs"
 required-features = ["sqlite"]
