@@ -8812,8 +8812,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replayed before this instance's next byte-key operation; until the replay lands, `get_bytes` /
   `take_bytes` for that key read only the local shadow. A successful write of the same key
   (`set_bytes`, a claimed `set_bytes_if_absent`, or an `increment` that wrote a value) cancels
-  the kept delete so the replay cannot land after it and hide the newer write; an `increment`
-  Redis rejected (a null reply, nothing written) leaves the kept delete in place. Past the bound
+  the kept delete only when it was recorded before the write began, so the replay cannot land
+  after the newer write and hide it; a delete recorded while the write was in flight is newer
+  and keeps its replay. An `increment` Redis rejected (a null reply, nothing written) leaves
+  the kept delete in place. Past the bound
   the oldest key is evicted, `CacheEvent::ByteDeletesEvicted` is counted (metric
   `aster.cache.byte.delete.evictions`), and the evicted key's staleness window falls back to its
   Redis TTL; other instances can still read an old value until that TTL expires. The cache

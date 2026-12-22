@@ -131,17 +131,17 @@ pub(crate) fn request_origin<'h>(
     mut hosts: impl Iterator<Item = &'h [u8]>,
     listener_scheme: Scheme,
 ) -> Result<DavRequestOrigin, DavProtocolError> {
+    let invalid = || DavProtocolError::bad_request("Missing or invalid Host header");
+    // RFC 9112 §3.2: a request with more than one `Host` header field line is 400, even when an
+    // absolute-form target names its own authority or the product configured an origin.
+    let first_host = hosts.next();
+    if hosts.next().is_some() {
+        return Err(invalid());
+    }
     if let Some(configured) = configured {
         return Ok(configured.clone());
     }
-    let invalid = || DavProtocolError::bad_request("Missing or invalid Host header");
-    // RFC 9112 §3.2: a request with more than one `Host` header field line is 400, even when an
-    // absolute-form target names its own authority.
-    let first_host = hosts.next();
-    let repeated_host = hosts.next().is_some();
-    let authority = if repeated_host {
-        return Err(invalid());
-    } else if let Some(authority) = uri.authority() {
+    let authority = if let Some(authority) = uri.authority() {
         authority.clone()
     } else {
         let host = first_host.ok_or_else(invalid)?;

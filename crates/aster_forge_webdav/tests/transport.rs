@@ -175,13 +175,19 @@ fn a_missing_repeated_or_invalid_host_is_refused_without_a_configured_origin() {
         };
         assert_eq!(origins(&request, None), [None, None], "{headers:?}");
     }
-    // RFC 9112 §3.2: two Host lines are 400 even with an absolute-form target.
+    // RFC 9112 §3.2: two Host lines are 400 even with an absolute-form target or a configured
+    // origin.
     let repeated_with_authority = Request {
         method: "PROPFIND",
         uri: "https://dav.example/webdav/a.txt",
         headers: &[("Host", "dav.example"), ("Host", "evil.example")],
     };
+    let configured = configured();
     assert_eq!(origins(&repeated_with_authority, None), [None, None]);
+    assert_eq!(
+        origins(&repeated_with_authority, Some(&configured)),
+        [None, None]
+    );
 }
 
 /// RFC 4918 §10.3: an absolute `Destination` must name this server's origin, the configured one,

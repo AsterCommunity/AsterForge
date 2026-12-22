@@ -361,9 +361,9 @@ Forge 只负责后端机制，不负责产品可用性策略。
 
 - 补删成功之前不读这个 key 的 Redis 值（`get_bytes` / `take_bytes` 只看本地影子），避免读出本该被删除的旧值。
 - 本实例下一次字节操作（`get_bytes`、`take_bytes`、`delete`、`delete_many`）开始前先重放待补删的 `DEL`；重放幂等，成功后从表里清掉。
-- 同键的成功写比保留的删除更新：`set_bytes`、返回 `Claimed` 的 `set_bytes_if_absent`，以及成功写入计数的 `increment` 都会取消该 key 的待补删，否则下一次重放的 `DEL` 会落在写之后、把产品显式写的值藏掉。`increment` 被 Redis 拒绝（null 回复、没有写入）时待补删仍然有效。
-- 表按 1,024 个 key 封顶，超过时逐出最旧的 key，记一次 `CacheEvent::ByteDeletesEvicted`（`aster.cache.byte.delete.evictions`）和一次边沿 warn；被逐出的 key 的陈旧窗口回退为它的 Redis TTL，不会无限期遮挡。
-- 其他实例在本实例补删之前仍可能从 Redis 读到旧值，最长到该 key 的 Redis TTL。
+- 同键的成功写比它开始之前已记录的删除更新：`set_bytes`、返回 `Claimed` 的 `set_bytes_if_absent`，以及成功写入计数的 `increment` 都会取消写开始时已存在的该 key 待补删，否则下一次重放的 `DEL` 会落在写之后、把产品显式写的值藏掉；写进行期间新记录的删除更新，保留到补删成功。`increment` 被 Redis 拒绝（null 回复、没有写入）时待补删仍然有效。
+- 表按 1,024 个 key 封顶，超过时逐出最旧的 key，记一次 `CacheEvent::ByteDeletesEvicted`（`aster.cache.byte.delete.evictions`）和一次边沿 warn；被逐出的 key 若带有过期时间，陈旧窗口回退为它的 Redis TTL；没有过期时间的 key 的旧值可能一直保留，直到显式删除成功或通过其他方式修复。
+- 其他实例在本实例补删之前仍可能从 Redis 读到旧值：带过期时间的 key 最长到它的 Redis TTL；没有过期时间的 key 可能一直保留，直到显式删除成功或通过其他方式修复。
 
 ## 健康检查
 

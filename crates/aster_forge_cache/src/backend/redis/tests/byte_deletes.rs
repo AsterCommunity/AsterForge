@@ -102,3 +102,76 @@ async fn a_rejected_increment_keeps_the_pending_replay() {
     assert_eq!(cache.get_bytes("broken").await, None);
     assert!(!redis.contains_key("broken"));
 }
+
+#[tokio::test]
+async fn a_claim_after_a_failed_delete_cancels_the_pending_replay() {
+    let (cache, redis) = cache_with_fake_redis(60);
+
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    cache.delete("slot").await;
+
+    assert_eq!(
+        cache
+            .set_bytes_if_absent("slot", b"new".to_vec(), Some(60))
+            .await,
+        crate::SetIfAbsent::Claimed
+    );
+    redis.refuse_deletes.store(false, Ordering::SeqCst);
+
+    assert_eq!(cache.get_bytes("slot").await, Some(b"new".to_vec()));
+    assert!(redis.contains_key("slot"));
+}
+
+/// Each successful write cancels only deletes recorded before it began: one recorded while the
+/// write is in flight is newer and stays pending, so its replay still hides the value.
+#[tokio::test]
+async fn a_write_does_not_cancel_a_delete_recorded_while_it_was_in_flight() {
+    for path in ["set", "set_if_absent", "increment"] {
+        let redis = Arc::new(FakeRedisClient::default());
+        let cache = Arc::new(RedisCacheInner::new(
+            redis.clone(),
+            60,
+            crate::CacheMetrics::disabled(),
+        ));
+        let key = format!("race:{path}");
+        let key_bytes = key.as_bytes().to_vec();
+        let weak = Arc::downgrade(&cache);
+        let recorded = Arc::new(AtomicBool::new(false));
+        *redis
+            .write_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+            if !recorded.swap(true, Ordering::SeqCst)
+                && let Some(cache) = weak.upgrade()
+            {
+                // Stands for a delete that failed while this write was awaiting its reply.
+                cache.record_byte_deletes(&[key_bytes.as_slice()]);
+            }
+        }));
+        match path {
+            "set" => cache.set_bytes(&key, b"v".to_vec(), Some(60)).await,
+            "set_if_absent" => assert_eq!(
+                cache
+                    .set_bytes_if_absent(&key, b"v".to_vec(), Some(60))
+                    .await,
+                crate::SetIfAbsent::Claimed
+            ),
+            "increment" => assert_eq!(cache.increment(&key, 1, Some(60)).await, Some(1)),
+            other => panic!("unknown path {other}"),
+        }
+        assert!(
+            cache.byte_pending.contains(key.as_bytes()),
+            "{path}: the in-flight delete must stay pending"
+        );
+        *redis
+            .write_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        redis.refuse_deletes.store(true, Ordering::SeqCst);
+        assert_eq!(
+            cache.get_bytes(&key).await,
+            None,
+            "{path}: the pending delete must hide the write until its replay lands"
+        );
+    }
+}

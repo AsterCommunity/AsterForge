@@ -347,15 +347,22 @@ fn depth_values_are_case_insensitive_but_not_whitespace_tolerant() {
         parse_propfind_depth(&headers("Depth", "Infinity"), allow).expect("case-insensitive depth"),
         Depth::Infinity
     );
-    assert!(parse_propfind_depth(&headers("Depth", ""), finite).is_err());
-    assert!(parse_propfind_depth(&headers("Depth", " infinity "), finite).is_err());
+    for invalid in [headers("Depth", ""), headers("Depth", " infinity ")] {
+        let error = parse_propfind_depth(&invalid, finite).expect_err("malformed Depth");
+        assert_eq!(
+            error.kind(),
+            DavProtocolErrorKind::BadRequest,
+            "malformed Depth must not be reported as a policy refusal"
+        );
+    }
 
     let mut non_utf8 = HeaderMap::new();
     non_utf8.insert(
         HeaderName::from_static("depth"),
         HeaderValue::from_bytes(&[0xff]).expect("test header value"),
     );
-    assert!(parse_propfind_depth(&non_utf8, finite).is_err());
+    let error = parse_propfind_depth(&non_utf8, finite).expect_err("non-UTF-8 Depth");
+    assert_eq!(error.kind(), DavProtocolErrorKind::BadRequest);
 }
 
 #[test]

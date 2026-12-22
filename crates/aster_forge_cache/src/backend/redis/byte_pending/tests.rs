@@ -92,3 +92,21 @@ fn a_rerecorded_key_is_not_the_oldest_even_when_first() {
         "a batch key was the eviction victim"
     );
 }
+
+#[test]
+fn cancellation_only_covers_deletes_recorded_at_or_before_the_write_started() {
+    let pending = BytePendingDeletes::default();
+    pending.record(&[key("older")]);
+    let started = pending.sequence();
+    pending.record(&[key("during")]);
+    pending.remove_recorded_up_to(&key("older"), started);
+    pending.remove_recorded_up_to(&key("during"), started);
+    assert!(
+        !pending.contains(&key("older")),
+        "recorded before the write"
+    );
+    assert!(
+        pending.contains(&key("during")),
+        "recorded while the write was in flight"
+    );
+}
