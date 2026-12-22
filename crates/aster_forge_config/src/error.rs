@@ -134,6 +134,14 @@ pub enum ConfigCoreError {
     /// ([`JsonCodecError::serde_error`] returns it, never to be logged).
     #[error("config JSON operation failed")]
     Json(#[source] JsonCodecError),
+    /// A reload notification payload is longer than the byte bound
+    /// ([`MAX_RELOAD_MESSAGE_BYTES`](crate::system::MAX_RELOAD_MESSAGE_BYTES)): it is refused
+    /// before parsing, so its keys and values are never decoded.
+    #[error("config reload message is longer than {max_bytes} bytes")]
+    ReloadMessageTooLarge {
+        /// The most bytes a payload may carry.
+        max_bytes: usize,
+    },
     /// The product namespace leaves no room for its config reload topic:
     /// `<namespace>.config_reload` is longer than a reverse-DNS name may be. A product constant,
     /// not a setting: a product asserts `PRODUCT_NAMESPACE.join("config_reload")` in a test so
@@ -227,6 +235,7 @@ impl ConfigCoreError {
             | Self::Store(_)
             | Self::Notification(_)
             | Self::Json(_)
+            | Self::ReloadMessageTooLarge { .. }
             | Self::ReloadTopic(_)) => other,
         }
     }

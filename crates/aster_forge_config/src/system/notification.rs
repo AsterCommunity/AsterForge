@@ -11,7 +11,7 @@ pub use check::{CONFIG_CHECK_INTERVAL, ConfigCheck};
 pub use config::{
     ConfigSyncBackend, ConfigSyncConfig, UnknownConfigSyncBackend, build_config_sync_runtime,
 };
-pub use message::{ConfigReloadDecision, ConfigReloadMessage};
+pub use message::{ConfigReloadDecision, ConfigReloadMessage, MAX_RELOAD_MESSAGE_BYTES};
 #[cfg(feature = "test-support")]
 pub use notifier::PublishedReloads;
 #[cfg(feature = "redis-pubsub")]

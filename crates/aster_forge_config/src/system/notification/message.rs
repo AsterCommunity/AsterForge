@@ -7,6 +7,11 @@ use aster_forge_utils::json::JsonCodecError;
 
 use crate::{ConfigCoreError, Result};
 
+/// The most bytes a reload transport payload may carry when decoded. A longer payload is refused
+/// before parsing, so a malformed or hostile broker message stays bounded; a valid message is far
+/// smaller because its keys are the product registry's short config keys.
+pub const MAX_RELOAD_MESSAGE_BYTES: usize = 1024 * 1024;
+
 /// Notification payload published after configuration changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigReloadMessage {
@@ -49,13 +54,20 @@ impl ConfigReloadMessage {
             .map_err(|error| ConfigCoreError::Json(JsonCodecError::encode(error)))
     }
 
-    /// Decodes a transport payload.
+    /// Decodes a transport payload, refusing one longer than [`MAX_RELOAD_MESSAGE_BYTES`] before
+    /// parsing it. The Redis subscription logs a decode error at WARN and skips the message, so an
+    /// oversized or malformed message never stops the subscription or allocates its whole keys.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when the transport payload is malformed
-    /// or fails message validation.
+    /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when the transport payload is longer
+    /// than [`MAX_RELOAD_MESSAGE_BYTES`], malformed, or fails message validation.
     pub fn decode(payload: &str) -> Result<Self> {
+        if payload.len() > MAX_RELOAD_MESSAGE_BYTES {
+            return Err(ConfigCoreError::ReloadMessageTooLarge {
+                max_bytes: MAX_RELOAD_MESSAGE_BYTES,
+            });
+        }
         serde_json::from_str(payload)
             .map_err(|error| ConfigCoreError::Json(JsonCodecError::decode(error)))
     }

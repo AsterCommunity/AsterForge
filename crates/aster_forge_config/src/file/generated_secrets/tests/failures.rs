@@ -174,6 +174,40 @@ fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
     );
 }
 
+/// When the lock cannot be opened after the fast path found a write needed, a `change.needed`
+/// refusal of the re-read file is reported instead of the lock error: the operator sees the
+/// configuration problem (here a secret's table path is not a table), not only the directory.
+#[test]
+fn a_change_refusal_on_the_lock_failure_reread_is_not_swallowed() {
+    let dir = TestTempDir::new("generated-secrets-lock-failure-needed");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[other]\nkey = 1\n").unwrap();
+    let lock = dir.path().join("config.toml.lock");
+    let corrupt = path.clone();
+    let error = ensure_noting_with_hooks(
+        &path,
+        &[mfa(fixed!("generated"))],
+        "",
+        no_env,
+        &mut StartupNotes::without_config_file(),
+        &mut Pauses {
+            before_lock: Some(Box::new(move || {
+                std::fs::write(&corrupt, "auth = \"not-a-table\"\n").unwrap();
+                std::fs::create_dir(&lock).unwrap();
+            })),
+            ..Pauses::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            GeneratedSecretsError::File(ConfigFileError::NotATable { ref name, .. }) if name == "auth"
+        ),
+        "{error:?}"
+    );
+}
+
 /// Review regression: the written file is exactly `0600` whatever the
 /// process umask. A umask is process-wide, so it is set in a child process
 /// running `umask_child` below.

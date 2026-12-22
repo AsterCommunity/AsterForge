@@ -44,8 +44,8 @@ pub use notification::{
     CONFIG_CHECK_INTERVAL, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
     ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation, ConfigReloadObserver,
     ConfigReloadSource, ConfigReloadStatus, ConfigReloadSubscription, ConfigSyncBackend,
-    ConfigSyncConfig, ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
-    UnknownConfigSyncBackend, build_config_sync_runtime,
+    ConfigSyncConfig, ConfigSyncRuntime, InMemoryConfigNotifier, MAX_RELOAD_MESSAGE_BYTES,
+    SharedConfigChangeNotifier, UnknownConfigSyncBackend, build_config_sync_runtime,
 };
 pub use record::{PresentedSystemConfig, SystemConfigEntry};
 pub use registry::{

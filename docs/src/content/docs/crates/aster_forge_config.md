@@ -171,7 +171,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(n
 - 等锁期间如果文件已被别的启动或运维补全，直接使用补全后的文件，即使它已变成只读或符号链接；只读、链接等写入前提只在本次确实要写时检查。
 - 没有缺失项时不改文件内容（权限见上）：不创建锁文件，只读挂载（如 Kubernetes ConfigMap）、符号链接和不可写目录都能正常启动。
 - Unix 上写入的文件和锁文件权限恰好为 `0600`，通过句柄显式设置，不受进程 umask 影响（原来是 `0644` 的文件写入后也变为 `0600`；过严的 umask 也不会让下次启动读不了文件）；Windows 上继承目录 ACL，应限制目录。
-- 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
+- 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；锁打开失败后重读文件时，change 自己的拒绝错误（例如生成密钥需要的 key 路径不是表）也会原样报告，不被锁错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
 - 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。给运维的说明放进调用方的 `aster_forge_logging::StartupNotes`（只有 key 和文件，从不含值）：INFO 是创建了文件（`created <file> with the default configuration`）、每个生成的 key（`generated auth.mfa_secret_key and saved it in <file>`）、收紧了权限；WARN 是权限改不了、使用前目录 fsync 失败。`Logging::init` 必须接收这个收集器，装好 subscriber 后按级别输出，所以调用方忘不掉；没到达日志的说明在收集器 drop 时打印到 stderr。返回的 `GeneratedSecretsReport` 只剩调用方真正要用的：`content()`（要加载的内容）、`created()`、`written()`。
 - 错误类型是 `GeneratedSecretsError`：`Template(TemplateError)`，以及 `File(ConfigFileError)`。上面的写入规则属于 `file::write` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
@@ -897,7 +897,7 @@ reload 通知只带信号，不携带配置值。产品在写入提交之后通�
 config_sync.publish_reload(["site_name"]).await?;
 ```
 
-消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。
+消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。`ConfigReloadMessage::decode` 在解析前拒绝超过 `MAX_RELOAD_MESSAGE_BYTES`（1 MiB）的 payload，返回 `ConfigCoreError::ReloadMessageTooLarge { max_bytes }`，不解码也不回显内容；合法消息的 key 是 registry 里的短 key，远小于上限。Redis 订阅对任何 decode 失败（包括超限）记一条 WARN 并跳过，订阅继续。
 
 订阅只在本 crate 内读（#613）：`ConfigNotification::recv` 和 `ConfigSyncRuntime::notifier()` 是 crate 私有的，读通知的只有 `ConfigSyncRuntime::reload_subscription`（带 check 和 reconcile，#455），产品写不出自己的 reload 循环。`ConfigChangeNotifier::subscribe` 留在 trait 上（产品的测试替身要实现它），但它返回的 `ConfigNotification` 在 crate 外读不了。测试要看一次写入发布了什么，用 `InMemoryConfigNotifier::published()`（feature `test-support`）：返回 `PublishedReloads`，`next().await` 等下一条，`try_next()` 只取已发布的。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
 
@@ -1058,6 +1058,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbConfigProblem`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
 - `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是传输层自己的 typed 错误（#307）：`ChannelClosed`（内存 notifier 的 broadcast 通道关闭）与 `ChannelLagged { skipped }`（订阅者落后、丢了 `skipped` 条通知）各有固定文本，或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::ChannelClosed.into()`。
 - `Json(JsonCodecError)` 通常是 validation error，除非发生在内部序列化路径。serde_json 的原文可能引用输入，所以 source 是脱敏的 `aster_forge_utils::json::JsonCodecError`：只显示方向、类别和行列号，原文只能经 `serde_error()` 取，不要记日志。
+- `ReloadMessageTooLarge { max_bytes }`：reload payload 超过 `MAX_RELOAD_MESSAGE_BYTES`（1 MiB），解析前就拒绝；`Display` 只含上限，不含 payload。Redis 订阅把它当普通 decode 失败 WARN 并跳过。
 
 不要把 Forge 的错误类型直接暴露成产品公开 API contract。
 
