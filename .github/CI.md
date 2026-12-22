@@ -244,6 +244,16 @@ cycle together. The job runs on every pull request that changes a manifest,
 both Rust CI and Forge Release Checks to succeed for the exact merge SHA, plus
 a same-repository, merged automation/forge-release PR that changes the plan.
 
+After the batch publishes, the `tag` job of `forge-release.yml` creates one git
+tag per crate in the plan's `publish_order` at the release commit, named
+`<crate>/<version>` (for example `aster_forge_db/0.1.0-beta.1`). These tags are
+the machine-checkable released signal: RFC 0001 revision 4's append-only rule
+for migration entries keys on them. A retry fills tags that are missing and
+leaves an existing tag at the same commit alone; a tag that already points at
+another commit fails the run and is never moved. The schema snapshots'
+`(released)` stamps prepared in the release PR remain the mechanical guard for
+released migration entries; the tag marks the release itself.
+
 Publication also requires a green Rust Full Validation (#268). Before credentials
 are requested, the `Require a green Rust Full Validation` job of
 forge-release.yml (`contents: read`, `actions: read`) passes the `rust-full.yml`

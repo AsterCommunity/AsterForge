@@ -107,6 +107,46 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- publish
+  # Every crate the batch published gets a `<crate>/<version>` tag at the release commit
+  # (for example `aster_forge_db/0.1.0-beta.1`): the machine-checkable released signal. A
+  # retry fills tags that are missing; an existing tag at another commit fails and is never moved.
+  tag:
+    needs: [gate, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - name: Require the release bot App
+        env:
+          APP_ID: ${{ vars.ASTER_PACKAGE_PUBLISHER_APP_ID || secrets.ASTER_PACKAGE_PUBLISHER_APP_ID }}
+          HAS_PRIVATE_KEY: ${{ secrets.ASTER_PACKAGE_PUBLISHER_PRIVATE_KEY != '' }}
+        run: |
+          test -n "$APP_ID" && test "$HAS_PRIVATE_KEY" = true || { echo 'Grant this repository access to ASTER_PACKAGE_PUBLISHER_APP_ID (Variable or Secret) and ASTER_PACKAGE_PUBLISHER_PRIVATE_KEY (Secret).'; exit 1; }
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          app-id: ${{ vars.ASTER_PACKAGE_PUBLISHER_APP_ID || secrets.ASTER_PACKAGE_PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.ASTER_PACKAGE_PUBLISHER_PRIVATE_KEY }}
+          owner: AsterCommunity
+          repositories: AsterForge
+          permission-contents: write
+      - name: Tag each published crate at the release commit
+        uses: actions/github-script@v8
+        env:
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const fs = require('node:fs');
+            const {tagRelease} = require('./.github/scripts/forge-release.cjs');
+            const plan = JSON.parse(fs.readFileSync('release-plan.json', 'utf8'));
+            await tagRelease({github, context, core, sha: process.env.RELEASE_SHA, plan});
   # Runs only after the whole batch was uploaded: a failed, partial or skipped
   # publish opens nothing. The subscribers are listed in
   # .github/aster-automation.json (forgeAdoption) and must match the token's

@@ -39,6 +39,11 @@ versions.
    then re-queries the registry without its preflight cache before reporting
    completion. A failed
    upload stops the run; it does not infer new releases or change version numbers.
+6. After the batch publishes, the release workflow tags every crate in the plan's
+   `publish_order` at the release commit as `<crate>/<version>` (for example
+   `aster_forge_db/0.1.0-beta.1`). These tags are the released signal. A retry
+   fills missing tags and leaves an existing tag at the same commit alone; a tag
+   already pointing at another commit fails the run and is never moved.
 
 Keep source fixes in normal PRs on master; do not add hand-written source commits
 to the generated release branch, which the bot refreshes. For a security fix,
