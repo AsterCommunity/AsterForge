@@ -68,6 +68,12 @@ async fn start_panic_is_isolated_releases_the_lease_and_backs_off_until_shutdown
             .with_current_dispatch(),
         );
 
+        settle().await;
+        assert!(
+            !handle.is_finished(),
+            "a start panic must not unwind out of the supervisor"
+        );
+
         tokio::time::sleep_until(started + Duration::from_secs(4)).await;
         settle().await;
         assert_eq!(
