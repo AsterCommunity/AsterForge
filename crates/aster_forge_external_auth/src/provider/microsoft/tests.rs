@@ -1,4 +1,5 @@
 use super::*;
+use aster_forge_utils::time::SystemClock;
 
 const TENANT_ID: &str = "11111111-2222-3333-4444-555555555555";
 const OTHER_TENANT_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -188,32 +189,6 @@ fn microsoft_config_rejects_invalid_issuer_instead_of_falling_back_to_common() {
 }
 
 #[test]
-fn microsoft_discovery_url_keeps_the_v2_metadata_path() {
-    assert_eq!(
-        microsoft_discovery_url("https://login.microsoftonline.com/common/v2.0")
-            .unwrap()
-            .as_str(),
-        "https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration"
-    );
-    assert_eq!(
-        microsoft_discovery_url(&format!(
-            "https://login.microsoftonline.com/{TENANT_ID}/v2.0"
-        ))
-        .unwrap()
-        .as_str(),
-        format!(
-            "https://login.microsoftonline.com/{TENANT_ID}/v2.0/.well-known/openid-configuration"
-        )
-    );
-    assert_eq!(
-        microsoft_discovery_url("http://127.0.0.1:3000/mock/tenant/v2.0")
-            .unwrap()
-            .as_str(),
-        "http://127.0.0.1:3000/mock/tenant/v2.0/.well-known/openid-configuration"
-    );
-}
-
-#[test]
 fn microsoft_issuer_validation_accepts_multi_tenant_token_issuers() {
     for configured_tenant in ["common", "organizations"] {
         validate_microsoft_token_issuer(
@@ -271,6 +246,14 @@ fn microsoft_discovery_validation_rejects_template_for_specific_tenant() {
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn discovery_template_relaxation_never_applies_to_signed_token_issuers() {
+    let configured = "https://login.microsoftonline.com/common/v2.0";
+    let template = "https://login.microsoftonline.com/{tenantid}/v2.0";
+    assert!(MicrosoftIssuerPolicy.accepts_discovery(configured, template));
+    assert!(!MicrosoftIssuerPolicy.accepts_id_token(configured, template));
 }
 
 #[test]
@@ -364,99 +347,6 @@ fn a_trusted_tenant_is_the_configured_single_tenant() {
     );
 }
 
-/// The tenant `token_tenant` reads from the compact `token`.
-fn tenant_of(token: &str, issuer: &str) -> Option<MicrosoftTenantId> {
-    verified_payload(token)
-        .as_ref()
-        .and_then(|payload| token_tenant(payload, issuer))
-}
-
-/// The tenant a verified token reports: its `tid`, only when its issuer is that tenant's.
-#[test]
-fn a_token_reports_the_tenant_that_issued_it() {
-    use base64::Engine as _;
-    let token = |claims: serde_json::Value| {
-        let encode = |value: &serde_json::Value| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
-        };
-        format!(
-            "{}.{}.c2lnbmF0dXJl",
-            encode(&serde_json::json!({ "alg": "RS256" })),
-            encode(&claims)
-        )
-    };
-    let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
-    assert_eq!(
-        tenant_of(&token(serde_json::json!({ "tid": TENANT_ID })), &issuer)
-            .map(|tenant| tenant.as_str().to_owned()),
-        Some(TENANT_ID.to_owned())
-    );
-    assert_eq!(
-        tenant_of(
-            &token(serde_json::json!({ "tid": TENANT_ID.to_ascii_uppercase() })),
-            &issuer
-        )
-        .map(|tenant| tenant.as_str().to_owned()),
-        Some(TENANT_ID.to_owned()),
-        "case"
-    );
-    assert_eq!(
-        tenant_of(
-            &token(serde_json::json!({ "tid": OTHER_TENANT_ID })),
-            &issuer
-        ),
-        None,
-        "another tenant's tid"
-    );
-    assert_eq!(
-        tenant_of(&token(serde_json::json!({ "tid": "common" })), &issuer),
-        None
-    );
-    assert_eq!(tenant_of(&token(serde_json::json!({})), &issuer), None);
-    assert_eq!(
-        tenant_of(
-            &token(serde_json::json!({ "tid": TENANT_ID })),
-            "https://login.microsoftonline.com/common/v2.0"
-        ),
-        None,
-        "an issuer of no tenant"
-    );
-}
-
-/// Only the tenant's own member with a domain the tenant verified vouches for the address: a B2B
-/// guest (`idp` of another issuer, or `acct` 1) and a token without `xms_edov` `true` don't.
-#[test]
-fn only_a_member_with_a_verified_domain_vouches() {
-    let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
-    let vouches = |claims: serde_json::Value| member_with_verified_domain(&claims, &issuer);
-    assert!(vouches(serde_json::json!({ "xms_edov": true })), "a member");
-    assert!(
-        vouches(serde_json::json!({ "xms_edov": true, "acct": 0, "idp": issuer })),
-        "a member, the claims explicit"
-    );
-    assert!(
-        !vouches(serde_json::json!({ "xms_edov": true, "idp": "https://sts.windows.net/other/" })),
-        "a guest homed in another tenant"
-    );
-    assert!(
-        !vouches(serde_json::json!({ "xms_edov": true, "idp": "live.com" })),
-        "a guest with a personal account"
-    );
-    assert!(
-        !vouches(serde_json::json!({ "xms_edov": true, "acct": 1 })),
-        "acct 1: a guest"
-    );
-    assert!(
-        !vouches(serde_json::json!({ "xms_edov": false })),
-        "not verified"
-    );
-    assert!(!vouches(serde_json::json!({})), "no xms_edov: fails closed");
-    assert!(
-        !vouches(serde_json::json!({ "xms_edov": "true" })),
-        "only the boolean"
-    );
-}
-
 /// A discovery body over the read limit is an invalid response and a body cut short a request
 /// that did not complete, as for OIDC: both come from the one transport classification.
 #[tokio::test]
@@ -470,21 +360,18 @@ async fn discovery_classifies_the_body_like_oidc() {
     ] {
         let mut provider = loopback_provider(format!("{}/tenant/v2.0", serve_once(response).await));
         provider.provider_kind = ExternalAuthProviderKind::Microsoft;
-        let error = discover_microsoft_provider(&provider)
-            .await
-            .expect_err("discovery fails");
+        let error =
+            test_microsoft_provider(&provider, Arc::new(OidcRuntime::new(Arc::new(SystemClock))))
+                .await
+                .expect_err("discovery fails");
         assert_eq!(discovery_problem(&error), expected, "{error:?}");
     }
 }
 
 // --- The verified token's tenant and domain-owner proof (evidence 06 minor-3) ---------------
 //
-// Both come from the *verified* token's payload, read through openidconnect's `Display`
-// (`{signing_input}.{signature}`, the compact form verified over) into `verified_payload`. If
-// an openidconnect upgrade changes that serialization, the payload read finds nothing and the
-// authority silently degrades (every sign-in loses its tenant and domain proof, fail-closed,
-// with no log line). The tests below walk the real exchange against a loopback mock, so that
-// change fails here instead of in production.
+// Both come from typed claims on `VerifiedIdToken`; an unsigned or merely decoded payload cannot
+// reach this adapter. The tests below walk the real exchange against a loopback mock.
 
 mod verified_payload_regression {
     #![expect(
@@ -492,21 +379,18 @@ mod verified_payload_regression {
         reason = "test code: a panic fails the test"
     )]
 
-    use std::collections::HashMap;
-    use std::sync::Arc;
-
     use actix_web::{App, HttpResponse, HttpServer, web};
-    use aster_forge_db::clock::{Clock, WaitBound};
-    use base64::Engine as _;
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-    use openidconnect::PrivateSigningKey as _;
-    use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm};
     use serde_json::json;
+    use std::collections::HashMap;
 
     use super::*;
     use crate::flow::ExternalAuthCallback;
+    use crate::provider::test_support::{
+        current_unix_seconds, public_jwk, signed_token, signing_key,
+    };
 
     const REDIRECT_URI: &str = "http://127.0.0.1/callback";
+    const VERIFIER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     /// The mock's ID token fixture: the tenant ID it names and whether the domain-owner
     /// claim rides along.
@@ -516,29 +400,10 @@ mod verified_payload_regression {
         domain_verified: bool,
     }
 
-    /// The mock provider's Ed25519 signing key, whose public half is served as the JWKS.
-    fn signing_key() -> CoreEdDsaPrivateSigningKey {
-        // An Ed25519 PKCS #8 document is this prefix and the 32-byte seed.
-        let mut der = vec![
-            0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
-        ];
-        der.extend([1; 32]);
-        let label = "PRIVATE KEY";
-        let pem = format!(
-            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-            STANDARD.encode(der)
-        );
-        let kid = openidconnect::JsonWebKeyId::new("key".to_string());
-        CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(kid)).unwrap()
-    }
-
     /// A Microsoft-shaped ID token for the mock issuer, signed by the mock's key. The verifier
     /// reads the system clock, so the timestamps move with it.
     fn id_token(issuer: &str, fixture: Fixture) -> String {
-        let now = Clock::new(Arc::new(aster_forge_utils::time::SystemClock))
-            .now_unlocked(WaitBound::NoLock)
-            .unwrap()
-            .timestamp();
+        let now = current_unix_seconds();
         let mut claims = json!({
             "iss": issuer,
             "sub": "subject",
@@ -556,16 +421,7 @@ mod verified_payload_regression {
         if fixture.domain_verified {
             object.insert("xms_edov".to_owned(), json!(true));
         }
-        let header = json!({ "alg": "EdDSA", "kid": "key" });
-        let message = format!(
-            "{}.{}",
-            URL_SAFE_NO_PAD.encode(header.to_string()),
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        );
-        let signature = signing_key()
-            .sign(&CoreJwsSigningAlgorithm::EdDsa, message.as_bytes())
-            .unwrap();
-        format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+        signed_token(&signing_key(1), "key", claims)
     }
 
     fn issuer_of(origin: &str, tenant: &str) -> String {
@@ -586,7 +442,9 @@ mod verified_payload_regression {
     }
 
     async fn jwks() -> HttpResponse {
-        HttpResponse::Ok().json(json!({ "keys": [signing_key().as_verification_key()] }))
+        HttpResponse::Ok().json(json!({
+            "keys": [public_jwk(&signing_key(1), "key", Some("EdDSA"))]
+        }))
     }
 
     async fn token(
@@ -598,7 +456,7 @@ mod verified_payload_regression {
         let field = |name: &str| form.get(name).map(String::as_str);
         assert_eq!(field("grant_type"), Some("authorization_code"));
         assert_eq!(field("code"), Some("canary-code"));
-        assert_eq!(field("code_verifier"), Some("canary-verifier"));
+        assert_eq!(field("code_verifier"), Some(VERIFIER));
         assert_eq!(field("redirect_uri"), Some(REDIRECT_URI));
         let issuer = issuer_of(origin.get_ref(), &path.into_inner());
         HttpResponse::Ok().json(json!({
@@ -648,11 +506,15 @@ mod verified_payload_regression {
         let callback = ExternalAuthCallback {
             code: "canary-code".to_string(),
             nonce: Some("nonce".to_string()),
-            pkce_verifier: Some("canary-verifier".to_string()),
+            pkce_verifier: Some(VERIFIER.to_string()),
             redirect_uri: REDIRECT_URI.to_string(),
         };
-        let result =
-            exchange_microsoft_callback(&microsoft_oidc_config(&provider).unwrap(), callback).await;
+        let result = exchange_microsoft_callback(
+            &microsoft_oidc_config(&provider).unwrap(),
+            callback,
+            Arc::new(OidcRuntime::new(Arc::new(SystemClock))),
+        )
+        .await;
         handle.stop(true).await;
         (result.expect("the mock exchange should succeed"), issuer)
     }
@@ -672,7 +534,7 @@ mod verified_payload_regression {
         assert_eq!(
             profile.tenant.as_ref().map(MicrosoftTenantId::as_str),
             Some(TENANT_ID),
-            "the tenant comes from the payload's tid through openidconnect's Display"
+            "the tenant comes from the signed VerifiedIdToken claims"
         );
         assert!(profile.domain_owner_verified);
     }

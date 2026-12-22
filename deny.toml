@@ -12,17 +12,6 @@ feature-depth = 1
 # 仅列当前依赖树真实命中的上游例外；包含无兼容修复的残留风险，
 # 不表示漏洞已经修复。上游发版后立即移除对应条目并刷新 Cargo.lock。
 ignore = [
-    # rsa Marvin Attack, RUSTSEC-2023-0071 (medium 5.9; patched in rsa >= 0.10.0).
-    # Hit: rsa 0.9.10, only through openidconnect 4.1.0 (`rsa ^0.9.2`, the latest release), which
-    # aster_forge_external_auth compiles behind its `oidc` feature (default; also `google` and
-    # `microsoft`). Forge only verifies ID token signatures (RS256/PS256) with the provider's JWKS
-    # public keys and authenticates the client with a client secret; it holds no RSA private key
-    # and never decrypts or signs with RSA, so there is no timing oracle to probe.
-    # rsa 0.10.0 (sqlx-mysql's `mysql-rsa`, through aster_forge_db's `mysql`) is already patched.
-    # Upstream moved to rsa 0.10 on main (https://github.com/ramosbugs/openidconnect-rs/pull/259,
-    # unreleased); remove when a release with it reaches crates.io and Cargo.lock takes it.
-    "RUSTSEC-2023-0071",
-
     # chrono unmaintained (RUSTSEC-2026-0543)
     # 公共时间 API、数据库编码及 OIDC/SeaORM 等上游仍使用 chrono；
     # 跨 crate 迁移单独跟踪：https://github.com/AsterCommunity/AsterForge/issues/75

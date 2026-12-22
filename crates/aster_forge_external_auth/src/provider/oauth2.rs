@@ -6,12 +6,12 @@
 //! JSON-pointer support.
 
 use crate::flow::EmailVerification;
+use aster_forge_oauth::oauth2::{
+    AuthorizationRequest, ClientAuthenticationMethod, OAuth2Client, OAuth2Error, TokenResponse,
+};
 use aster_forge_utils::text::FreeText;
 use async_trait::async_trait;
-use base64::Engine as _;
-use rand::RngExt;
 use reqwest::header;
-use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
@@ -37,53 +37,95 @@ const OAUTH2_SNAPSHOT_MAX_LEN: usize = 255;
 const TOKEN_ENDPOINT_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Clone, Copy)]
-enum OAuth2TokenAuthMethod {
-    ClientSecretPost,
-    PublicClient,
-}
-
-#[derive(Clone, Copy)]
 struct OAuth2TokenRequest<'a> {
     token_url: &'a str,
     provider: &'a ExternalAuthProviderConfig,
     code: &'a str,
     redirect_uri: &'a str,
     pkce_verifier: &'a str,
-    auth_method: OAuth2TokenAuthMethod,
-    client_secret: Option<&'a str>,
-}
-
-impl OAuth2TokenRequest<'_> {
-    fn with_auth_method(self, auth_method: OAuth2TokenAuthMethod) -> Self {
-        Self {
-            auth_method,
-            ..self
-        }
-    }
+    auth_method: Option<ClientAuthenticationMethod>,
 }
 
 /// Generic `OAuth2` provider driver with manually configured endpoints.
-#[derive(Default)]
 pub struct OAuth2ProviderDriver;
 
-/// No `Debug`: it holds the access token.
-#[derive(Deserialize)]
-struct OAuth2TokenResponse {
-    access_token: String,
-    #[serde(default)]
-    token_type: Option<String>,
+impl Default for OAuth2ProviderDriver {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl OAuth2ProviderDriver {
     /// Creates a generic `OAuth2` provider driver.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self
+    }
+
+    /// Creates a driver that uses exactly `method` for every token exchange. The default
+    /// constructor preserves `client_secret_post` for confidential clients and the public-client
+    /// form when no secret is configured.
+    #[must_use]
+    pub const fn with_client_authentication(
+        method: ClientAuthenticationMethod,
+    ) -> ConfiguredOAuth2ProviderDriver {
+        ConfiguredOAuth2ProviderDriver::new(Some(method))
+    }
+}
+
+/// `OAuth2` driver bound to an explicit token-endpoint authentication method.
+pub struct ConfiguredOAuth2ProviderDriver {
+    authentication: Option<ClientAuthenticationMethod>,
+}
+
+impl ConfiguredOAuth2ProviderDriver {
+    const fn new(authentication: Option<ClientAuthenticationMethod>) -> Self {
+        Self { authentication }
     }
 }
 
 #[async_trait]
 impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
+    fn kind(&self) -> ExternalAuthProviderKind {
+        ConfiguredOAuth2ProviderDriver::new(None).kind()
+    }
+
+    fn descriptor(&self) -> ExternalAuthProviderDescriptor {
+        ConfiguredOAuth2ProviderDriver::new(None).descriptor()
+    }
+
+    async fn start_authorization(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        redirect_uri: &str,
+    ) -> Result<ExternalAuthAuthorizationStart> {
+        ConfiguredOAuth2ProviderDriver::new(None)
+            .start_authorization(provider, redirect_uri)
+            .await
+    }
+
+    async fn exchange_callback(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        callback: ExternalAuthCallback,
+    ) -> Result<ExternalAuthProfile> {
+        ConfiguredOAuth2ProviderDriver::new(None)
+            .exchange_callback(provider, callback)
+            .await
+    }
+
+    async fn test_provider(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+    ) -> Result<ExternalAuthProviderTestResult> {
+        ConfiguredOAuth2ProviderDriver::new(None)
+            .test_provider(provider)
+            .await
+    }
+}
+
+#[async_trait]
+impl ExternalAuthProviderDriver for ConfiguredOAuth2ProviderDriver {
     fn kind(&self) -> ExternalAuthProviderKind {
         ExternalAuthProviderKind::GenericOAuth2
     }
@@ -113,27 +155,19 @@ impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
     ) -> Result<ExternalAuthAuthorizationStart> {
         let authorization_url =
             require_url(provider.authorization_url.as_deref(), "authorization_url")?;
-        let mut authorization_url = validate_url(authorization_url, "authorization_url")?;
-        let state = format!("oauth2_{}", aster_forge_utils::id::new_short_token());
-        let pkce_verifier = build_pkce_verifier();
-        let pkce_challenge = build_pkce_challenge(&pkce_verifier);
-
-        {
-            let mut query = authorization_url.query_pairs_mut();
-            query.append_pair("response_type", "code");
-            query.append_pair("client_id", &provider.client_id);
-            query.append_pair("redirect_uri", redirect_uri);
-            query.append_pair("scope", provider.scopes.trim());
-            query.append_pair("state", &state);
-            query.append_pair("code_challenge", &pkce_challenge);
-            query.append_pair("code_challenge_method", "S256");
-        }
+        validate_url(authorization_url, "authorization_url")?;
+        let client = oauth2_client(provider, self.authentication)?;
+        let request = AuthorizationRequest::generate()
+            .map_err(|error| oauth2_configuration_error(error, "oauth2"))?;
+        let authorization_url = client
+            .authorization_url(authorization_url, redirect_uri, &provider.scopes, &request)
+            .map_err(|error| oauth2_configuration_error(error, "authorization_url"))?;
 
         Ok(ExternalAuthAuthorizationStart {
-            authorization_url: authorization_url.to_string(),
-            state,
+            authorization_url,
+            state: request.state().to_owned(),
             nonce: None,
-            pkce_verifier: Some(pkce_verifier),
+            pkce_verifier: Some(request.pkce_verifier().to_owned()),
         })
     }
 
@@ -147,13 +181,14 @@ impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
             ExternalAuthFieldProblem::Missing,
         ))?;
         let http_client = oauth2_http_client(provider)?;
-        let token = exchange_code_for_token(
+        let token = exchange_code_for_token_with_authentication(
             &http_client,
             provider,
             &callback.code,
             &callback.redirect_uri,
             &pkce_verifier,
             rfc_problem,
+            self.authentication,
         )
         .await?;
         let profile_json = fetch_userinfo(&http_client, provider, &token, rfc_problem).await?;
@@ -273,19 +308,13 @@ pub(super) async fn read_json<T: serde::de::DeserializeOwned>(
     decode_json(&read_body(response, step).await?, step)
 }
 
-fn build_pkce_verifier() -> String {
-    let mut bytes = [0_u8; 32];
-    let mut rng = rand::rng();
-    rng.fill(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn build_pkce_challenge(verifier: &str) -> String {
-    let mut hasher = aster_forge_crypto::Sha256Hasher::new();
-    hasher.update(verifier.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize())
-}
-
+#[cfg_attr(
+    all(not(feature = "github"), not(test)),
+    expect(
+        dead_code,
+        reason = "the feature-gated GitHub driver and provider tests reuse the default authentication helper"
+    )
+)]
 pub(super) async fn exchange_code_for_token(
     http_client: &aster_forge_http::HttpClient,
     provider: &ExternalAuthProviderConfig,
@@ -294,52 +323,182 @@ pub(super) async fn exchange_code_for_token(
     pkce_verifier: &str,
     rules: ReplyRules,
 ) -> Result<String> {
+    exchange_code_for_token_with_authentication(
+        http_client,
+        provider,
+        code,
+        redirect_uri,
+        pkce_verifier,
+        rules,
+        None,
+    )
+    .await
+}
+
+fn oauth2_client(
+    provider: &ExternalAuthProviderConfig,
+    explicit_authentication: Option<ClientAuthenticationMethod>,
+) -> Result<OAuth2Client> {
+    let secret = provider
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+        .map(str::to_owned);
+    let method = explicit_authentication.unwrap_or_else(|| {
+        if secret.is_some() {
+            ClientAuthenticationMethod::ClientSecretPost
+        } else {
+            ClientAuthenticationMethod::PublicClient
+        }
+    });
+    let secret = if method == ClientAuthenticationMethod::PublicClient {
+        None
+    } else {
+        secret
+    };
+    OAuth2Client::new(provider.client_id.clone(), secret, method).map_err(|error| match error {
+        OAuth2Error::InvalidClientId => {
+            ExternalAuthError::invalid("client_id", ExternalAuthFieldProblem::Empty)
+        }
+        OAuth2Error::MissingClientSecret => {
+            ExternalAuthError::invalid("client_secret", ExternalAuthFieldProblem::Empty)
+        }
+        OAuth2Error::InvalidClientSecret => {
+            ExternalAuthError::invalid("client_secret", ExternalAuthFieldProblem::ContainsControl)
+        }
+        OAuth2Error::SecretWithPublicClient => {
+            ExternalAuthError::invalid("client_secret", ExternalAuthFieldProblem::NotSupported)
+        }
+        OAuth2Error::InvalidEndpoint
+        | OAuth2Error::InvalidRedirectUri
+        | OAuth2Error::InvalidCode
+        | OAuth2Error::MissingNonce
+        | OAuth2Error::InvalidPkceVerifier
+        | OAuth2Error::RandomGenerationFailed
+        | OAuth2Error::TokenResponseTooLarge
+        | OAuth2Error::InvalidTokenResponse
+        | OAuth2Error::MissingAccessToken
+        | OAuth2Error::UnsupportedTokenType => {
+            ExternalAuthError::invalid("authorization_url", ExternalAuthFieldProblem::NotHttpScheme)
+        }
+    })
+}
+
+fn oauth2_configuration_error(error: OAuth2Error, field: &'static str) -> ExternalAuthError {
+    match error {
+        OAuth2Error::InvalidRedirectUri => ExternalAuthError::invalid(
+            "redirect_uri",
+            ExternalAuthFieldProblem::NotUrl(aster_forge_utils::url::UrlParseProblem::Other),
+        ),
+        OAuth2Error::RandomGenerationFailed => {
+            ProviderFailure::new(ProviderStep::TokenExchange, ProviderProblem::Request).into()
+        }
+        OAuth2Error::InvalidEndpoint
+        | OAuth2Error::InvalidClientId
+        | OAuth2Error::MissingClientSecret
+        | OAuth2Error::SecretWithPublicClient
+        | OAuth2Error::InvalidClientSecret
+        | OAuth2Error::InvalidCode
+        | OAuth2Error::MissingNonce
+        | OAuth2Error::InvalidPkceVerifier
+        | OAuth2Error::TokenResponseTooLarge
+        | OAuth2Error::InvalidTokenResponse
+        | OAuth2Error::MissingAccessToken
+        | OAuth2Error::UnsupportedTokenType => {
+            ExternalAuthError::invalid(field, ExternalAuthFieldProblem::NotHttpScheme)
+        }
+    }
+}
+
+fn oauth2_runtime_error(
+    error: OAuth2Error,
+    step: ProviderStep,
+    stored_field: &'static str,
+) -> ExternalAuthError {
+    match error {
+        OAuth2Error::InvalidPkceVerifier => ExternalAuthError::stored(
+            stored_field,
+            ExternalAuthFieldProblem::LengthOutOfRange {
+                min_bytes: 43,
+                max_bytes: 128,
+            },
+        ),
+        OAuth2Error::UnsupportedTokenType => {
+            ExternalAuthError::provider(step, ProviderProblem::UnsupportedTokenType)
+        }
+        OAuth2Error::TokenResponseTooLarge
+        | OAuth2Error::InvalidTokenResponse
+        | OAuth2Error::InvalidClientId
+        | OAuth2Error::MissingClientSecret
+        | OAuth2Error::SecretWithPublicClient
+        | OAuth2Error::InvalidClientSecret
+        | OAuth2Error::InvalidRedirectUri
+        | OAuth2Error::InvalidCode
+        | OAuth2Error::MissingNonce
+        | OAuth2Error::MissingAccessToken => {
+            ExternalAuthError::provider(step, ProviderProblem::InvalidResponse)
+        }
+        OAuth2Error::RandomGenerationFailed | OAuth2Error::InvalidEndpoint => {
+            ExternalAuthError::provider(step, ProviderProblem::Request)
+        }
+    }
+}
+
+fn token_response_error(error: OAuth2Error) -> ExternalAuthError {
+    match error {
+        OAuth2Error::MissingAccessToken => ExternalAuthError::provider(
+            ProviderStep::TokenExchange,
+            ProviderProblem::MissingField {
+                field: "access_token",
+            },
+        ),
+        OAuth2Error::UnsupportedTokenType => ExternalAuthError::provider(
+            ProviderStep::TokenExchange,
+            ProviderProblem::UnsupportedTokenType,
+        ),
+        OAuth2Error::InvalidClientId
+        | OAuth2Error::MissingClientSecret
+        | OAuth2Error::SecretWithPublicClient
+        | OAuth2Error::InvalidClientSecret
+        | OAuth2Error::InvalidEndpoint
+        | OAuth2Error::InvalidRedirectUri
+        | OAuth2Error::InvalidCode
+        | OAuth2Error::MissingNonce
+        | OAuth2Error::InvalidPkceVerifier
+        | OAuth2Error::RandomGenerationFailed
+        | OAuth2Error::TokenResponseTooLarge
+        | OAuth2Error::InvalidTokenResponse => ExternalAuthError::provider(
+            ProviderStep::TokenExchange,
+            ProviderProblem::InvalidResponse,
+        ),
+    }
+}
+
+async fn exchange_code_for_token_with_authentication(
+    http_client: &aster_forge_http::HttpClient,
+    provider: &ExternalAuthProviderConfig,
+    code: &str,
+    redirect_uri: &str,
+    pkce_verifier: &str,
+    rules: ReplyRules,
+    explicit_authentication: Option<ClientAuthenticationMethod>,
+) -> Result<String> {
     let result = async {
         let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
         validate_url(token_url, "token_url")?;
-
-        let client_secret = provider
-            .client_secret
-            .as_deref()
-            .map(str::trim)
-            .filter(|secret| !secret.is_empty());
         let token_request = OAuth2TokenRequest {
             token_url,
             provider,
             code,
             redirect_uri,
             pkce_verifier,
-            auth_method: OAuth2TokenAuthMethod::PublicClient,
-            client_secret,
+            auth_method: explicit_authentication,
         };
-        let response = if client_secret.is_some() {
-            send_token_request(
-                http_client,
-                token_request.with_auth_method(OAuth2TokenAuthMethod::ClientSecretPost),
-            )
-            .await?
-        } else {
-            send_token_request(http_client, token_request).await?
-        };
+        let response = send_token_request(http_client, token_request).await?;
         let body = Replies::new(provider, rules).token_reply(response).await?;
-        let token_response: OAuth2TokenResponse = decode_json(&body, ProviderStep::TokenExchange)?;
-        if token_response.access_token.trim().is_empty() {
-            return Err(ExternalAuthError::provider(
-                ProviderStep::TokenExchange,
-                ProviderProblem::MissingField {
-                    field: "access_token",
-                },
-            ));
-        }
-        if let Some(token_type) = token_response.token_type.as_deref()
-            && !token_type.eq_ignore_ascii_case("bearer")
-        {
-            return Err(ExternalAuthError::provider(
-                ProviderStep::TokenExchange,
-                ProviderProblem::UnsupportedTokenType,
-            ));
-        }
-        Ok(token_response.access_token)
+        let token_response = TokenResponse::parse(&body).map_err(token_response_error)?;
+        Ok(token_response.access_token().to_owned())
     }
     .await;
     super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
@@ -349,33 +508,26 @@ async fn send_token_request(
     http_client: &aster_forge_http::HttpClient,
     token_request: OAuth2TokenRequest<'_>,
 ) -> Result<reqwest::Response> {
-    let form = {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        serializer.append_pair("grant_type", "authorization_code");
-        serializer.append_pair("code", token_request.code);
-        serializer.append_pair("redirect_uri", token_request.redirect_uri);
-        serializer.append_pair("code_verifier", token_request.pkce_verifier);
-        match token_request.auth_method {
-            OAuth2TokenAuthMethod::ClientSecretPost => {
-                serializer.append_pair("client_id", &token_request.provider.client_id);
-                if let Some(secret) = token_request.client_secret {
-                    serializer.append_pair("client_secret", secret);
-                }
-            }
-            OAuth2TokenAuthMethod::PublicClient => {
-                serializer.append_pair("client_id", &token_request.provider.client_id);
-            }
-        }
-        serializer.finish()
-    };
-
-    let request = http_client
-        .post(token_request.token_url)
+    let client = oauth2_client(token_request.provider, token_request.auth_method)?;
+    let request = client
+        .token_request(
+            token_request.token_url,
+            token_request.code,
+            token_request.redirect_uri,
+            token_request.pkce_verifier,
+        )
+        .map_err(|error| {
+            oauth2_runtime_error(error, ProviderStep::TokenExchange, "pkce_verifier")
+        })?;
+    let mut builder = http_client
+        .post(request.url())
         .header(header::ACCEPT, "application/json")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(form);
-
-    request
+        .body(request.form_body().to_owned());
+    if let Some(authorization) = request.authorization_header() {
+        builder = builder.header(header::AUTHORIZATION, authorization);
+    }
+    builder
         .send()
         .await
         .map_err(|error| request_failed(ProviderStep::TokenExchange, error).into())

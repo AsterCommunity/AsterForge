@@ -59,7 +59,7 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 | [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | The product-wide rustls crypto provider (aws-lc-rs) and the shared `TlsNotCompiled` error |
 | [`aster_forge_http`](https://forge.docs.astercosm.com/crates/aster_forge_http/) | Outbound HTTP client mechanics |
 | [`aster_forge_redis`](https://forge.docs.astercosm.com/crates/aster_forge_redis/) | Redis client construction; the only crate that selects Redis TLS |
-| [`aster_forge_crypto`](https://forge.docs.astercosm.com/crates/aster_forge_crypto/) | Password hashing, digests, HMAC and secret envelopes |
+| [`aster_forge_crypto`](https://forge.docs.astercosm.com/crates/aster_forge_crypto/) | Password hashing, digests, HMAC, secret envelopes, random bytes and allow-listed asymmetric verification |
 | [`aster_forge_utils`](https://forge.docs.astercosm.com/crates/aster_forge_utils/) | Small shared helpers, including clocks and reverse-DNS identifiers |
 | [`aster_forge_api`](https://forge.docs.astercosm.com/crates/aster_forge_api/) | API response and pagination types |
 | [`aster_forge_api_docs_macros`](https://forge.docs.astercosm.com/crates/aster_forge_api_docs_macros/) | OpenAPI attribute macros |
@@ -88,7 +88,8 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 | [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files layer | — |
 | [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE layer | — |
 | [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Bridge contracts for Apple File Provider extensions | — |
-| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | External auth provider drivers: the OIDC and OAuth2 protocol, the claims-to-profile mapping and its evidence; protocol only | — |
+| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | External auth provider drivers, provider-specific policy, claims-to-profile mapping and product-visible error classification; protocol only | — |
+| [`aster_forge_oauth`](https://forge.docs.astercosm.com/crates/aster_forge_oauth/) | Shared OAuth 2.0 / OpenID Connect client mechanics, Discovery, JWKS and typed ID-token validation | — |
 
 ### L2: domains
 

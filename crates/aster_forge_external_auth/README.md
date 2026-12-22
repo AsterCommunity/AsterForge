@@ -28,7 +28,12 @@ Default features: `oidc`, `oauth2`.
 
 Available features: `github`, `google`, `microsoft`, `migrations`, `oauth2`, `oidc`, `openapi`, `qq`, `sea-orm`, `store`. `store` and `migrations` add the external identity and sign-in flow tables this crate owns. Select features according to the integration documentation.
 
-HTTP encodings are explicit; the crypto dependency selects only SHA-256. This crate chooses no TLS backend: connectors use the one the product compiles into `aster_forge_http` (RFC 0003).
+The provider adapters delegate generic OAuth 2.0 and OpenID Connect mechanics to
+[`aster_forge_oauth`](https://forge.docs.astercosm.com/crates/aster_forge_oauth). Provider kinds,
+fixed endpoints, Google/Microsoft policies, profile trust and the public error classification stay
+here. This crate chooses no TLS backend: connectors use the one the product compiles into
+`aster_forge_http` (RFC 0003), while ID-token verification uses the AWS-LC facade in
+`aster_forge_crypto`.
 
 ## Documentation
 

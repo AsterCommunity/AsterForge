@@ -22,6 +22,9 @@ No algorithms are enabled by default; lowercase `bytes_to_hex` and error classif
 
 - `password`: Argon2id hashing, bounded verification and password policy.
 - `sha256`: SHA-256 digest (`sha256_hex`) and the incremental hasher `Sha256Hasher`, with length-framed fields for canonical encodings.
+- `sha384`: SHA-384 digest (`Sha384Hasher`) for protocol bindings such as `at_hash`.
+- `random`: operating-system CSPRNG bytes through `fill_random`.
+- `signature`: opaque, algorithm-bound verification for RS256, PS256, ES256, ES384 and EdDSA (Ed25519 only) through AWS-LC; no signing, `none` or HMAC verification.
 - `hmac`: HMAC-SHA-1 (for TOTP/HOTP only), -256, -384 and -512 through one typed API (`HmacAlgorithm`, `hmac_sign` returning an `HmacTag`, `hmac_verify` returning `CryptoError::MacMismatch` for a wrong tag), `HmacSha256Key` for keyed stored hashes (derived from a `MasterKey` under a label with `master-key`), and `sha256`.
 - `master-key`: the validated `MasterKey`, its generation and HKDF-SHA256 subkeys (`derive_subkey`), including `sha256`; no AEAD.
 - `secret-envelope-format`: `SecretEnvelope`, an envelope's format checked without a key (only `base64`).
@@ -29,7 +32,7 @@ No algorithms are enabled by default; lowercase `bytes_to_hex` and error classif
 
 Select only the algorithms your application needs. Algorithms, fixed vectors and persisted formats are unchanged.
 
-This is the only Forge crate that depends on hash, MAC and constant-time implementations (RFC 0001, amendment of 2026-12-08): other Forge crates hash through its API, and `scripts/ci/check-crate-layers.py` refuses a direct dependency.
+This is the only Forge crate that depends on hash, MAC, constant-time or signature-verification implementations (RFC 0001, amendment of 2026-12-08; RFC 0003 amendment for #465): other Forge crates use its API, and `scripts/ci/check-crate-layers.py` refuses a direct dependency on those primitives.
 
 ## Documentation
 

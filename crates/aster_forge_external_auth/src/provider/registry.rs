@@ -1,5 +1,8 @@
 //! Runtime registry for feature-enabled external authentication provider drivers.
 
+#[cfg(feature = "oidc")]
+use aster_forge_oauth::oidc::OidcRuntime;
+use aster_forge_utils::time::TimeSource;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -42,6 +45,23 @@ impl ExternalAuthProviderRegistry {
     /// Creates a registry populated with all feature-enabled built-in drivers.
     #[must_use]
     pub fn new() -> Self {
+        Self::new_with_time_source(Arc::new(aster_forge_utils::time::SystemClock))
+    }
+
+    /// Creates a registry whose built-in OIDC drivers share the product's configured time source.
+    ///
+    /// This is the deterministic entrypoint: `new()` and `default_registry()` use the process
+    /// system clock for compatibility with existing products.
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "oidc"),
+        expect(
+            clippy::needless_pass_by_value,
+            reason = "the public constructor keeps one signature; OIDC builds consume the Arc"
+        )
+    )]
+    pub fn new_with_time_source(time_source: Arc<dyn TimeSource>) -> Self {
+        let _ = &time_source;
         #[cfg(not(any(
             feature = "oidc",
             feature = "oauth2",
@@ -65,15 +85,21 @@ impl ExternalAuthProviderRegistry {
             drivers: HashMap::new(),
         };
         #[cfg(feature = "oidc")]
-        registry.register_builtin(OidcProviderDriver::new());
+        let oidc_runtime = Arc::new(OidcRuntime::new(time_source));
+        #[cfg(feature = "oidc")]
+        registry.register_builtin(OidcProviderDriver::with_runtime(Arc::clone(&oidc_runtime)));
         #[cfg(feature = "oauth2")]
         registry.register_builtin(OAuth2ProviderDriver::new());
         #[cfg(feature = "github")]
         registry.register_builtin(GitHubProviderDriver::new());
         #[cfg(feature = "google")]
-        registry.register_builtin(GoogleProviderDriver::new());
+        registry.register_builtin(GoogleProviderDriver::with_runtime(Arc::clone(
+            &oidc_runtime,
+        )));
         #[cfg(feature = "microsoft")]
-        registry.register_builtin(MicrosoftProviderDriver::new());
+        registry.register_builtin(MicrosoftProviderDriver::with_runtime(Arc::clone(
+            &oidc_runtime,
+        )));
         #[cfg(feature = "qq")]
         registry.register_builtin(QqProviderDriver::new());
         registry

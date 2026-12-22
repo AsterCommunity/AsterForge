@@ -46,6 +46,8 @@ CRYPTO = "aster_forge_crypto"
 PRIMITIVE_CRATES = frozenset(
     {
         "argon2",
+        "aws-lc-rs",
+        "aws-lc-sys",
         "bcrypt",
         "blake2",
         "blake3",

@@ -32,6 +32,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let hash = aster_forge_crypto::hash_password("test", &policy)?;
         assert!(aster_forge_crypto::verify_password("test", &hash, &policy)?.is_valid());
     }
+    #[cfg(feature = "sha384")]
+    {
+        let mut hasher = aster_forge_crypto::Sha384Hasher::new();
+        hasher.update(b"a").update(b"bc");
+        assert_eq!(
+            bytes_to_hex(&hasher.finalize()),
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+        );
+    }
+    #[cfg(feature = "random")]
+    {
+        let mut bytes = [0_u8; 32];
+        aster_forge_crypto::fill_random(&mut bytes)?;
+        assert_ne!(bytes, [0_u8; 32]);
+    }
+    #[cfg(feature = "signature")]
+    {
+        assert_eq!(
+            aster_forge_crypto::SignatureAlgorithm::from_jose_name("RS256")?,
+            aster_forge_crypto::SignatureAlgorithm::Rs256
+        );
+        assert!(aster_forge_crypto::SignatureAlgorithm::from_jose_name("none").is_err());
+    }
     #[cfg(feature = "hmac")]
     {
         use aster_forge_crypto::{

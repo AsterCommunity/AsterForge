@@ -15,6 +15,8 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 
 每个 crate 在自己的 `Cargo.toml` 中用 `[[package.metadata.aster-forge.test]]` 声明 CI 测试计划：测哪些 feature 组合、在哪些操作系统上测、需要哪些数据库或 Redis 服务、哪些组合必须编译失败。互斥的 feature 用 `exclusive-features` 声明。由一个脚本（`scripts/ci/crate-test-plan.py`）读取 `cargo metadata`，生成 CI 矩阵并执行每个测试集。另有一个只读元数据的守卫：只要有按 feature 开关的 test target 没被任何测试集覆盖，CI 就失败。
 
+2026-12-22（#465）：新增的 `aster_forge_oauth` 声明 `oauth2-only`、`oidc-only` 与 `all-features` 集合；六个解析 fuzz target（compact JWS、JOSE Header、JWKS、JWK、Discovery、Token Response）位于 crate 自带 `fuzz/` 独立 workspace，并由 `fuzz-build` 的 `script` 集合登记，不伪装成普通单元测试。`test-support` feature 只暴露返回布尔结果的严格解析入口，不暴露签名或验证绕过。
+
 这和 RFC 0001 的分层元数据，以及 #171 中"脚本自己发现、自己执行"的思路一致：**测什么写在 crate 自己的清单里，workflow 不再手写具体命令。**
 
 ## 背景：测什么写在 YAML 里，crate 自己不知道

@@ -91,7 +91,10 @@ fn validate_url_rejects_non_http_schemes() {
 
 #[test]
 fn pkce_verifier_uses_valid_rfc7636_shape() {
-    let verifier = build_pkce_verifier();
+    let verifier = AuthorizationRequest::generate()
+        .unwrap()
+        .pkce_verifier()
+        .to_owned();
 
     assert!(verifier.len() >= 43);
     assert!(verifier.len() <= 128);
@@ -107,7 +110,8 @@ fn pkce_verifier_uses_valid_rfc7636_shape() {
 #[test]
 fn pkce_challenge_matches_rfc7636_appendix_b() {
     assert_eq!(
-        build_pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        aster_forge_oauth::oauth2::pkce_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+            .unwrap(),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
 }

@@ -110,7 +110,7 @@ async fn sign_in(scenario: Scenario) -> (Result<ExternalAuthProfile>, CapturedLo
             ExternalAuthCallback {
                 code: "canary-code".to_string(),
                 nonce: None,
-                pkce_verifier: Some("canary-verifier".to_string()),
+                pkce_verifier: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
                 redirect_uri: "http://localhost/callback".to_string(),
             },
         ))

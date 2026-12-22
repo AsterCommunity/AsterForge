@@ -93,7 +93,10 @@ export const crateLayers: ForgeCrateLayer[] = [
 			{
 				label: '外部认证',
 				translations: { en: 'External authentication' },
-				crates: [{ name: 'aster_forge_external_auth', label: 'External auth', guide: true }]
+				crates: [
+					{ name: 'aster_forge_external_auth', label: 'External auth', guide: true },
+					{ name: 'aster_forge_oauth', label: 'OAuth / OIDC', guide: true }
+				]
 			},
 			{
 				label: '云文件平台适配',

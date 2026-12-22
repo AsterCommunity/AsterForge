@@ -5,6 +5,7 @@
     reason = "test code: a panic fails the test"
 )]
 use super::*;
+const VERIFIER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// Serve one token response and retain the complete request for protocol assertions.
 async fn token_endpoint(
     status: &'static str,
@@ -83,7 +84,7 @@ fn assert_token_exchange_event(
         "issued-token",
         "public-token",
         "request-secret",
-        "verifier",
+        VERIFIER,
         "localhost",
     ] {
         assert!(!text.contains(secret), "{secret} in {text}");
@@ -148,7 +149,7 @@ async fn injected_token_exchange_preserves_form_authentication_and_validates_tok
                 &provider,
                 "a+b &",
                 "http://localhost/callback",
-                "verifier",
+                VERIFIER,
                 rfc_problem,
             ))
             .await;
@@ -168,7 +169,7 @@ async fn injected_token_exchange_preserves_form_authentication_and_validates_tok
         let fields = url::form_urlencoded::parse(form.as_bytes())
             .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(fields.get("code").unwrap(), "a+b &");
-        assert_eq!(fields.get("code_verifier").unwrap(), "verifier");
+        assert_eq!(fields.get("code_verifier").unwrap(), VERIFIER);
         assert_eq!(fields.get("client_id").unwrap(), "client-id");
         assert_eq!(fields.get("grant_type").unwrap(), "authorization_code");
         assert_eq!(

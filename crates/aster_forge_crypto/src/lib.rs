@@ -33,8 +33,14 @@ mod error;
 mod hmac;
 #[cfg(feature = "password")]
 mod password;
+#[cfg(feature = "random")]
+mod random;
+#[cfg(feature = "signature")]
+mod signature;
 
 pub use constant_time::constant_time_eq;
+#[cfg(feature = "sha384")]
+pub use digest::Sha384Hasher;
 pub use digest::bytes_to_hex;
 #[cfg(feature = "sha256")]
 pub use digest::{Sha256Hasher, TokenHash, sha256_hex};
@@ -56,6 +62,12 @@ pub use password::{
     PasswordHashPolicy, PasswordHashVerification, PasswordHashVerificationLimits,
     PasswordHashWorkFactor, hash_password, validate_password_hash, verify_password,
 };
+#[cfg(feature = "random")]
+pub use random::{RandomError, fill_random};
+#[cfg(feature = "signature")]
+pub use signature::{SignatureAlgorithm, SignatureError, SignaturePublicKey, SignatureVerifier};
+#[cfg(feature = "test-support")]
+pub use signature::{SignatureTestKey, TestKeyError};
 
 pub use error::{CryptoError, LibraryError, PasswordHashPolicyProblem, UnsupportedPasswordHash};
 
