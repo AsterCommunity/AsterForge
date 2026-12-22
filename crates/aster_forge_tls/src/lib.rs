@@ -24,7 +24,7 @@
 //! toggle inside rustls with no public module or cfg a dependent can observe, so the probe cannot
 //! reject it at compile time: if a product or any dependency enables it, the build still
 //! succeeds and the first `rustls::ClientConfig::builder()` (redis-rs) panics at run time with
-//! "Could not automatically determine the process-level CryptoProvider from Rustls crate
+//! "Could not automatically determine the process-level `CryptoProvider` from `Rustls` crate
 //! features". Find the edge with `cargo tree -e features -i rustls`: a line
 //! `rustls feature "custom-provider"` means it is on; disable that feature on the dependency.
 //!
@@ -58,7 +58,7 @@
 /// this error, which pins the module name the probe relies on.
 ///
 /// **If the build succeeds but the first rustls client panics with "Could not automatically
-/// determine the process-level CryptoProvider":** a dependency enabled rustls's
+/// determine the process-level `CryptoProvider`":** a dependency enabled rustls's
 /// `custom-provider` feature, which this probe cannot see; run `cargo tree -e features -i rustls`
 /// and look for `rustls feature "custom-provider"`.
 ///
