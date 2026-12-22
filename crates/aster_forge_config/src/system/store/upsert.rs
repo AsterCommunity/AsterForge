@@ -34,8 +34,9 @@ pub(super) fn check_value_size(key: &str, value: &str) -> Result<()> {
 /// `value` of the registered `key`, checked by `registry` in `txn`: against the rows of `txn` when
 /// the setting has a dependency validator, which reads them, and against no rows otherwise. This
 /// is the store's authoritative check: startup seeding and repair use it, and `upsert` re-runs it
-/// after the row's lock for a dependency-validated key so the stored combination is always valid
-/// in the writing transaction. The caller-side check in
+/// after the row's lock for a dependency-validated key so it sees the rows committed before it
+/// runs (the row lock does not serialize concurrent writes to different dependency keys). The
+/// caller-side check in
 /// [`ConfigRegistry::normalize_value`](crate::system::ConfigRegistry::normalize_value) is an early
 /// check against the caller's lookup, not a substitute for this one.
 pub(super) async fn check_in(

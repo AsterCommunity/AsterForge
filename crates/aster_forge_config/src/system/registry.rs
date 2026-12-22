@@ -620,8 +620,10 @@ impl<R: 'static> ConfigRegistry<R> {
     /// between this check and the write. It stays the fast refusal for non-writing callers and
     /// the normal case, but it is not the last word for a write: [`SystemConfigStore`] locks the
     /// row and re-validates any key that has a dependency validator against the rows of the
-    /// writing transaction, so the stored combination is always valid on `SQLite`, `PostgreSQL`
-    /// and `MySQL`. Startup seeding and repair likewise check in the store's transaction over
+    /// writing transaction, so a value committed before that re-check cannot leave an invalid
+    /// combination stored on `SQLite`, `PostgreSQL` or `MySQL`; the row lock does not serialize
+    /// concurrent writes to two different dependency keys. Startup seeding and repair likewise
+    /// check in the store's transaction over
     /// the stored rows (`SyncConfigSnapshot::from_configs` of `SystemConfigStore::list_all_in`).
     /// This method has no persistence, snapshot, audit, or notification side effects.
     ///

@@ -271,7 +271,9 @@ impl SystemConfigStoreConfig {
 /// with a dependency validator after locking its row, with the store's own registry and against
 /// the rows of the writing transaction (the same in-transaction check startup seeding
 /// ([`Self::ensure_system_value_if_missing`]) and repair ([`Self::rewrite_value_in`]) run,
-/// #613): the stored combination is always valid on `SQLite`, `PostgreSQL` and `MySQL`.
+/// #613): a value committed before that re-check cannot leave an invalid combination stored on
+/// `SQLite`, `PostgreSQL` or `MySQL`. The row lock serializes writes to the same key only;
+/// concurrent writes to two different dependency keys are not serialized against each other.
 ///
 /// An unchecked write does not compile:
 ///
@@ -501,7 +503,9 @@ impl SystemConfigStore {
     /// the caller's lookup (an early check). After the row is locked (whether it was inserted
     /// or already existed), a registered key with a dependency validator is checked again by
     /// the store's own registry against the rows of `txn`, so a value another transaction
-    /// committed since the caller's lookup cannot leave an invalid combination stored. A
+    /// committed since the caller's lookup cannot leave an invalid combination stored. The lock
+    /// covers the target row only: concurrent writes to two different dependency keys are not
+    /// serialized against each other. A
     /// refusal is [`SystemConfigStoreError::RefusedValue`]; the caller must roll its
     /// transaction back, which removes an inserted row and leaves an existing row unchanged.
     /// Neither commits nor updates snapshots: do that after the commit.
