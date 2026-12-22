@@ -30,6 +30,45 @@ fn validate_name_accepts_and_rejects_expected_values() {
     assert!(validate_name(&"a".repeat(255)).is_ok());
 }
 
+/// Bidi controls and other `Cf` format characters can visually disguise an extension (`exe` shown
+/// reversed); names reject them like the email parser does.
+#[test]
+fn validate_name_rejects_format_and_bidi_control_characters() {
+    for c in [
+        '\u{202A}',
+        '\u{202B}',
+        '\u{202C}',
+        '\u{202D}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2068}',
+        '\u{2069}',
+        '\u{200B}',
+        '\u{200D}',
+        '\u{2060}',
+        '\u{FEFF}',
+        '\u{AD}',
+        '\u{61C}',
+        '\u{E0001}',
+    ] {
+        for name in [
+            format!("evil{c}exe.txt"),
+            format!("{c}name.txt"),
+            format!("name{c}.txt"),
+        ] {
+            let error = validate_name(&name).unwrap_err();
+            assert_eq!(error.kind(), ValidationErrorKind::ForbiddenChar, "{name:?}");
+            assert_eq!(error.field(), "name");
+            assert_log_safe(&error, &name);
+            assert!(
+                validate_normalized_name(&name).is_err(),
+                "{name:?} is rejected after normalization too"
+            );
+        }
+    }
+}
+
 #[test]
 fn normalize_validate_name_normalizes_nfd_to_nfc() {
     let normalized = normalize_validate_name("cafe\u{0301}.txt").unwrap();
@@ -92,6 +131,18 @@ fn next_copy_name_matches_platform_copy_pattern() {
     assert_eq!(next_copy_name("my.file.tar.gz"), "my.file.tar (1).gz");
     assert_eq!(next_copy_name("photo (1).jpg"), "photo (2).jpg");
     assert_eq!(next_copy_name(".hidden"), ".hidden (1)");
+}
+
+/// A numeric copy suffix is a base-10 `u32`: leading zeros are canonicalized away, so `(007)` is
+/// copy 7 and the next name is `(8)`.
+#[test]
+fn next_copy_name_parses_copy_numbers_as_decimal_integers() {
+    assert_eq!(next_copy_name("file (007).txt"), "file (8).txt");
+    assert_eq!(next_copy_name("file (000).txt"), "file (1).txt");
+    assert_eq!(copy_name_template("file (007)").next_copy_number, 8);
+    // A non-decimal suffix is not a copy number: the whole stem starts a fresh layer.
+    assert_eq!(next_copy_name("file (7a).txt"), "file (7a) (1).txt");
+    assert_eq!(next_copy_name("file (-7).txt"), "file (-7) (1).txt");
 }
 
 #[test]

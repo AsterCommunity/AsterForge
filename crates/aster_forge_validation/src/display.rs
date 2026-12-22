@@ -12,7 +12,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use crate::text::{has_control, has_whitespace, is_trimmed};
+use crate::text::{has_control, has_format_char, has_whitespace, is_trimmed};
 use crate::{ValidationError, ValidationErrorKind};
 
 /// The limit and the name of a text setting, as a marker type: `impl TextBounds for BrandingTitle
@@ -25,7 +25,8 @@ pub trait TextBounds: 'static {
 }
 
 /// A short display text (a title, a description): trimmed, at most `B::MAX_BYTES` bytes, without
-/// control characters. Empty is a value of its own, which a product may read as "use the
+/// control characters or invisible formatting characters (Unicode category Cf, such as zero-width
+/// spaces and bidi controls). Empty is a value of its own, which a product may read as "use the
 /// default".
 ///
 /// A product declares it as an `aster_forge_config::system::ConfigKey<DisplayText<B>>`, which checks a
@@ -54,9 +55,9 @@ pub struct DisplayText<B: TextBounds>(Cow<'static, str>, PhantomData<fn() -> B>)
 
 impl<B: TextBounds> DisplayText<B> {
     /// `text` as it is stored: a constant, without copying it. Takes exactly the texts
-    /// [`FromStr`] stores unchanged: trimmed, at most `B::MAX_BYTES` bytes, without control
-    /// characters. In a `const` item (or a `const { }` block) a text that breaks the rule does
-    /// not compile, so a built-in default needs no runtime check:
+    /// [`FromStr`] stores unchanged: trimmed, at most `B::MAX_BYTES` bytes, without control or
+    /// formatting characters. In a `const` item (or a `const { }` block) a text that breaks the
+    /// rule does not compile, so a built-in default needs no runtime check:
     ///
     /// ```compile_fail,E0080
     /// use aster_forge_validation::display::{DisplayText, TextBounds};
@@ -104,6 +105,10 @@ impl<B: TextBounds> DisplayText<B> {
             !has_control(text),
             "DisplayText::from_static: the text contains a control character (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
+        assert!(
+            !has_format_char(text),
+            "DisplayText::from_static: the text contains a formatting character (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
         Self(Cow::Borrowed(text), PhantomData)
     }
 }
@@ -113,8 +118,8 @@ impl<B: TextBounds> FromStr for DisplayText<B> {
 
     /// # Errors
     ///
-    /// Returns a [`ValidationError`] of kind `too_long` or `control_char`, for the field
-    /// `B::NAME`, without the value.
+    /// Returns a [`ValidationError`] of kind `too_long`, `control_char` or `forbidden_char`, for
+    /// the field `B::NAME`, without the value.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let text = value.trim();
         check_length::<B>(text)?;
@@ -125,15 +130,23 @@ impl<B: TextBounds> FromStr for DisplayText<B> {
                 format!("{} cannot contain control characters", B::NAME),
             ));
         }
+        if has_format_char(text) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::ForbiddenChar,
+                B::NAME,
+                format!("{} cannot contain formatting characters", B::NAME),
+            ));
+        }
         Ok(Self(Cow::Owned(text.to_owned()), PhantomData))
     }
 }
 
 /// A public frontend asset URL (a favicon, a wordmark): trimmed, at most `B::MAX_BYTES` bytes,
-/// without whitespace, and either a path starting with `/` (root-relative, or protocol-relative
-/// `//host/...`, which loads from that host like an absolute URL) or an absolute `http(s)` URL
-/// ([`is_public_asset_url`]). Empty is a value of its own, which a product may read as "use the
-/// default".
+/// without whitespace, control characters or invisible formatting characters, and either a path
+/// starting with `/` (root-relative, or protocol-relative `//host/...`, which loads from that host
+/// like an absolute URL; `/\host` is refused because browsers read `\` as `/`) or an absolute
+/// `http(s)` URL ([`is_public_asset_url`]). Empty is a value of its own, which a product may read
+/// as "use the default".
 ///
 /// A product declares it as an `aster_forge_config::system::ConfigKey<PublicAssetUrl<B>>` (#512); the
 /// stored form is the trimmed URL, as the earlier normalizer stored it.
@@ -160,8 +173,9 @@ pub struct PublicAssetUrl<B: TextBounds>(Cow<'static, str>, PhantomData<fn() -> 
 
 impl<B: TextBounds> PublicAssetUrl<B> {
     /// `url` as it is stored: a constant, without copying it. Takes exactly the URLs [`FromStr`]
-    /// stores unchanged: empty, or at most `B::MAX_BYTES` bytes without whitespace and either a
-    /// path starting with `/` (root-relative or protocol-relative) or an absolute `http(s)` URL
+    /// stores unchanged: empty, or at most `B::MAX_BYTES` bytes without whitespace, control
+    /// characters or formatting characters and either a path starting with `/` (root-relative or
+    /// protocol-relative, not `/\`) or an absolute `http(s)` URL
     /// ([`is_public_asset_url`]). In a `const`
     /// item (or a `const { }` block) a URL that breaks the rule does not compile:
     ///
@@ -209,6 +223,14 @@ impl<B: TextBounds> PublicAssetUrl<B> {
                 "PublicAssetUrl::from_static: the URL contains whitespace (build it in a `const` item or `const {{ }}` block to check it when compiling)"
             );
             assert!(
+                !has_control(url),
+                "PublicAssetUrl::from_static: the URL contains a control character (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+            );
+            assert!(
+                !has_format_char(url),
+                "PublicAssetUrl::from_static: the URL contains a formatting character (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+            );
+            assert!(
                 is_public_asset_url(url),
                 "PublicAssetUrl::from_static: the URL must be an absolute http(s) URL, a root-relative path or a protocol-relative //host/... URL (build it in a `const` item or `const {{ }}` block to check it when compiling)"
             );
@@ -222,8 +244,8 @@ impl<B: TextBounds> FromStr for PublicAssetUrl<B> {
 
     /// # Errors
     ///
-    /// Returns a [`ValidationError`] of kind `too_long`, `whitespace` or `malformed`, for the
-    /// field `B::NAME`, without the value.
+    /// Returns a [`ValidationError`] of kind `too_long`, `whitespace`, `control_char`,
+    /// `forbidden_char` or `malformed`, for the field `B::NAME`, without the value.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let url = value.trim();
         if url.is_empty() {
@@ -235,6 +257,20 @@ impl<B: TextBounds> FromStr for PublicAssetUrl<B> {
                 ValidationErrorKind::Whitespace,
                 B::NAME,
                 format!("{} cannot contain whitespace", B::NAME),
+            ));
+        }
+        if has_control(url) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::ControlChar,
+                B::NAME,
+                format!("{} cannot contain control characters", B::NAME),
+            ));
+        }
+        if has_format_char(url) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::ForbiddenChar,
+                B::NAME,
+                format!("{} cannot contain formatting characters", B::NAME),
             ));
         }
         if !is_public_asset_url(url) {
@@ -321,10 +357,14 @@ bounded_text!(DisplayText);
 bounded_text!(PublicAssetUrl);
 
 /// Whether a value starts with `/` (a root-relative path, or a protocol-relative `//host/...`
-/// URL) or is an absolute `http(s)` URL, the shape [`PublicAssetUrl`] accepts.
+/// URL, but not `/\...` because browsers read `\` as `/` and it is a protocol-relative URL in
+/// disguise) or is an absolute `http(s)` URL, the shape [`PublicAssetUrl`] accepts.
 #[must_use]
 pub const fn is_public_asset_url(value: &str) -> bool {
-    starts_with(value, "/") || starts_with(value, "https://") || starts_with(value, "http://")
+    if starts_with(value, "/") {
+        return !matches!(value.as_bytes(), [b'/', b'\\', ..]);
+    }
+    starts_with(value, "https://") || starts_with(value, "http://")
 }
 
 /// `str::starts_with`, in `const`.

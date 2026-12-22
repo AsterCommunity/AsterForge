@@ -15,8 +15,9 @@ use crate::{Result, ValidationError, ValidationErrorKind, check_input_len};
 
 const FIELD: &str = "username";
 
-/// The longest username any [`UsernamePolicy`] allows, in characters: every
-/// [`Username`] fits a 64-character column.
+/// The longest username any [`UsernamePolicy`] allows, in bytes: usernames
+/// are ASCII, so bytes equal characters, and every [`Username`] fits a
+/// 64-byte column.
 pub const MAX_USERNAME_LEN: usize = 64;
 
 /// Lengths and characters a product allows in usernames. ASCII letters and
@@ -30,12 +31,12 @@ pub struct UsernamePolicy {
 }
 
 impl UsernamePolicy {
-    /// 4 to 16 characters of ASCII letters, digits, `_` and `-`: the rule
-    /// both Aster products share.
+    /// 4 to 16 bytes (ASCII, so bytes equal characters) of ASCII letters,
+    /// digits, `_` and `-`: the rule both Aster products share.
     pub const ASCII_4_TO_16: Self = Self::new(4, 16, "-_");
 
-    /// A policy of `min_len..=max_len` characters from ASCII letters, digits
-    /// and `extra`.
+    /// A policy of `min_len..=max_len` bytes (ASCII, so bytes equal
+    /// characters) from ASCII letters, digits and `extra`.
     ///
     /// ```
     /// use aster_forge_validation::identity::username::UsernamePolicy;
@@ -92,13 +93,13 @@ impl UsernamePolicy {
         }
     }
 
-    /// Fewest characters.
+    /// Fewest bytes (ASCII, so bytes equal characters).
     #[must_use]
     pub const fn min_len(&self) -> usize {
         self.min_len
     }
 
-    /// Most characters.
+    /// Most bytes (ASCII, so bytes equal characters).
     #[must_use]
     pub const fn max_len(&self) -> usize {
         self.max_len
@@ -110,7 +111,8 @@ impl UsernamePolicy {
 
     /// Parses submitted text: refuses input over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) without
     /// reading it, rejects control characters, trims surrounding whitespace,
-    /// then applies the length and character rules.
+    /// then applies the byte-length (ASCII, so bytes equal characters) and
+    /// character rules.
     ///
     /// # Errors
     ///

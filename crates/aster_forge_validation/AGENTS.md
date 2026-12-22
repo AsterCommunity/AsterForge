@@ -15,11 +15,12 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Change Constraints
 
-- Every length limit must state whether it counts bytes or characters. Truncation must preserve UTF-8 boundaries.
+- Every length limit must state whether it counts bytes or characters. Truncation must preserve UTF-8 boundaries. Username lengths are bytes; policies are ASCII-only, so bytes equal characters.
 - Keep strict write normalizers separate from fail-soft runtime readers. Falling back for bad historical values must not weaken validation for new writes.
-- Preserve exact email and domain matching semantics. Do not add suffix or wildcard matching implicitly.
+- Preserve exact email and domain matching semantics. Do not add suffix or wildcard matching implicitly. The email domain's UTS 46 mapping comes from the `idna` crate; upgrading `idna` or its Unicode data is a persistence-contract change (stored addresses are account keys) and needs migration assessment, never a silent dependency upgrade.
 - A `Username` holds one value: trimmed, policy-checked and ASCII-lowercased. Do not add a separate display form or non-ASCII folding; policies stay ASCII-only and never allow `@` (it marks an email `LoginIdentifier`).
-- Filename normalization, reserved names, invalid characters, and copy suffixes must remain stable across platforms.
+- Filename normalization, reserved names, invalid characters, and copy suffixes must remain stable across platforms. Copy numbers are base-10 `u32` values, so leading zeros are canonicalized (`file (007)` continues at `file (8)`).
+- Filenames, `DisplayText` and `PublicAssetUrl` reject Unicode category Cf format characters (zero-width and bidi controls) with `ForbiddenChar`, aligned with the email parser; `ControlChar` stays for category Cc. The shared const table in `text.rs` is checked against `unicode-properties` for every scalar value.
 - One Unicode normalizer (#513): every NFC, NFD and NFKC step (file names, email addresses, the name key's folding) goes through the private `unicode` module, which uses the pinned `icu_normalizer`. Do not add a second normalization crate or call `icu_normalizer` from another module of `src/`; the pinned vectors in `src/filename/tests.rs` and `tests/name_key.rs` hold the paths together.
 - Name keys are stored: the folding (NFD, full case folding, `ı` to `i`, NFC), the hash tag and the exact `icu_normalizer` / `icu_casemap` versions are a persistence contract. Never edit a pinned vector in `tests/name_key.rs` or loosen a version pin to make a test pass; a different folding is a new tag (`/v2`) and a product migration that recomputes every key. Only `FoldedName::key` computes a `NameKey`; add no public constructor from bytes (the sea-orm and serde readers accept exactly 16 bytes). `Debug` of `FoldedName` and `NameKey` stays opaque: a key reveals a guessable name. The data crates (`icu_*_data`) are pinned exactly too.
 - `ValidationError` remains product-mappable and must not hard-code HTTP status, field paths, or localized envelopes.

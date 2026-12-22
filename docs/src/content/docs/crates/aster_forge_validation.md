@@ -49,11 +49,11 @@ feature：
 主要 API：
 
 - `TextBounds`：一个文本设置的上限和名字，标记类型给出 `MAX_BYTES`（trim 后的字节数）和 `NAME`（错误的 `field`），和 `Bounded` 的 `Bounds` 一样。
-- `DisplayText<B: TextBounds>`：展示文本设置（标题、描述）：trim 后检查最大长度和控制字符。空字符串是合法值（`is_empty()`），产品可以把它读成“用默认值”。
-- `PublicAssetUrl<B: TextBounds>`：公开资源 URL 设置（favicon、wordmark）：trim、检查最大长度、拒绝空白字符，并要求值是以 `/` 开头的路径（含 `//host/...` 这样的协议相对 URL，它和绝对 URL 一样从那台主机加载）或 `http(s)` 绝对 URL；空字符串合法。
-- `is_public_asset_url(value)`：公开资源 URL predicate。
+- `DisplayText<B: TextBounds>`：展示文本设置（标题、描述）：trim 后检查最大长度、控制字符（Unicode 类别 Cc）和不可见格式字符（Unicode 类别 Cf，例如零宽空格、双向控制符）。空字符串是合法值（`is_empty()`），产品可以把它读成“用默认值”。
+- `PublicAssetUrl<B: TextBounds>`：公开资源 URL 设置（favicon、wordmark）：trim、检查最大长度、拒绝空白字符、控制字符和格式字符，并要求值是以 `/` 开头的路径（含 `//host/...` 这样的协议相对 URL，它和绝对 URL 一样从那台主机加载；`/\host` 被拒绝，因为浏览器把 `\` 当作 `/`）或 `http(s)` 绝对 URL；空字符串合法。
+- `is_public_asset_url(value)`：公开资源 URL predicate（同样拒绝 `/\`）。
 
-两个类型都实现 `FromStr`（错误是 `ValidationError`，`field` 是 `B::NAME`，不含取值）和 `Display`（存储形式，就是原来的 normalizer 存的 trim 后文本）。产品把设置声明成 `aster_forge_config::system::ConfigKey<DisplayText<BrandingTitle>>` 等（#512，`SettingValue` 实现在 `aster_forge_config`）。内置默认值用 `DisplayText::from_static("Aster")` / `PublicAssetUrl::from_static("/favicon.svg")` 写成常量，借用 `&'static str` 不复制：只接受 `FromStr` 原样存下的文本（已 trim、不超长、无控制字符；URL 无空白且是根相对路径或 http(s)），放在 `const` 项（或 `const { }` 块）里时不合规则编译不过；写在 `const fn` 里、运行时才调用的，要包一层 `const { }`，否则不合规则会在运行时 panic。`text` 模块是给别的 crate 用的 const 文本检查（`is_trimmed`、`is_blank`；crate 内另有 `has_whitespace`、`has_control`），和 `str::trim`、`char::is_whitespace`、`char::is_control` 的规则一致（逐个 Unicode 标量值测试过）；`is_public_asset_url` 也是 `const fn`。原来的 `normalize_bounded_display_text`、`normalize_public_asset_url` 和宽松读取 `display_text_or_default`、`public_asset_url_or_default`、`strip_control_chars` 已删除：存储的值解析不了时按 #478 的规则拒绝启动，而不是悄悄换成默认值（#501）。
+两个类型都实现 `FromStr`（错误是 `ValidationError`，`field` 是 `B::NAME`，不含取值）和 `Display`（存储形式，就是原来的 normalizer 存的 trim 后文本）。产品把设置声明成 `aster_forge_config::system::ConfigKey<DisplayText<BrandingTitle>>` 等（#512，`SettingValue` 实现在 `aster_forge_config`）。内置默认值用 `DisplayText::from_static("Aster")` / `PublicAssetUrl::from_static("/favicon.svg")` 写成常量，借用 `&'static str` 不复制：只接受 `FromStr` 原样存下的文本（已 trim、不超长、无控制字符和格式字符；URL 无空白、控制字符和格式字符且是根相对路径或 http(s)，不含 `/\`），放在 `const` 项（或 `const { }` 块）里时不合规则编译不过；写在 `const fn` 里、运行时才调用的，要包一层 `const { }`，否则不合规则会在运行时 panic。`text` 模块是给别的 crate 用的 const 文本检查（`is_trimmed`、`is_blank`；crate 内另有 `has_whitespace`、`has_control`、`has_format_char`），和 `str::trim`、`char::is_whitespace`、`char::is_control` 的规则一致（逐个 Unicode 标量值测试过），格式字符表与 `unicode-properties` 的 `Cf` 类别逐标量值一致；`is_public_asset_url` 也是 `const fn`。原来的 `normalize_bounded_display_text`、`normalize_public_asset_url` 和宽松读取 `display_text_or_default`、`public_asset_url_or_default`、`strip_control_chars` 已删除：存储的值解析不了时按 #478 的规则拒绝启动，而不是悄悄换成默认值（#501）。
 
 这些类型只处理可复用的字符串规则。产品侧仍然负责：
 
@@ -86,6 +86,8 @@ feature：
 
 不做服务商特有的规则：保留 `+tag` 和 `.`。邮件发往规范化后的地址，也就是展示给用户的地址。规范化后的值再解析不变；`Debug` 脱敏；存放它的列必须按字节比较。
 
+**持久化合约**：规范化后的地址是账号的存储键和唯一键，产生它的映射属于持久化合约。NFC 步骤走整个 crate 唯一的 `icu_normalizer`（版本钉死见「折叠版本」）；域名的 UTS 46 映射来自 `idna` crate。升级 `idna`（或它使用的 Unicode 数据）可能改变已有地址的规范化结果，因此属于持久化合约变更：采用前必须评估并迁移已存地址，不能当作一次悄悄的依赖升级。
+
 产品侧仍然要决定：
 
 - 是否允许某些域名。
@@ -107,7 +109,7 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 ```
 
 - `Username` 只有一个值：去掉首尾空白、拒绝控制字符、按策略检查长度与字符、ASCII 小写化。存储、展示、查找、唯一约束与登录退避都用这个值，三种后端按字节比较：不折叠大小写，也不忽略尾随空格（MySQL 列为 `utf8mb4_0900_bin` 或 `VARBINARY`；`utf8mb4_bin` 忽略尾随空格，不满足）。产品按存储的小写形式展示用户名，这是预期行为。`Alice`、`ALICE`、`alice` 解析为同一个 `Username`。
-- `UsernamePolicy::new(min, max, extra)` 是 `const fn`：额外字符只能是 ASCII 标点且不能含 `@`（保证与邮箱不歧义），非法策略在 `const` 中编译失败。策略只允许 ASCII，所以大小写折叠就是 ASCII 小写化。
+- `UsernamePolicy::new(min, max, extra)` 是 `const fn`：额外字符只能是 ASCII 标点且不能含 `@`（保证与邮箱不歧义），非法策略在 `const` 中编译失败。策略只允许 ASCII，所以大小写折叠就是 ASCII 小写化。长度常量和 `min_len` / `max_len` 都按字节计；因为策略只允许 ASCII，字节等于字符（`MAX_USERNAME_LEN` 是 64 字节）。
 - `derive(hint)` 从 provider 的首选用户名或邮箱本地部分推导候选（小写、保留允许字符、`.` 与空格换成第一个额外字符、截断到上限，不足下限为 `None`）；`with_suffix(base, suffix)` 生成冲突时的下一个候选。external sign-in 用它们生成用户名，产品不再各自复制长度逻辑。
 - 错误是字段 `username` 的 `ValidationError`（`ControlChar`、`Empty`、`TooShort`、`TooLong`、`NonAscii`、`ForbiddenChar`），不包含输入。
 - 已有用户名的产品接入时，用户名经账号导入（`aster_forge_auth::accounts::import::AccountImport`，见 [aster_forge_auth](/crates/aster_forge_auth/) 的「账号导入」）进入账号表：用产品的策略解析每个已存值，有解析不了或规范值冲突的行就在任何修改之前全部列出并拒绝（附一个没被占用的建议名字），不自动改名；通过之后存 `Username` 的值。
@@ -173,7 +175,7 @@ aster_forge_config::define_config_group! {
 
 文件名校验适合用户可见名称，不等同于对象存储 key 校验。存储 key 请用 `aster_forge_storage_core`。
 
-`normalize_name` 做 NFC。整个 crate 只有一个 Unicode 规范化实现（#513）：文件名、邮箱地址和名称键的折叠都走同一个钉死版本的 ICU4X `icu_normalizer`（见下文“折叠版本”），所以三条路径不会因 Unicode 版本不同而结果不一致。`src/filename/tests.rs` 和 `tests/name_key.rs` 里的固定向量把它们锁在一起：分解形式的文件名规范化后与名称键认作同一名称的组合形式一致。
+`normalize_name` 做 NFC。整个 crate 只有一个 Unicode 规范化实现（#513）：文件名、邮箱地址和名称键的折叠都走同一个钉死版本的 ICU4X `icu_normalizer`（见下文“折叠版本”），所以三条路径不会因 Unicode 版本不同而结果不一致。`src/filename/tests.rs` 和 `tests/name_key.rs` 里的固定向量把它们锁在一起：分解形式的文件名规范化后与名称键认作同一名称的组合形式一致。文件名校验还拒绝不可见的 Unicode 格式字符（类别 Cf，含 U+202A–202E 与 U+2066–2069 双向控制符），错误类别是 `forbidden_char`，和邮箱解析一致；视觉伪装扩展名的字符不能进入名称。
 
 ## Copy name
 
@@ -186,6 +188,8 @@ aster_forge_config::define_config_group! {
 编号到 `u32::MAX` 耗尽时不会溢出，也不会回落到几乎必然已存在的 `(1)`：完整 stem 保留，
 在其上开启新一层副本序列（`file (4294967295).txt` → `file (4294967295) (1).txt`），
 一次性调用的产品侧也不会拿到一个大概率撞车的候选名。
+
+括号里的编号按十进制 `u32` 解析，前导零会被规范化掉：`file (007).txt` 的下一名是 `file (8).txt`。不是十进制 `u32` 的后缀（例如 `file (7a)`、`file (-7)`）不当作副本编号，整个 stem 开启新的 `(1)` 层。
 
 产品侧仍然负责在数据库里检查最终名称是否冲突。Forge 只生成候选名，不查询产品 repository。
 
@@ -266,8 +270,8 @@ let hit = candidates.into_iter().find(|file| wanted.matches(&file.name));
 
 | 入口 | 类别 |
 | --- | --- |
-| `DisplayText` | `too_long`、`control_char` |
-| `PublicAssetUrl` | `too_long`、`whitespace`、`malformed` |
+| `DisplayText` | `too_long`、`control_char`、`forbidden_char` |
+| `PublicAssetUrl` | `too_long`、`whitespace`、`control_char`、`forbidden_char`、`malformed` |
 | `EmailPolicyList`（`FromStr`） | `malformed`（不是 JSON 字符串数组），或第一个非法条目的类别 |
 | `validate_email` | `control_char`、`too_long`、`malformed`（每条结构规则一句消息：恰好一个 `@`、本地部分为空、域名为空、域名没有点、域名有空标签） |
 | `NormalizedEmail::parse` | `control_char`、`forbidden_char`（格式字符、本地部分兼容字符）、`too_long`、`malformed`（同 `validate_email`，另加 UTS46 不接受的域名） |
