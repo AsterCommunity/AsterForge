@@ -148,12 +148,13 @@ checks = ["test"]
 
 # `lock::KeyOrdered` against real servers (#543): writers in opposite orders queue without a
 # deadlock, a `SKIP LOCKED` writer passes a held row, and the recheck runs under the lock
-# (`key_ordered`).
+# (`key_ordered`); `retention::delete_in_batches` ends after a head batch whose rows are all held
+# (`retention`, #91).
 [[package.metadata.aster-forge.test]]
 name = "key-ordered"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["key_ordered"]
+tests = ["key_ordered", "retention"]
 checks = ["test"]
 
 # The lock-wait probe against real servers (#270): row and table-lock waiters are seen, also one
@@ -398,6 +399,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "key_ordered"
 path = "tests/key_ordered.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "retention"
+path = "tests/retention.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

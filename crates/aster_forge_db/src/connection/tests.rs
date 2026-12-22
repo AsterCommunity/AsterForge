@@ -10,6 +10,8 @@ use sea_orm::DbErr;
 use sea_orm::{ConnectionTrait, TransactionTrait};
 
 #[cfg(feature = "sqlite")]
+mod sqlite_url;
+#[cfg(feature = "sqlite")]
 mod writer_pragmas;
 
 /// The TLS modes that make TLS mandatory, on both sides of the line, case-insensitively.

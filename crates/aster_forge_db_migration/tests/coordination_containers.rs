@@ -179,7 +179,8 @@ async fn assert_lock_wait_is_announced_once(
     entered.wait().await;
 
     let logs = CapturedLogs::new();
-    let waiting = "waiting for the migration lock held by another instance";
+    let waiting =
+        "waiting for the migration lock held by another instance or another writer in this process";
     let announced = || logs.events().iter().any(|event| event.message == waiting);
     let release_once_announced = async {
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -916,6 +917,50 @@ async fn sqlite_lock_wait_is_announced_once() {
     assert_lock_wait_is_announced_once(&holder, &waiter, "forge:sqlite:lock-wait").await;
     waiter.close().await.unwrap();
     holder.close().await.unwrap();
+}
+
+/// A `COMMIT` whose connection ends mid-commit is reported as an unknown outcome, not as a
+/// rolled-back database error: the operator must check the migration history before retrying.
+#[tokio::test]
+async fn postgres_unknown_commit_outcome_is_reported_as_unknown() {
+    use sea_orm_migration::sea_orm::DatabaseExecutor;
+    let container = PostgresTestContainer::start(test_suite()).await;
+    let test_database = container
+        .create_database(&unique_database_name("forge_migration_commit_unknown"))
+        .await;
+    let database = test_database.connect().await;
+    let error = with_migration_lock(
+        &database,
+        &MigrationLockOptions::new("forge:postgres:commit-unknown"),
+        |connection| {
+            Box::pin(async move {
+                let DatabaseExecutor::Transaction(transaction) = connection else {
+                    return Err(DbErr::Custom(
+                        "expected the default transactional callback".to_owned(),
+                    ));
+                };
+                aster_forge_db::testing::commit_failure::fail_commit(transaction)
+                    .await
+                    .map_err(|error| DbErr::Custom(error.to_string()))?;
+                Ok(())
+            })
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, MigrationLockError::CommitOutcomeUnknown(_)),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the migration transaction commit outcome is unknown: it may have committed; restart \
+         and check the migration history"
+    );
+    let detail = error.operator_detail().to_string();
+    assert!(detail.contains("database commit failed"), "{detail}");
+    database.close().await.unwrap();
+    test_database.cleanup().await;
 }
 
 #[tokio::test]

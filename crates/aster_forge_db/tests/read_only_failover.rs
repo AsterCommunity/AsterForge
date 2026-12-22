@@ -344,14 +344,20 @@ async fn failover(old: Server, new: Server) {
     })
     .await;
 
-    let notable: Vec<Level> = logs
+    let notable: Vec<_> = logs
         .events()
         .into_iter()
         .filter(|event| event.message.starts_with("database server "))
-        .map(|event| event.level)
-        .filter(|level| matches!(level, Level::Warn | Level::Info))
+        .filter(|event| matches!(event.level, Level::Warn | Level::Info))
+        .map(|event| (event.level, event.field("role").map(str::to_owned)))
         .collect();
-    assert_eq!(notable, [Level::Warn, Level::Info], "{}", logs.text());
+    let writer = Some("writer".to_owned());
+    assert_eq!(
+        notable,
+        [(Level::Warn, writer.clone()), (Level::Info, writer)],
+        "{}",
+        logs.text()
+    );
 
     handles.close().await.expect("close the pool");
     old_admin

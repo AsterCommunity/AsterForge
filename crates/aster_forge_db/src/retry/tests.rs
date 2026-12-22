@@ -222,6 +222,13 @@ fn calculate_delay_applies_jitter_and_hard_caps_max_delay() {
             );
         }
     }
+    let samples: Vec<_> = (0..64).map(|_| calculate_delay(&config, 0)).collect();
+    assert!(
+        samples
+            .iter()
+            .any(|delay| *delay != std::time::Duration::from_millis(100)),
+        "jitter must vary the delay: {samples:?}"
+    );
 }
 
 #[test]

@@ -282,6 +282,86 @@ async fn mysql_read_snapshot_and_row_locks() {
     container.drop_shared_database(&name).await;
 }
 
+/// One `SHOW` setting on `PostgreSQL` as text (`statement_timeout`, `lock_timeout`).
+async fn show_setting(db: &DatabaseConnection, name: &str) -> String {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!("SHOW {name}"),
+        ))
+        .await
+        .expect("setting query")
+        .expect("setting row");
+    row.try_get_by_index(0).expect("setting value")
+}
+
+/// One integer expression on `MySQL`.
+async fn number(db: &DatabaseConnection, sql: &str) -> i64 {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            sql.to_owned(),
+        ))
+        .await
+        .expect("number query")
+        .expect("number row");
+    row.try_get_by_index(0).expect("number value")
+}
+
+/// Forge sets no statement or lock timeout on a `PostgreSQL` connection (#91): the server
+/// defaults stay in effect, and a product bounds its own pool with the URL `options` parameter.
+#[tokio::test]
+async fn postgres_forge_pool_leaves_statement_and_lock_timeouts_to_the_server() {
+    let container = PostgresTestContainer::start(test_suite()).await;
+    let database = container.create_database("forge_timeouts").await;
+    let db = pool(database.url()).await;
+    assert_eq!(show_setting(&db, "statement_timeout").await, "0");
+    assert_eq!(show_setting(&db, "lock_timeout").await, "0");
+
+    let bounded_url = format!(
+        "{}?options=-c%20statement_timeout%3D5s%20-c%20lock_timeout%3D5s",
+        database.url()
+    );
+    let bounded = pool(&bounded_url).await;
+    assert_eq!(show_setting(&bounded, "statement_timeout").await, "5s");
+    assert_eq!(show_setting(&bounded, "lock_timeout").await, "5s");
+    bounded.close().await.expect("close bounded pool");
+    db.close().await.expect("close pool");
+    database.cleanup().await;
+}
+
+/// Forge sets no session statement or lock timeout on a `MySQL` connection (#91): every value
+/// stays at the server's global default.
+#[tokio::test]
+async fn mysql_forge_pool_leaves_statement_and_lock_timeouts_to_the_server() {
+    let container = MysqlTestContainer::start(test_suite()).await;
+    let name = format!("forge_timeouts_{}", uuid::Uuid::new_v4().simple());
+    container.create_shared_database(&name).await;
+    let db = pool(&container.database_url(&name)).await;
+    for (session, global) in [
+        (
+            "SELECT CAST(@@session.innodb_lock_wait_timeout AS SIGNED)",
+            "SELECT CAST(@@global.innodb_lock_wait_timeout AS SIGNED)",
+        ),
+        (
+            "SELECT CAST(@@session.lock_wait_timeout AS SIGNED)",
+            "SELECT CAST(@@global.lock_wait_timeout AS SIGNED)",
+        ),
+    ] {
+        assert_eq!(
+            number(&db, session).await,
+            number(&db, global).await,
+            "{session}"
+        );
+    }
+    assert_eq!(
+        number(&db, "SELECT CAST(@@session.max_execution_time AS SIGNED)").await,
+        0
+    );
+    db.close().await.expect("close pool");
+    container.drop_shared_database(&name).await;
+}
+
 async fn value_of<C: ConnectionTrait>(db: &C, id: i64) -> Result<i64, DbError> {
     lock_row::Entity::find_by_id(id)
         .one(db)

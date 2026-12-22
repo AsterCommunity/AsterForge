@@ -279,6 +279,17 @@ impl DatabaseOpen {
     /// through. A split `SQLite` reader is read-only and cannot open before the database file and
     /// schema exist, and the types make the reader attach exactly once (#611).
     ///
+    /// # Timeouts
+    ///
+    /// Forge sets only the pool acquire timeout (30 s) and, on `SQLite`, the connection's busy
+    /// timeout (15 s). It sets no statement-level or lock-level timeout on `PostgreSQL` or
+    /// `MySQL`: the server, role or account defaults apply (`PostgreSQL` `statement_timeout` and
+    /// `lock_timeout`, `MySQL` `innodb_lock_wait_timeout`, `lock_wait_timeout` and
+    /// `max_execution_time`). Bound write transactions with
+    /// [`RetryConfig::within`](crate::retry::RetryConfig::within), or configure those defaults
+    /// on the server (on `PostgreSQL` a URL `options=-c statement_timeout=...` parameter reaches
+    /// the session).
+    ///
     /// # Errors
     ///
     /// [`DbOpenError::Config`] for a configuration [`DatabaseConfig::validate`] refuses or a URL
@@ -296,7 +307,7 @@ impl DatabaseOpen {
         let metrics = self.metrics;
         let config = self.config;
         let writer = retry::with_connect_retry("connect", &retry_config, || {
-            Box::pin(connect_once(&config, &url, metrics.clone()))
+            Box::pin(connect_once(&config, &url, metrics.clone(), "writer"))
         })
         .await
         .map_err(DbOpenError::Connect)?;
@@ -520,7 +531,7 @@ impl DbHandles {
             pool_size: 1,
             ..opened.config.clone()
         };
-        connect_once(&config, &opened.url, self.metrics.clone())
+        connect_once(&config, &opened.url, self.metrics.clone(), "dedicated")
             .await
             .map(Some)
             .map_err(DbError::Driver)
@@ -665,6 +676,7 @@ async fn connect_once(
     cfg: &DatabaseConfig,
     database_url: &str,
     metrics: Option<SharedDbMetricsRecorder>,
+    role: &'static str,
 ) -> std::result::Result<DatabaseConnection, DriverError> {
     let url = normalize_database_url(database_url);
     #[cfg(feature = "sqlite")]
@@ -679,7 +691,7 @@ async fn connect_once(
     );
     aster_forge_logging::debug!(
         backend = backend_of_url(&url),
-        role = "writer",
+        role,
         max_connections,
         min_connections = MIN_CONNECTIONS,
         before_acquire = if write_probe { "write_probe" } else { "ping" },
@@ -694,7 +706,7 @@ async fn connect_once(
     // A `PostgreSQL` or `MySQL` pool checks that the server accepts writes instead of pinging.
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     if let Some(backend) = backend {
-        writable::probe_before_acquire(&mut opt, backend);
+        writable::probe_before_acquire(&mut opt, backend, role);
     }
     #[cfg(feature = "sqlite")]
     if is_sqlite {
@@ -770,9 +782,22 @@ async fn check_sqlite_writer_setup(url: &str) -> std::result::Result<(), DriverE
         // classify the first statement error (a non-database file) as a connection failure. The
         // preflight runs the explicit PRAGMAs below so their failures stay `DriverStage::Operation`.
         .foreign_keys(false);
+    // A file URL that names no `mode=` keeps sqlx's default `mode=rw`: a missing file fails as
+    // `Unreachable`, which hides that `mode=rwc` was what the configuration lacked. Hint at DEBUG
+    // when that is the cause (the error itself is returned, so not WARN).
+    let missing_mode = sqlite_url_lacks_mode(url) && !options.get_filename().exists();
     let mut connection = sea_orm::sqlx::SqliteConnection::connect_with(&options)
         .await
-        .map_err(|error| connect_error(sqlx_conn_error(error)))?;
+        .map_err(|error| {
+            if missing_mode {
+                aster_forge_logging::debug!(
+                    backend = "sqlite",
+                    reason = "sqlite_url_missing_mode_rwc",
+                    "SQLite database file does not exist and the URL has no mode=rwc; add mode=rwc to create it"
+                );
+            }
+            connect_error(sqlx_conn_error(error))
+        })?;
     let setup = async {
         connection.execute("PRAGMA journal_mode=WAL;").await?;
         apply_sqlite_connection_pragmas(&mut connection).await
@@ -838,7 +863,12 @@ fn backend_of_url(url: &str) -> &'static str {
 
 /// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without
 /// leading whitespace and with a lowercase `sqlite:` scheme, which validation accepts in any case
-/// ([`require_supported_scheme`]); a file URL without a query gets `mode=rwc`.
+/// ([`require_supported_scheme`]); a `sqlite://` file URL without a query gets `mode=rwc`.
+///
+/// A URL that already has a query keeps it unchanged, so it must state `mode=rwc` itself to
+/// create a missing database file (otherwise sqlx's default `mode=rw` fails to open it). When
+/// that happens, [`check_sqlite_writer_setup`] logs the hint `sqlite_url_missing_mode_rwc` at
+/// DEBUG.
 fn normalize_database_url(database_url: &str) -> String {
     let database_url = database_url.trim_start();
     let database_url = match database_url.split_at_checked(SQLITE_SCHEME.len()) {
@@ -856,6 +886,22 @@ fn normalize_database_url(database_url: &str) -> String {
     }
 
     database_url
+}
+
+/// Whether a normalized `SQLite` URL names a file without any `mode=` query parameter (no query
+/// at all counts). Such a URL uses sqlx's default `mode=rw`, which cannot create a missing file;
+/// an in-memory URL is never one of these.
+#[cfg(feature = "sqlite")]
+fn sqlite_url_lacks_mode(url: &str) -> bool {
+    if !url.starts_with(SQLITE_SCHEME) || sqlite::is_memory_url(url) {
+        return false;
+    }
+    !url.split_once('?').is_some_and(|(_, query)| {
+        query
+            .split('&')
+            .filter_map(|param| param.split_once('='))
+            .any(|(key, _)| key == "mode")
+    })
 }
 
 const SQLITE_SCHEME: &str = "sqlite:";

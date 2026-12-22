@@ -128,7 +128,7 @@ async fn connect_reader_once(
     Ok(db)
 }
 
-fn is_memory_url(normalized_url: &str) -> bool {
+pub(super) fn is_memory_url(normalized_url: &str) -> bool {
     normalized_url == "sqlite::memory:"
         || normalized_url
             .split_once('?')

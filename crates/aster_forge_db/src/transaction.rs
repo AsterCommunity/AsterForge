@@ -41,6 +41,10 @@
 //! A commit failure that is not known to have rolled back is always reported as
 //! [`DbError::CommitOutcomeUnknown`], whichever helper ran the commit.
 //!
+//! Between attempts a retry runner waits the jittered exponential backoff of
+//! [`crate::retry::RetryConfig`] (the same delay calculation as connection setup retries), so two
+//! transactions deadlocked against each other do not retry in step.
+//!
 //! ## Pattern
 //!
 //! A service-layer write, the default:
@@ -477,13 +481,6 @@ fn driver_error(stage: DriverStage, error: DbErr) -> DbError {
     DbError::Driver(DriverError::new(stage, error))
 }
 
-fn transaction_delay(config: &crate::retry::RetryConfig, attempt: u32) -> Duration {
-    aster_forge_utils::backoff::cap_delay(
-        aster_forge_utils::backoff::exponential_delay(config.base_delay, attempt),
-        config.max_delay,
-    )
-}
-
 /// Why a failed transaction attempt is not run again, the `reason` log field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RetryRefusal {
@@ -545,7 +542,7 @@ fn retry_decision(
         );
         return None;
     }
-    let delay = transaction_delay(config, attempt.saturating_sub(1));
+    let delay = crate::retry::calculate_delay(config, attempt.saturating_sub(1));
     aster_forge_logging::debug!(
         attempt,
         max_attempts,

@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use aster_forge_db::{DatabaseErrorKind, DriverError, DriverStage};
+use aster_forge_db::{DatabaseErrorKind, DbError, DbErrorKind, DriverError, DriverStage};
 use aster_forge_logging::Instrument as _;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use sea_orm_migration::sea_orm::{
@@ -57,10 +57,23 @@ pub enum MigrationLockError {
         /// The lock step.
         step: MigrationLockStep,
     },
-    /// Connecting the lock session, a lock statement, or beginning or committing the migration
-    /// transaction failed.
+    /// Connecting the lock session, a lock statement, or beginning the migration transaction
+    /// failed.
     #[error("the migration lock session failed")]
     Database(#[source] DriverError),
+    /// Committing the migration transaction failed and Forge's commit outcome classification
+    /// proved the transaction did not commit (a deadlock, a serialization failure, an integrity
+    /// constraint checked at `COMMIT` on `PostgreSQL` or `SQLite`, or a `PostgreSQL` probe that
+    /// found the transaction aborted). Nothing was committed.
+    #[error("committing the migration transaction failed; it did not commit")]
+    CommitRolledBack(#[source] DbError),
+    /// Committing the migration transaction failed without evidence that the server rolled
+    /// back, so the migration may have been applied. Restart and check the migration history
+    /// before migrating again.
+    #[error(
+        "the migration transaction commit outcome is unknown: it may have committed; restart and check the migration history"
+    )]
+    CommitOutcomeUnknown(#[source] DbError),
     /// The migration callback failed. Inside the transactional run (`SQLite`, and `PostgreSQL`
     /// unless [`MigrationLockOptions::without_postgres_transaction`] turned it off) it was rolled back.
     #[error("the migration failed")]
@@ -129,6 +142,18 @@ impl std::fmt::Display for MigrationLockStep {
 /// A failed lock or transaction statement at `stage`.
 fn lock_session(stage: DriverStage) -> impl FnOnce(DbErr) -> MigrationLockError {
     move |error| MigrationLockError::Database(DriverError::new(stage, error))
+}
+
+/// Maps a failed migration `COMMIT`, already classified by
+/// [`aster_forge_db::transaction::commit`], to the error the operator sees: an unknown outcome
+/// may have applied the migration and points at the history; every other failure did not commit.
+fn commit_failure(error: DbError) -> MigrationLockError {
+    match error.kind() {
+        DbErrorKind::OutcomeUnknown => MigrationLockError::CommitOutcomeUnknown(error),
+        DbErrorKind::RolledBack | DbErrorKind::Unavailable => {
+            MigrationLockError::CommitRolledBack(error)
+        }
+    }
 }
 
 /// How the `PostgreSQL` migration callback runs on the locked session.
@@ -343,12 +368,13 @@ where
     .await
 }
 
-/// How long a `SQLite` `BEGIN IMMEDIATE` may take before it counts as waiting for another
-/// instance: the driver retries the write lock inside its busy handler, so no try fails at once.
+/// How long a `SQLite` `BEGIN IMMEDIATE` may take before it counts as waiting for the migration
+/// lock: the driver retries the write lock inside its busy handler, so no try fails at once.
 const SQLITE_LOCK_WAIT_NOTICE: Duration = Duration::from_millis(100);
 
-/// Times the wait for the migration lock: INFO once when a try finds it held by another
-/// instance, DEBUG with `waited_ms` when it is taken.
+/// Times the wait for the migration lock: INFO once when a try finds it held by another writer
+/// (another instance, or another writer in this process on `SQLite`), DEBUG with `waited_ms` when
+/// it is taken.
 pub(crate) struct LockWait {
     backend: &'static str,
     started: Instant,
@@ -371,7 +397,7 @@ impl LockWait {
             self.announced = true;
             aster_forge_logging::info!(
                 backend = self.backend,
-                "waiting for the migration lock held by another instance"
+                "waiting for the migration lock held by another instance or another writer in this process"
             );
         }
     }
@@ -388,8 +414,8 @@ impl LockWait {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "SeaORM migrations report DbErr; the applied-migration table, not the commit \
-              acknowledgement, decides whether a migration ran"
+    reason = "the migration lock's SQLite transaction begins with BEGIN IMMEDIATE directly; the \
+              applied-migration table, not the commit acknowledgement, decides whether a migration ran"
 )]
 async fn run_transactional_migration<T, F>(
     database: &DatabaseConnection,
@@ -428,10 +454,9 @@ where
 
     match operation_result {
         Ok(value) => {
-            transaction
-                .commit()
+            aster_forge_db::transaction::commit(transaction)
                 .await
-                .map_err(lock_session(DriverStage::Commit))?;
+                .map_err(commit_failure)?;
             Ok(value)
         }
         Err(error) => rollback_preserving_error(transaction, error).await,
@@ -439,7 +464,8 @@ where
 }
 
 /// Awaits `SQLite`'s `BEGIN IMMEDIATE`, the migration lock there, timing it with [`LockWait`]:
-/// a `BEGIN` still running after [`SQLITE_LOCK_WAIT_NOTICE`] waits for another instance.
+/// a `BEGIN` still running after [`SQLITE_LOCK_WAIT_NOTICE`] waits for another writer (another
+/// instance, or another writer in this process).
 async fn sqlite_write_lock<T, E>(begin: impl Future<Output = Result<T, E>>) -> Result<T, E> {
     let mut wait = LockWait::start(DbBackend::Sqlite);
     let mut begin = std::pin::pin!(begin);
@@ -489,8 +515,10 @@ fn stable_advisory_key(namespace: &str) -> i64 {
 mod tests {
     #[cfg(feature = "sqlite")]
     use aster_forge_db::ExecuteSql as _;
+    use aster_forge_db::{DbError, DriverError, DriverStage};
     #[cfg(feature = "sqlite")]
-    use sea_orm_migration::sea_orm::{Database, DbErr};
+    use sea_orm_migration::sea_orm::Database;
+    use sea_orm_migration::sea_orm::DbErr;
 
     #[cfg(feature = "sqlite")]
     use super::with_migration_lock;
@@ -621,5 +649,115 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_deferred_constraint_commit_failure_is_a_known_rollback() {
+        use sea_orm_migration::sea_orm::{ConnectionTrait as _, Statement};
+
+        let database = Database::connect("sqlite::memory:").await.unwrap();
+        database
+            .execute_sql(
+                "PRAGMA foreign_keys = ON; \
+                 CREATE TABLE parent (id INTEGER PRIMARY KEY); \
+                 CREATE TABLE child (id INTEGER PRIMARY KEY, \
+                     parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+            )
+            .await
+            .unwrap();
+        let error = with_migration_lock(
+            &database,
+            &MigrationLockOptions::new("sqlite-commit-rollback"),
+            |transaction| {
+                Box::pin(async move {
+                    transaction
+                        .execute_sql("INSERT INTO child (id, parent_id) VALUES (1, 999)")
+                        .await?;
+                    Ok(())
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, MigrationLockError::CommitRolledBack(_)),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "committing the migration transaction failed; it did not commit"
+        );
+        let row = database
+            .query_one_raw(Statement::from_string(
+                sea_orm_migration::sea_orm::DbBackend::Sqlite,
+                "SELECT COUNT(*) FROM child",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.try_get_by_index::<i64>(0).unwrap(), 0);
+    }
+
+    #[test]
+    fn commit_failures_are_classified_by_outcome() {
+        let known = super::commit_failure(DbError::Driver(DriverError::new(
+            DriverStage::Commit,
+            DbErr::Custom("rolled back".to_owned()),
+        )));
+        assert!(
+            matches!(known, MigrationLockError::CommitRolledBack(_)),
+            "{known:?}"
+        );
+        assert_eq!(
+            known.to_string(),
+            "committing the migration transaction failed; it did not commit"
+        );
+
+        let lost = super::commit_failure(DbError::CommitOutcomeUnknown(DriverError::new(
+            DriverStage::Commit,
+            DbErr::Custom("connection lost".to_owned()),
+        )));
+        assert!(
+            matches!(lost, MigrationLockError::CommitOutcomeUnknown(_)),
+            "{lost:?}"
+        );
+        assert_eq!(
+            lost.to_string(),
+            "the migration transaction commit outcome is unknown: it may have committed; \
+             restart and check the migration history"
+        );
+
+        let never_sent = super::commit_failure(DbError::Driver(DriverError::new(
+            DriverStage::Commit,
+            DbErr::Conn(sea_orm_migration::sea_orm::RuntimeErr::Internal(
+                "probe lost".to_owned(),
+            )),
+        )));
+        assert!(
+            matches!(never_sent, MigrationLockError::CommitRolledBack(_)),
+            "{never_sent:?}"
+        );
+    }
+
+    #[test]
+    fn lock_wait_announces_contention_once_with_neutral_wording() {
+        use aster_forge_logging::Level;
+        use aster_forge_logging::test_support::CapturedLogs;
+
+        let logs = CapturedLogs::new();
+        logs.capture(|| {
+            let mut wait = super::LockWait::start(super::DbBackend::Sqlite);
+            wait.held_elsewhere();
+            wait.held_elsewhere();
+        });
+        let events = logs.events();
+        assert_eq!(events.len(), 1, "{}", logs.text());
+        assert_eq!(events[0].level, Level::Info, "{}", logs.text());
+        assert_eq!(
+            events[0].message,
+            "waiting for the migration lock held by another instance or another writer in this process"
+        );
+        assert_eq!(events[0].field("backend"), Some("sqlite"));
     }
 }

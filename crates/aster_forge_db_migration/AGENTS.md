@@ -56,7 +56,13 @@ as authoritative for migration coordination and schema helpers.
   that enables it. Do not add another such variant, field or flag; a new test hook takes this
   exception's reasoning or proves the behaviour from outside.
 - Callback errors return unchanged when cleanup succeeds. Cleanup failures must be composed without
-  hiding the original callback failure.
+  hiding the original callback failure. A failed migration `COMMIT` goes through
+  `aster_forge_db::transaction::commit` and keeps its outcome classification:
+  `MigrationLockError::CommitRolledBack` when the transaction provably did not commit,
+  `CommitOutcomeUnknown` when it may have, with `Display` and `operator_detail` telling the operator
+  to check the migration history before retrying. Never call `DatabaseTransaction::commit` directly.
+- SQLite's write lock may be held by another writer in the same process, so lock-wait wording stays
+  neutral ("another instance or another writer in this process").
 - Forge entry names (`m<date>_<seq>_<table>`) are persistent, like lock names: never rename,
   remove or reorder an entry; only append. Forge squashes the list into a baseline at 1.0, the
   same way products squash theirs.
