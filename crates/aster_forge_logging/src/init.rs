@@ -302,14 +302,28 @@ impl Outputs {
 /// Refuses an installed global subscriber before [`install_log_bridge`] touches process-wide
 /// `log` state: `LogTracer::init` cannot be undone, so without this check a subscriber installed
 /// by someone else leaves the bridge installed on failure and blocks every retry with
-/// [`LoggingInitError::LogLoggerInstalled`]. The default global subscriber is `NoSubscriber`.
+/// [`LoggingInitError::LogLoggerInstalled`]. Only the global subscriber counts: a scoped
+/// `with_default` subscriber on the calling thread is not installed globally and does not refuse
+/// initialization.
 fn check_no_global_subscriber() -> Result<(), LoggingInitError> {
-    if tracing::dispatcher::get_default(|dispatch| {
-        dispatch.is::<tracing::subscriber::NoSubscriber>()
-    }) {
-        Ok(())
-    } else {
+    // `get_default` prefers the calling thread's scoped dispatcher (`with_default`), which is
+    // not a global subscriber. Ask from a fresh thread that has no thread-local dispatcher: its
+    // `get_default` is the global view.
+    let installed = || {
+        tracing::dispatcher::get_default(|dispatch| {
+            !dispatch.is::<tracing::subscriber::NoSubscriber>()
+        })
+    };
+    let is_installed = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("forge-logging-subscriber-check".to_owned())
+            .spawn_scoped(scope, installed)
+            .map_or_else(|_| installed(), |handle| handle.join().unwrap_or(true))
+    });
+    if is_installed {
         Err(LoggingInitError::SubscriberInstalled)
+    } else {
+        Ok(())
     }
 }
 

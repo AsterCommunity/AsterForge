@@ -410,3 +410,62 @@ pub(super) async fn concurrent_first_dependency_writes_create_the_lock_row_once(
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// `lock_key_in` on a dependency-validated key takes the shared dependency lock first: an
+/// upsert of a different validated key on another connection waits on that lock. Without it the
+/// two take the row lock and the dependency lock in opposite orders and can deadlock.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn lock_key_in_takes_the_dependency_lock_for_validated_keys(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, REVALIDATION_CONFIG).await;
+    store.ensure_defaults().await.expect("seed");
+    reset(&store).await;
+    let second = second_connection(&database).await;
+    let session = Session::of(&second)
+        .await
+        .expect("session")
+        .expect("a server session to observe");
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let holder_store = store.clone();
+    let holder_db = db.clone();
+    let holder = tokio::spawn(async move {
+        with_transaction(&holder_db, async |txn| {
+            let locked = holder_store.lock_key_in(txn, ALPHA_KEY).await?;
+            locked_tx.send(()).expect("the test waits for the lock");
+            release_rx.await.expect("the test releases the holder");
+            drop(locked);
+            Ok::<(), SystemConfigStoreError>(())
+        })
+        .await
+    });
+    locked_rx.await.expect("the holder locked alpha");
+    let old = snapshot(&store).await;
+    let beta_off = pre_checked(&old, BETA_KEY, "false");
+    let contender_store = store.clone();
+    let contender_db = second.clone();
+    let mut contender = tokio::spawn(async move {
+        with_transaction(&contender_db, async |txn| {
+            contender_store.upsert_in(txn, upsert(&beta_off)).await
+        })
+        .await
+    });
+    wait_for_lock_waiter(
+        &db,
+        &[session],
+        &mut contender,
+        "an upsert on another dependency key must wait for lock_key_in's dependency lock",
+    )
+    .await;
+    release_tx.send(()).expect("release the holder");
+    holder.await.expect("holder task").expect("holder commits");
+    let entry = tokio::time::timeout(COORDINATION_TIMEOUT, contender)
+        .await
+        .expect("the contender finishes after the release")
+        .expect("contender task")
+        .expect("beta writes after the dependency lock is released");
+    assert_eq!(entry.value, "false");
+    second.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

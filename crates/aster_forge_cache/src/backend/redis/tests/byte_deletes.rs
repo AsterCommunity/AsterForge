@@ -310,3 +310,84 @@ async fn a_batch_eviction_counts_every_evicted_key() {
         .count();
     assert_eq!(evicted, 5);
 }
+
+/// Two concurrent claims on a key with a kept delete (Redis empty, local empty) have one
+/// winner. The fake Redis inserts the winner's value and blocks in `write_hook` until the
+/// other request has finished deciding, fixing the interleaving: before the local claim came
+/// first, the loser saw `set_nx_ex` miss and also returned `Claimed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_claims_on_a_pending_delete_have_one_winner() {
+    use std::sync::{Condvar, Mutex};
+
+    let (cache, redis) = cache_with_fake_redis(60);
+    let cache = Arc::new(cache);
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    cache.delete("slot").await;
+    assert!(cache.byte_pending.contains(b"slot"));
+
+    let decided = Arc::new((Mutex::new(false), Condvar::new()));
+    let hook_decided = Arc::clone(&decided);
+    *redis
+        .write_hook
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+        let (lock, condvar) = &*hook_decided;
+        let mut finished = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*finished {
+            finished = condvar
+                .wait(finished)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }));
+
+    let first = {
+        let cache = Arc::clone(&cache);
+        let decided = Arc::clone(&decided);
+        tokio::spawn(async move {
+            let result = cache
+                .set_bytes_if_absent("slot", b"first".to_vec(), Some(60))
+                .await;
+            let (lock, condvar) = &*decided;
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            condvar.notify_all();
+            result
+        })
+    };
+    let second = {
+        let cache = Arc::clone(&cache);
+        let decided = Arc::clone(&decided);
+        tokio::spawn(async move {
+            let result = cache
+                .set_bytes_if_absent("slot", b"second".to_vec(), Some(60))
+                .await;
+            let (lock, condvar) = &*decided;
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            condvar.notify_all();
+            result
+        })
+    };
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), first)
+        .await
+        .expect("first finishes")
+        .expect("first task");
+    let second = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+        .await
+        .expect("second finishes")
+        .expect("second task");
+    *redis
+        .write_hook
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+
+    let claimed = [first, second]
+        .into_iter()
+        .filter(|result| *result == crate::SetIfAbsent::Claimed)
+        .count();
+    assert_eq!(claimed, 1, "first={first:?} second={second:?}");
+}

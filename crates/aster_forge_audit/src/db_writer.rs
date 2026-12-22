@@ -505,7 +505,9 @@ impl AuditWriter {
                     );
                 }
             }
-        } else if self.not_running.recovered() == aster_forge_logging::Recovery::RunEnded {
+        } else if matches!(result, Ok(_))
+            && self.not_running.recovered() == aster_forge_logging::Recovery::RunEnded
+        {
             aster_forge_logging::info!(
                 "audit writer accepted a record again after refusing records as not running"
             );

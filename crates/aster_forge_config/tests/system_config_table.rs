@@ -292,6 +292,7 @@ async fn mysql_system_config_table() {
     interleavings::interleavings(Backend::MySql).await;
     revalidation::concurrent_dependency_writes_are_serialized(Backend::MySql).await;
     revalidation::concurrent_first_dependency_writes_create_the_lock_row_once(Backend::MySql).await;
+    revalidation::lock_key_in_takes_the_dependency_lock_for_validated_keys(Backend::MySql).await;
     inserted_rows::inserted_rows(Backend::MySql).await;
 }
 

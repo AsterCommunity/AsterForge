@@ -276,6 +276,20 @@ fn an_installed_subscriber_is_refused() {
     });
 }
 
+/// A scoped subscriber (`with_default`) is not a global one and does not refuse init.
+#[cfg(feature = "fmt")]
+#[test]
+fn a_scoped_subscriber_does_not_block_init() {
+    in_child("a_scoped_subscriber_does_not_block_init", None, || {
+        tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+            let _guard = Logging::from_config(&LoggingConfig::default())
+                .init(StartupNotes::without_config_file())
+                .expect("a scoped subscriber is not a global subscriber");
+            assert!(tracing::dispatcher::has_been_set());
+        });
+    });
+}
+
 /// A `log` logger that drops everything.
 #[cfg(feature = "fmt")]
 struct Discard;

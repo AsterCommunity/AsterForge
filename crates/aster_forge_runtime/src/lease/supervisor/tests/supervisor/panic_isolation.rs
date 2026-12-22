@@ -447,3 +447,52 @@ async fn stop_panic_after_the_local_deadline_does_not_release_it() {
     assert_eq!(panics[1].field("exit"), Some("shutdown"));
     assert!(!logs.text().contains(PAYLOAD_MARKER));
 }
+
+/// A start closure that spawns work before panicking still loses its workload token: the
+/// supervisor cancels it before backing off, so partial work stops and the next acquisition
+/// cannot run beside it.
+#[tokio::test(start_paused = true)]
+async fn start_panic_cancels_the_workload_token() {
+    use std::sync::atomic::AtomicBool;
+
+    let store = Arc::new(TestLeaseStore::default());
+    let config = deadline_config().standby_retry_interval(Duration::from_secs(60));
+    let shutdown = CancellationToken::new();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        let cancelled_in = cancelled.clone();
+        let handle = tokio::spawn(
+            crate::lease::supervisor::supervise(
+                store.clone(),
+                config,
+                shutdown.clone(),
+                move |token, _| {
+                    let cancelled = cancelled_in.clone();
+                    tokio::spawn(async move {
+                        token.cancelled().await;
+                        cancelled.store(true, Ordering::SeqCst);
+                    });
+                    panic!("{PAYLOAD_MARKER} after spawning partial work");
+                },
+                |()| async {},
+            )
+            .with_current_dispatch(),
+        );
+        settle().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        settle().await;
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "the workload token is cancelled after a panicked start"
+        );
+        assert_eq!(released_generations(&store).await, vec![1]);
+        shutdown.cancel();
+        handle
+            .await
+            .expect("a start panic must not unwind out of the supervisor");
+    })
+    .await;
+    assert!(cancelled.load(Ordering::SeqCst));
+    assert_eq!(released_generations(&store).await, vec![1]);
+}

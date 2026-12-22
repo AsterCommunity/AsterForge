@@ -487,7 +487,10 @@ impl SystemConfigStore {
     /// begin `IMMEDIATE` (`aster_forge_db::transaction`), so the transaction holds the database
     /// writer lock from its `BEGIN` and a second writer, in this process or another, waits at its
     /// own `BEGIN` on `busy_timeout`. The lock also runs a no-op `UPDATE` of the row, so it holds
-    /// whatever way the transaction began.
+    /// whatever way the transaction began. A key with a dependency validator also takes the
+    /// shared dependency lock first, the same lock order as the write paths, so a transaction
+    /// that locks a validated key and then writes it (or another validated key) cannot deadlock
+    /// with a concurrent validated write.
     ///
     /// # Errors
     ///
@@ -498,6 +501,9 @@ impl SystemConfigStore {
         txn: &'t impl InTransaction,
         key: &str,
     ) -> Result<Locked<'t, SystemConfigEntry>> {
+        if self.config.registry.has_dependency_validator(key) {
+            lock_dependency_validators(txn).await?;
+        }
         match lock_row(txn, key).await? {
             LockedOne::Found(row) => Ok(row.map(Model::into_entry)),
             LockedOne::Absent => Err(key_not_found(key)),

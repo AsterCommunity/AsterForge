@@ -763,10 +763,13 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
             reason = "start_panicked",
             "runtime lease workload start panicked"
         );
-        // No workload exists to stop and the closure's state is not trusted.
-        // Give the lease back (bounded, best effort) so standbys do not wait a
-        // full TTL, then back off like a standby so a start closure that keeps
-        // panicking cannot spin hot.
+        // The closure may have spawned background work holding clones of the
+        // workload token before it panicked: cancel the token so that partial
+        // work stops, as the normal path's cancel does. The closure's state is
+        // not trusted; give the lease back (bounded, best effort) so standbys
+        // do not wait a full TTL, then back off like a standby so a start
+        // closure that keeps panicking cannot spin hot.
+        workload_token.cancel();
         release_bounded(store, config, &fence, "start_panicked").await;
         sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
         return;

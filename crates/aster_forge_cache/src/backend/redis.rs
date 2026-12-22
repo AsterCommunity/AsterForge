@@ -499,14 +499,25 @@ where
                 // exists, which the local shadow above showed it does not.
                 return SetIfAbsent::Claimed;
             }
-            // A successful NX is a real claim and cancels the kept delete, like the normal
-            // path. A miss (the stale Redis value) or no answer falls back to the local claim,
-            // which serves this instance until the replay lands.
+            // Claim locally first: one atomic local winner per instance even when two calls race
+            // on the same key, while the pending delete still hides the stale Redis value. A
+            // successful Redis NX is the real claim and cancels the kept delete, like the normal
+            // path. A Redis miss whose delete is still pending is the stale old value, so the
+            // local claim stands until the replay lands; a miss after the pending delete was
+            // cancelled (another request claimed in Redis) releases the local claim. No Redis
+            // answer keeps the local claim as the fallback shadow.
+            let local_claim = self
+                .local
+                .set_bytes_if_absent(key, value.clone(), ttl_secs)
+                .await;
+            if local_claim == SetIfAbsent::NotClaimed {
+                return SetIfAbsent::NotClaimed;
+            }
             let pending_before = self.byte_pending.sequence();
             return match self
                 .redis_operation(
                     RedisOperation::SetIfAbsent,
-                    self.redis.set_nx_ex(key, value.clone(), ttl),
+                    self.redis.set_nx_ex(key, value, ttl),
                 )
                 .await
                 .ok()
@@ -517,7 +528,12 @@ where
                     self.delete_local(key).await;
                     SetIfAbsent::Claimed
                 }
-                Some(None) | None => self.set_local_bytes_if_absent(key, value, ttl_secs).await,
+                Some(None) if self.byte_pending.contains(key.as_bytes()) => SetIfAbsent::Claimed,
+                Some(None) => {
+                    self.delete_local(key).await;
+                    SetIfAbsent::NotClaimed
+                }
+                None => SetIfAbsent::Claimed,
             };
         }
         if ttl == 0 {
