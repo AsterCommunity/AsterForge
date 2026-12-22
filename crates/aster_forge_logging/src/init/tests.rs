@@ -210,9 +210,11 @@ fn fmt_outputs_start_once() {
             log::info!(target: "reqwest::connect", "starting new connection");
             log::warn!(target: "quiet_crate", "filtered by RUST_LOG");
 
+            // Both the subscriber and the bridge are installed now; the subscriber is checked
+            // before the bridge is touched, so a repeated init reports it first.
             let second = Logging::from_config(&config).init(StartupNotes::without_config_file());
             assert!(
-                matches!(second, Err(LoggingInitError::LogLoggerInstalled)),
+                matches!(second, Err(LoggingInitError::SubscriberInstalled)),
                 "{second:?}"
             );
             drop(guard);
@@ -251,7 +253,8 @@ fn fmt_outputs_start_once() {
     );
 }
 
-/// A tracing subscriber installed by someone else refuses initialization.
+/// A tracing subscriber installed by someone else refuses initialization, and no global `log`
+/// logger is left behind: a `log` logger can still be installed afterwards.
 #[cfg(feature = "fmt")]
 #[test]
 fn an_installed_subscriber_is_refused() {
@@ -266,6 +269,10 @@ fn an_installed_subscriber_is_refused() {
             "{error:?}"
         );
         assert!(error.to_string().contains("already installed"), "{error}");
+        assert!(
+            log::set_boxed_logger(Box::new(Discard)).is_ok(),
+            "a failed init must not leave the global log bridge installed"
+        );
     });
 }
 

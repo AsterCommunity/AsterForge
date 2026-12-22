@@ -82,7 +82,7 @@ record!(span, outcome = "committed");
 | P6 | TRACE：每次迭代、阶段、语句、探测、轮询；热路径只用 TRACE。 |
 | P7 | 新事件从 DEBUG 开始；升到 INFO/WARN 要在 review 里给出 O(1) 或边沿触发的理由。 |
 
-P3 的失败区间由 `FailureEdge` 记录：`failed()` 返回 `FailureRun::Started` 表示一次故障的第一次失败（记 WARN），`FailureRun::Continued` 是重复（记 DEBUG）；`recovered()` 返回 `Recovery::RunEnded` 表示故障后的第一次成功（记 INFO），`Recovery::Unchanged` 表示没有进行中的故障（不记）。级别在调用点由宏决定，`FailureEdge` 只返回这两个枚举。同一个操作的所有调用点共用一个（放进克隆共享的 `Arc` 或 `static`，`new()` 是 `const`），互不相关的操作各用一个。Forge 各 crate 都用它，不再自己写标志位。
+P3 的失败区间由 `FailureEdge` 记录：`failed()` 返回 `FailureRun::Started` 表示一次故障的第一次失败（记 WARN），`FailureRun::Continued` 是重复（记 DEBUG）；`recovered()` 返回 `Recovery::RunEnded` 表示故障后的第一次成功（记 INFO），`Recovery::Unchanged` 表示没有进行中的故障（不记）。级别在调用点由宏决定，`FailureEdge` 只返回这两个枚举。同一个操作的所有调用点共用一个（放进克隆共享的 `Arc` 或 `static`，`new()` 是 `const`），互不相关的操作各用一个。Forge 各 crate 都用它，不再自己写标志位。它没有迟滞：成功会结束故障区间，下一次失败又从头 WARN，所以会振荡的周期操作必须有周期下界（例如 OTLP 导出要求 `interval ≥ 1s`），否则每个振荡周期各产生一条 WARN 和 INFO。
 
 span 的级别取需要它上下文的最严重事件的级别（S1）：框住 INFO 行的 span（如迁移）是 INFO，热路径上每个工作单元的 span（如数据库事务）是 DEBUG 或 TRACE。span 里的事件不重复 span 的字段（S2）；异步代码用 `instrument`，`enter()` 只用于同步代码（S3）；`log` 输出没有真正的 span，每条记录带 span 路径和 `span.field`（S4）。
 
@@ -134,8 +134,8 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 - `LoggingConfig::validate()` 检查其余规则：至少一个输出；输出的 feature 已编译（错误里写明要开哪个 feature）；每种输出（控制台、文件、`log`）最多一个（`DuplicateOutput`）：服务只写一个日志文件，所以不存在两个文件输出互相覆盖或一个的清理删掉另一个的文件的问题；文件路径以 UTF-8 文件名结尾且文件名不以 `.` 结尾；`retention` 只能配合滚动；`targets` 的键是模块路径。
 - 产品根配置直接嵌入 `LoggingConfig`，`load_config` 就在加载时跑这些规则，不需要 `aster_forge_config` 的任何 feature（见 [aster_forge_config](/crates/aster_forge_config/#配置段校验契约)）。
 - 被拒绝的 `targets` 键和 `RUST_LOG` 指令按位置指出，不回显输入（#307 R3）：`LoggingConfigError::InvalidTarget { position, problem }`（键按排序后的位置，从 1 开始）、`RustLogError::InvalidDirective { position, problem }`（逗号分隔的第几条，从 1 开始，空指令也计数），`problem` 是 `ModulePathProblem` / `DirectiveProblem`。
-- 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`（按小时滚动是 `aster.2026-12-06-13.log`，UTC）。清理只删除同一目录下名字恰好是 `<主名>.<日期>.<扩展名>`、且日期按滚动格式能解析的普通文件，保留当前打开的文件（按记录下来的确切文件名排除，无论日期，时钟回拨到更新的文件之后也不会删它），其余按日期取最新的补满 `retention` 个；`aster.backup.log`、`aster.log.bak`、日期非法的文件、子目录和其他目录都不会动。启动时清理一次，之后每次轮转成功后再清理。
-- 轮转由 Forge 自己做（`output/fmt/rotating.rs`）：每个周期的文件由它自己打开并记下确切路径，文件名和 tracing-appender 0.2.5 的滚动 appender 逐字节相同，所以它以前写的文件照样被识别和清理。到了滚动边界，第一次写入去打开下一个周期的文件；打不开（权限、只读等）就继续写当前文件，每个失败的周期在 stderr 报一次（时钟回拨回到更早的周期不会重复报），之后每次写入都重试（写入在 non-blocking 的后台线程上，失败的 `open` 不拖慢请求线程，问题修好后下一条日志就恢复轮转），这期间不清理。带日期的文件如果是符号链接就拒绝打开：它可能指向本输出的另一个带日期文件，清理按名字匹配会把正在写的那个删掉。时钟回拨时继续写当前文件，直到时钟再次越过边界。tracing-appender 自带的滚动和清理都不用：它自己读时钟选文件，打不开新文件时悄悄继续写旧文件；它的清理按前缀和后缀匹配，会误删邻居文件。
+- 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`（按小时滚动是 `aster.2026-12-06-13.log`，UTC）。清理只删除同一目录下名字恰好是 `<主名>.<日期>.<扩展名>`、且日期按滚动格式能解析的普通文件，保留当前打开的文件（按记录下来的确切文件名排除，无论日期，时钟回拨到更新的文件之后也不会删它），其余按日期取最新的补满 `retention` 个；`aster.backup.log`、`aster.log.bak`、日期非法的文件、子目录和其他目录都不会动。启动时清理一次，之后每次轮转成功后清理，轮转失败时也清理（同时保护当前打开文件和打不开的那个周期文件，权限或磁盘满正是需要腾出空间的时候）。
+- 轮转由 Forge 自己做（`output/fmt/rotating.rs`）：每个周期的文件由它自己打开并记下确切路径，文件名和 tracing-appender 0.2.5 的滚动 appender 逐字节相同，所以它以前写的文件照样被识别和清理。到了滚动边界，第一次写入去打开下一个周期的文件；打不开（权限、只读等）就继续写当前文件，每个失败的周期在 stderr 报一次（时钟回拨回到更早的周期不会重复报），之后每次写入都重试（写入在 non-blocking 的后台线程上，失败的 `open` 不拖慢请求线程，问题修好后下一条日志就恢复轮转）；失败期间照常跑清理，但保护当前打开的文件和打不开的那个周期文件，不删它们。带日期的文件如果是符号链接就拒绝打开：它可能指向本输出的另一个带日期文件，清理按名字匹配会把正在写的那个删掉。时钟回拨时继续写当前文件，直到时钟再次越过边界。tracing-appender 自带的滚动和清理都不用：它自己读时钟选文件，打不开新文件时悄悄继续写旧文件；它的清理按前缀和后缀匹配，会误删邻居文件。
 
 ## 运行期信号与上界（#900）
 
@@ -184,14 +184,14 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(n
 
 `init` 必须传入 `StartupNotes`：日志装好之前运行的启动工作（`aster_forge_config` 的 `migrate_config`、`ensure_generated_secrets`）无处记日志，就把给运维的说明（只有 key 和路径，从不含值）按级别（`info`、`warn`）放进收集器交回（#613）：`migrate_config` 返回它，`ensure_generated_secrets` 收下它、在报告里交回（`into_parts()` 同时交出文件内容和它），产品的加载器把它和配置一起返回，`main` 交给 `init`。产品造不出空的收集器：没有 `new()` / `Default`；`StartupNotes` 是 `must_use`，丢掉返回值会警告。只有不做任何配置文件工作的程序（示例、工具）用 `StartupNotes::without_config_file()`，它出现在加载器旁边就是错误。`__from_config_loader()` 是给 `aster_forge_config` 的加载函数用的隐藏构造函数，产品不调用。subscriber 装好后（`RUST_LOG` 那条之后），`init` 按各自级别逐条输出，消息是 "noted before logging started"，正文在 `note` 字段。参数是必填的，所以调用方忘不掉这些说明。事件的 target 是 `aster_forge_logging::startup_notes`。没能到达日志的说明在收集器 drop 时打印到 stderr，每行 `<level>: <text>`，不会丢：`init` 失败、某个命令根本不启动日志，以及被过滤掉的说明（例如 `level = "warn"` 时的 INFO 说明），因为这些说明本来就不是可有可无的。写 stderr 失败时忽略，drop 不会 panic。产品自己的启动说明也可以放进去（`notes.info(..)`、`notes.warn(..)`）；自己输出说明的产品（例如 CLI 的 JSON 输出）和测试用 `take()` 按顺序取走，取走的说明不再输出也不再打印。`std::process::exit` 和 `panic = "abort"` 不运行 drop，会丢掉收集器里还剩的说明：走这些路径之前先把收集器交给 `init` 或取走。
 
-`init` 校验配置段、解析过滤、打开每个输出，然后先装 `tracing-log` 桥（只用 `log` 的库，比如 reqwest、rustls，通过它进入同一条总线；`LogTarget::Installed` 时不装，见下文），再装全局 subscriber。以下情况都返回 `LoggingInitError`，服务不应继续启动（Q-L1）：
+`init` 校验配置段、解析过滤、打开每个输出，先确认没有全局 subscriber，再装 `tracing-log` 桥（只用 `log` 的库，比如 reqwest、rustls，通过它进入同一条总线；`LogTarget::Installed` 时不装，见下文），最后装全局 subscriber。桥装上之后无法卸载，所以在装桥前先查全局 subscriber：已有 subscriber 时 `SubscriberInstalled` 不会留下桥，之后修好环境可以重试；只有在这个检查和 `set_global_default` 之间并发装上 subscriber 时才可能残留桥（服务仍拒绝启动）。以下情况都返回 `LoggingInitError`，服务不应继续启动（Q-L1）：
 
 | 变体 | 情况 |
 | --- | --- |
 | `Config` | 配置段不合规 |
 | `RustLog` | `RUST_LOG` 无效 |
 | `File` | 文件或目录无法创建、打开；文本固定为 "cannot open the log file"，路径在 `path` 字段，原因是 `source` |
-| `SubscriberInstalled` | 已有全局 tracing subscriber |
+| `SubscriberInstalled` | 已有全局 tracing subscriber（与已装 `log` logger 同时存在时先报这个） |
 | `LogLoggerInstalled` | 已有全局 `log` logger，桥装不上 |
 | `LogTargetMissing` / `LogTargetUnused` / `LogLoggerMissing` | `log` 输出与 `LogTarget` 不匹配（feature `log`） |
 

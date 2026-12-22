@@ -53,7 +53,7 @@ fn prune_keeps_the_newest_and_never_touches_neighbours() {
 
     // The open file is 2026-12-05: it and the newest other one stay.
     let open = "aster.2026-12-05.log";
-    prune(&logs, &daily("aster.log"), open, 2).expect("prune");
+    prune(&logs, &daily("aster.log"), open, None, 2).expect("prune");
 
     assert_eq!(
         names(&logs),
@@ -71,9 +71,9 @@ fn prune_keeps_the_newest_and_never_touches_neighbours() {
     assert_eq!(names(&elsewhere), ["aster.2020-01-01.log"]);
 
     // At or under the count nothing changes.
-    prune(&logs, &daily("aster.log"), open, 2).expect("prune again");
+    prune(&logs, &daily("aster.log"), open, None, 2).expect("prune again");
     assert_eq!(names(&logs).len(), 7);
-    prune(&logs, &daily("aster.log"), open, 1).expect("prune to one");
+    prune(&logs, &daily("aster.log"), open, None, 1).expect("prune to one");
     assert!(!logs.join("aster.2026-12-04.log").exists());
     assert!(logs.join("aster.2026-12-05.log").exists());
 }
@@ -127,11 +127,11 @@ fn prune_never_deletes_the_open_file() {
     }
     let open = "aster.2020-01-01.log";
 
-    prune(temp.path(), &daily("aster.log"), open, 2).expect("prune to two");
+    prune(temp.path(), &daily("aster.log"), open, None, 2).expect("prune to two");
     assert_eq!(
         names(temp.path()),
         ["aster.2020-01-01.log", "aster.2020-01-05.log"]
     );
-    prune(temp.path(), &daily("aster.log"), open, 1).expect("prune to one");
+    prune(temp.path(), &daily("aster.log"), open, None, 1).expect("prune to one");
     assert_eq!(names(temp.path()), ["aster.2020-01-01.log"]);
 }

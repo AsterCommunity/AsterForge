@@ -183,7 +183,11 @@ impl<'config> Logging<'config> {
     /// # Errors
     /// Returns a [`LoggingInitError`] and installs no subscriber when the section is invalid,
     /// `RUST_LOG` is invalid, an output cannot be opened, or a global subscriber or `log` logger
-    /// is already installed. `notes` are then printed to stderr ([`StartupNotes`]).
+    /// is already installed. `notes` are then printed to stderr ([`StartupNotes`]). A global
+    /// subscriber is checked before the irreversible `log` bridge is installed, so a retry
+    /// after [`LoggingInitError::SubscriberInstalled`] is not blocked by a leftover bridge; only
+    /// a subscriber installed concurrently between the check and the installation can leave one
+    /// installed alongside the returned error.
     pub fn init(self, notes: StartupNotes) -> Result<LoggingGuard, LoggingInitError> {
         self.init_with_rust_log(std::env::var_os("RUST_LOG"), notes)
     }
@@ -216,6 +220,7 @@ impl<'config> Logging<'config> {
         }
         let Outputs { layers, guard, .. } = outputs;
 
+        check_no_global_subscriber()?;
         install_log_bridge(&guard, filter.max_level())?;
         let subscriber = Registry::default().with(filter.to_targets()).with(layers);
         #[expect(
@@ -294,9 +299,24 @@ impl Outputs {
     }
 }
 
+/// Refuses an installed global subscriber before [`install_log_bridge`] touches process-wide
+/// `log` state: `LogTracer::init` cannot be undone, so without this check a subscriber installed
+/// by someone else leaves the bridge installed on failure and blocks every retry with
+/// [`LoggingInitError::LogLoggerInstalled`]. The default global subscriber is `NoSubscriber`.
+fn check_no_global_subscriber() -> Result<(), LoggingInitError> {
+    if tracing::dispatcher::get_default(|dispatch| {
+        dispatch.is::<tracing::subscriber::NoSubscriber>()
+    }) {
+        Ok(())
+    } else {
+        Err(LoggingInitError::SubscriberInstalled)
+    }
+}
+
 /// Installs `tracing-log` as the global `log` logger, so `log`-only crates reach the same
 /// filter and outputs; with [`LogTarget::Installed`], checks the product's logger is there
-/// instead. Runs before the subscriber is installed, so a failure leaves no subscriber behind.
+/// instead. Runs after [`check_no_global_subscriber`] and before the subscriber is installed,
+/// so a refused or failed bridge leaves no subscriber behind.
 fn install_log_bridge(
     #[cfg_attr(
         not(feature = "log"),

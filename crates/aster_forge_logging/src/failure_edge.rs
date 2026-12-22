@@ -57,6 +57,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// [`FailureRun::Started`] per run, and exactly one [`recovered`](Self::recovered) returns
 /// [`Recovery::RunEnded`]. The edge orders nothing else: it is a log throttle, not a
 /// synchronization point.
+///
+/// # No hysteresis
+///
+/// A success ends the run and the next failure starts a new one, so an operation alternating
+/// between success and failure emits one WARN and one INFO per pair. A periodic operation keeps
+/// its period bounded before using an edge (the OTLP exporter rejects an interval below one
+/// second); the edge itself has no cooldown.
 #[derive(Debug, Default)]
 pub struct FailureEdge {
     failing: AtomicBool,

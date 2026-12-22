@@ -51,8 +51,11 @@ fn open_dated(path: &Path) -> io::Result<File> {
 /// back), and tries again on every later write: the writes run on the non-blocking
 /// worker thread, so a failing `open` costs no request thread anything, and the rotation recovers
 /// with the first write after the cause is fixed instead of a whole period later. Retention runs
-/// only after a successful open, and never deletes the open file. A clock stepped back keeps the
-/// open file until the clock passes the boundary again: the period never goes backwards.
+/// when the output opens, after a successful rotation, and after a failed one: a full disk is a
+/// common cause of the failed open, so freeing old files cannot wait for the next period. Only
+/// periods older than the open file are candidates then, so the open file, the failed period and
+/// newer files stay. A clock stepped back keeps the open file until the clock passes the boundary
+/// again: the period never goes backwards.
 #[derive(Debug)]
 pub(crate) struct RotatingFile {
     directory: PathBuf,
@@ -119,10 +122,7 @@ impl RotatingFile {
                 self.next_rotation = next_boundary(now, self.name.period_seconds());
                 self.failed = None;
                 if let Err(error) = self.prune() {
-                    report(format_args!(
-                        "removing old log files in `{}` failed: {error}",
-                        self.directory.display()
-                    ));
+                    self.report_prune_failure(error);
                 }
             }
             Err(error) => {
@@ -134,13 +134,42 @@ impl RotatingFile {
                         self.open
                     ));
                 }
+                if let Err(error) = self.prune_failed_period() {
+                    self.report_prune_failure(error);
+                }
             }
         }
     }
 
+    fn report_prune_failure(&self, error: io::Error) {
+        report(format_args!(
+            "removing old log files in `{}` failed: {error}",
+            self.directory.display()
+        ));
+    }
+
     fn prune(&self) -> io::Result<()> {
         match self.keep {
-            Some(keep) => prune(&self.directory, &self.name, &self.open, keep),
+            Some(keep) => prune(&self.directory, &self.name, &self.open, None, keep),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs retention after a failed rotation, considering only periods older than the open one:
+    /// the failed period and every newer file stay untouched, while old files are still freed
+    /// when the disk is full or permissions block the new file.
+    fn prune_failed_period(&self) -> io::Result<()> {
+        let Some(open_key) = self.name.date_key(&self.open) else {
+            return Ok(());
+        };
+        match self.keep {
+            Some(keep) => prune(
+                &self.directory,
+                &self.name,
+                &self.open,
+                Some(open_key),
+                keep,
+            ),
             None => Ok(()),
         }
     }
