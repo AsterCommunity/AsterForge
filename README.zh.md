@@ -47,13 +47,13 @@ Forge 只放机制，不放产品语义。权限、面向用户的 API 行为、
 
 ## Crates
 
-crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致。它们按 [RFC 0001](https://forge.docs.astercosm.com/rfcs/0001-crate-layers-and-domain-owned-tables/) 分层：crate 只依赖更低的层（以及登记过的同层依赖），CI 从 `cargo metadata` 检查这一点。“表”一列列出 crate 拥有的表；L0 crate 不拥有表。
+crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致。它们按 [RFC 0001](https://forge.docs.astercosm.com/rfcs/0001-crate-layers-and-domain-owned-tables/) 分层：crate 只依赖更低的层（以及登记过的同层依赖），CI 从 `cargo metadata` 检查这一点。每个 crate 页列出该 crate 拥有的表；L0 crate 不拥有表。
 
 ### L0：原语
 
 | Crate | 职责 |
 | --- | --- |
-| [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/) | 连接、事务、行锁与锁见证、store 时钟、分页、`ForgeStore` 与 `ForgeReady`；不拥有表 |
+| [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/) | 连接、事务、行锁与锁见证、store 时钟、`ForgeStore` 与 `ForgeReady`；不拥有表 |
 | [`aster_forge_db_migration`](https://forge.docs.astercosm.com/crates/aster_forge_db_migration/) | 带独立历史表的迁移执行器、迁移锁、DDL 与导入 helper；不拥有表 |
 | [`aster_forge_logging`](https://forge.docs.astercosm.com/crates/aster_forge_logging/) | 日志门面、`LoggingConfig` 与输出；所有 Forge crate 都通过它记日志 |
 | [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | 产品级唯一的 rustls 加密实现（aws-lc-rs）与共享的 `TlsNotCompiled` 错误 |
@@ -75,29 +75,29 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 
 ### L1：基础设施
 
-| Crate | 职责 | 表 |
-| --- | --- | --- |
-| [`aster_forge_runtime`](https://forge.docs.astercosm.com/crates/aster_forge_runtime/) | `AsterRuntime`、组件、健康、启动与关闭阶段、运行时租约 | `aster_forge_runtime_leases` |
-| [`aster_forge_tasks`](https://forge.docs.astercosm.com/crates/aster_forge_tasks/) | 后台任务机制、worker 与定时任务 | `aster_forge_scheduled_tasks` |
-| [`aster_forge_config`](https://forge.docs.astercosm.com/crates/aster_forge_config/) | 类型化运行时配置、快照与重载通知 | `aster_forge_system_config` |
-| [`aster_forge_config_macros`](https://docs.rs/aster_forge_config_macros) | 配置校验 derive | — |
-| [`aster_forge_cache`](https://forge.docs.astercosm.com/crates/aster_forge_cache/) | 内存与 Redis 缓存后端、GCRA 限流 | — |
-| [`aster_forge_events`](https://forge.docs.astercosm.com/crates/aster_forge_events/) | 瞬时的跨进程事件传输 | — |
-| [`aster_forge_metrics`](https://forge.docs.astercosm.com/crates/aster_forge_metrics/) | 指标 recorder 与注册；Prometheus 与 OTLP | — |
-| [`aster_forge_observability`](https://forge.docs.astercosm.com/crates/aster_forge_observability/) | HTTP 可观测性端点 | — |
-| [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files 层 | — |
-| [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE 层 | — |
-| [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Apple File Provider 扩展的桥接契约 | — |
-| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | 外部认证 provider 驱动：OIDC 与 OAuth2 协议、claims 到 profile 的映射及其证据；只做协议 | — |
+| Crate | 职责 |
+| --- | --- |
+| [`aster_forge_runtime`](https://forge.docs.astercosm.com/crates/aster_forge_runtime/) | `AsterRuntime`、组件、健康、启动与关闭阶段、运行时租约 |
+| [`aster_forge_tasks`](https://forge.docs.astercosm.com/crates/aster_forge_tasks/) | 后台任务机制、worker 与定时任务 |
+| [`aster_forge_config`](https://forge.docs.astercosm.com/crates/aster_forge_config/) | 类型化运行时配置、快照与重载通知 |
+| [`aster_forge_config_macros`](https://docs.rs/aster_forge_config_macros) | 配置校验 derive |
+| [`aster_forge_cache`](https://forge.docs.astercosm.com/crates/aster_forge_cache/) | 内存与 Redis 缓存后端、GCRA 限流 |
+| [`aster_forge_events`](https://forge.docs.astercosm.com/crates/aster_forge_events/) | 瞬时的跨进程事件传输 |
+| [`aster_forge_metrics`](https://forge.docs.astercosm.com/crates/aster_forge_metrics/) | 指标 recorder 与注册；Prometheus 与 OTLP |
+| [`aster_forge_observability`](https://forge.docs.astercosm.com/crates/aster_forge_observability/) | HTTP 可观测性端点 |
+| [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files 层 |
+| [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE 层 |
+| [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Apple File Provider 扩展的桥接契约 |
+| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | 外部认证 provider 驱动：OIDC 与 OAuth2 协议、claims 到 profile 的映射及其证据；只做协议 |
 
 ### L2：领域
 
-| Crate | 职责 | 表 |
-| --- | --- | --- |
-| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | 会话与 JWT、密码、登录退避、账号、MFA、一次性验证 token 与发送冷却 | `aster_forge_auth_accounts`、`aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes`、`aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` |
-| [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | 模板、SMTP、事务性 outbox 及其分发 | `aster_forge_mail_outbox` |
-| [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | 缓冲写入与事务内写入、条件查询和保留期清理 | `aster_forge_audit_logs` |
-| [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV 协议引擎，带 Actix 与 Axum 适配 | — |
+| Crate | 职责 |
+| --- | --- |
+| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | 会话与 JWT、密码、登录退避、账号、MFA、一次性验证 token 与发送冷却 |
+| [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | 模板、SMTP、事务性 outbox 及其分发 |
+| [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | 缓冲写入与事务内写入、条件查询和保留期清理 |
+| [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV 协议引擎，带 Actix 与 Axum 适配 |
 
 ### L3：组合层，以及测试支持
 

@@ -120,7 +120,7 @@ JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求�
 `tokens` 模块只做验证：`JwtVerifier` 和 claims。它随账号内核（`accounts`）一起编译：只验 token、不带数据库的单独组合没有调用方（#692）。签发也在 `accounts` 里：只有会话 store（`sessions::Sessions`）签 token，而且每对 token 背后都有它写的一行会话。完整流程（迁移、经账号流程建账号、登录、签发、校验请求、refresh、登出）在 `crates/aster_forge_auth/examples/session_flow/`，跑在 SQLite 上：
 
 ```bash
-cargo run -p aster_forge_auth --no-default-features --features flows,migrations --example session_flow
+cargo run -p aster_forge_auth --no-default-features --features accounts,migrations --example session_flow
 ```
 
 JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。时间来源是进程唯一的 `Arc<dyn aster_forge_utils::time::TimeSource>`，`JwtVerifier::new` 必须传入，与 `aster_forge_db::clock::Clock::new` 用的是同一个（生产 `SystemClock`，测试 utils `test-support` 的 `ManualClock`；#443 起没有自带 `SystemClock` 的 `with_system_clock`），在 auth 边界向下取整为整秒；时钟早于 Unix epoch 时签发和验证返回 `InvalidPolicy`。

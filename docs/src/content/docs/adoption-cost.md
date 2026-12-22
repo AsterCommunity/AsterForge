@@ -39,14 +39,14 @@ PR6（ops）、PR7（MFA）、PR8（遗留项）还没开始。
 
 ### 各领域成本
 
-下表是 #704 之前的基线：之后产品不再写阶段类型，hook 只接收 `TransactionRef`，也不再调 `advance`。
+下表是 #704 之前的基线：之后产品不再写阶段类型，hook 只接收 `TransactionRef`，也不再调 `advance`。测量版本（`ac4a413b`）早于 #692：当时 auth 的 feature 是 `flows`、`password`、`tokens`、`verification`，其中 `flows`、`tokens`、`verification` 在 #692 合并进了 `accounts`；表中的 feature 名按当前 manifest 写，括号内注明测量时的名字，数字仍是实测值。
 
 | 领域 | Hook / trait 方法（impl 行数） | 胶水行数 | 写出的泛型与阶段类型 | feature |
 |---|---|---|---|---|
-| auth accounts | `AccountHooks`：14 个方法 + 3 个关联类型（244）。14 个全部必须实现（开 `mfa` 时 15 个），没有默认实现。 | 600 | hook 签名里 `AuthTxn<'_, Account>` ×8、`AuthTxn<'_, Identity>` ×3；`CredentialVerifier<UsernamePolicy>` | auth `flows`、`password`、`tokens`、`verification`；迁移 crate 的 auth `accounts`、`migrations` |
-| auth flows | 没有自己的（用 `AccountHooks`） | ≤ 1,379 | `FlowError<AsterError>`；没有阶段类型 | auth `flows`、`verification` |
+| auth accounts | `AccountHooks`：14 个方法 + 3 个关联类型（244）。14 个全部必须实现（开 `mfa` 时 15 个），没有默认实现。 | 600 | hook 签名里 `AuthTxn<'_, Account>` ×8、`AuthTxn<'_, Identity>` ×3；`CredentialVerifier<UsernamePolicy>` | auth `accounts`（测量时：`flows`、`password`、`tokens`、`verification`）；迁移 crate 的 auth `accounts`、`migrations` |
+| auth flows | 没有自己的（用 `AccountHooks`） | ≤ 1,379 | `FlowError<AsterError>`；没有阶段类型 | auth `accounts`（测量时：`flows`、`verification`） |
 | external sign-in | `ExternalHooks`：1 个方法（19）；`[secrets]` 的 `ValidatableConfig`（5） | 315 | `AuthTxn<'_, Provider, H>` 加 `H: Holder`；删除 provider 时的 `advance::<Provider>()`、`advance::<Identity>()` | auth `external`；external_auth `github`、`google`、`microsoft`、`qq`（model crate `sea-orm`）；crypto `master-key`，迁移 crate `secret-envelope` |
-| sessions | 没有（只调用） | ≤ 991 | 两个登录调用点（面板、启动器）都在 `NoSecondFactors` 前后写 `advance::<Flow>()` 和 `advance::<Mfa>()`；`VerifiedCredential<LoginAccount, LoginIdentifier>`、`CredentialError<AccountStoreError>` | auth `tokens` |
+| sessions | 没有（只调用） | ≤ 991 | 两个登录调用点（面板、启动器）都在 `NoSecondFactors` 前后写 `advance::<Flow>()` 和 `advance::<Mfa>()`；`VerifiedCredential<LoginAccount, LoginIdentifier>`、`CredentialError<AccountStoreError>` | auth `accounts`（测量时：`tokens`） |
 | mfa | 未接入 | – | – | `mfa` 关闭 |
 | mail | `MailOutboxHandler`：7 个方法 + 1 个关联类型（84） | 278 | `RuntimeComponentBundleRegistration`、`ShutdownResourceComponent` | mail `runtime-component`、`store`；迁移 crate `migrations` |
 | tasks | 11 个 trait、13 个 impl 块共 53 个方法（553）：`ClaimedTaskExecutionStore` 15、`TaskConsumer` 9、`BackgroundTaskSpec` 7 ×2、`TaskRecord` 4、`ExecutableTaskRecord` 3、`RegisteredRuntimeTaskKind` 3，`LifecycleTaskRecord`、`ClaimableTaskRecord`、`TaskClaimStore`、`TaskHeartbeatStore`、`DispatchLane` 各 1 | 966 | `BackgroundTaskSpec<State, Task, Config, Context, Error>`（5 个类型参数，产品另写一个子 trait 把它们和 4 个关联类型钉住）、`TaskClaimStore<Task, Kind, Lane>`、`ClaimedTaskExecutionStore<Task, Kind>`、`TaskRecord<Kind>` 及另外两个 record trait | tasks `runtime-component`、`store`；迁移 crate `migrations` |

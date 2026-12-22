@@ -36,7 +36,7 @@ cargo generate --path templates/aster-service-actix \
 
 模板生成阶段只暴露 `package_description` 和 `server_port`。Forge 依赖源固定为官方 Git 仓库；其余 server、database、cache、config sync 和 logging 设置使用保守默认值；`database.url` 默认由项目名派生，config sync 的 reload channel 由 `PRODUCT_NAMESPACE` 和 Redis 库号派生（没有 topic 配置项），日志默认只有一个 text 控制台输出（`[[logging.outputs]]`），不写文件。生成后仍可在 `data/config.toml` 或环境变量中覆盖这些配置。生成后的 `AppConfig` 保留这些分组，后续接入真实 config loader 时不需要再重排结构。
 
-生成后的服务启动时由 Forge 的迁移器创建 Forge 拥有的基础设施表：`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`。产品表继续作为新的 migration module 加在产品仓库里，不要把业务实体迁进 Forge。
+生成后的服务启动时由 Forge 的迁移器创建 Forge 拥有的基础设施表：模板为 runtime、tasks、config、mail、audit 五个领域 extend 迁移集合，它们拥有的表清单见各 crate 页。产品表继续作为新的 migration module 加在产品仓库里，不要把业务实体迁进 Forge。
 
 生成项目不再使用单独的服务名占位符。运行时展示名、panic hook、健康接口和默认发信人显示名都从 Cargo metadata 读取：
 
@@ -118,11 +118,11 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
 | `aster_forge_cache` | `memory` | `redis`, `runtime-component` | Redis 后端显式启用；runtime health component 单独启用。 |
 | `aster_forge_config` | 无 | `redis-pubsub`, `store`, `migrations`, `openapi` | 配置 reload 通知后端单独启用；`store` 是 `aster_forge_system_config` 表和 `SystemConfigStore`，`migrations` 加上它的 migration 集合。 |
-| `aster_forge_db` | `sqlite`、`postgres`、`mysql`（数据库后端），`rustls-aws-lc-rs`（数据库 TLS） | `native-tls` | 连接、transaction、pagination 等基础能力默认可用；产品在这里选一次数据库 TLS 后端，不依赖 `aster_forge_db_migration` 时也在这里选后端（#293）。Forge 表都在它们的领域 crate。Forge 的写事务在 MySQL 和 PostgreSQL 上都显式设为 `READ COMMITTED`（#799）；MySQL 开着二进制日志时不能用 `binlog_format=STATEMENT`（`ROW` 是 5.7.7 起的默认值），打开数据库时会拒绝。 |
+| `aster_forge_db` | `sqlite`、`postgres`、`mysql`（数据库后端），`rustls-aws-lc-rs`（数据库 TLS） | `native-tls` | 连接、transaction 等基础能力默认可用；产品在这里选一次数据库 TLS 后端，不依赖 `aster_forge_db_migration` 时也在这里选后端（#293）。Forge 表都在它们的领域 crate。Forge 的写事务在 MySQL 和 PostgreSQL 上都显式设为 `READ COMMITTED`（#799）；MySQL 开着二进制日志时不能用 `binlog_format=STATEMENT`（`ROW` 是 5.7.7 起的默认值），打开数据库时会拒绝。 |
 | `aster_forge_db_migration` | `sqlite`、`postgres`、`mysql`，`rustls-aws-lc-rs`（都转发给 `aster_forge_db`） | `native-tls` | 依赖它的产品在这里选一次数据库后端，只在 `aster_forge_db` 上开的后端会编译失败（#293）。Forge 领域迁移的执行器（`run_product_migrations`、独立历史表）、migration 锁、DDL 和导入机制、跨数据库 index/search helper、主键和 UTC/JSON column builder；不拥有任何表。产品保留 migration list 和历史兼容策略。 |
 | `aster_forge_mail` | `rustls-aws-lc-rs`（SMTP） | `store`, `migrations`, `runtime-component`, `openapi` | sender/template 默认可用；`store` 是 `aster_forge_mail_outbox` 表和 `MailOutboxStore`，`migrations` 加上它的 migration 集合，runtime drain component 单独启用。 |
 | `aster_forge_metrics` | `rustls-aws-lc-rs`（仅 OTLP 启用后转发） | `backend-prometheus`, `otlp`, `runtime-health`, `allocator-metrics` | 产品显式创建 provider 并添加 reader；pull/push 可同时开启。 |
-| `aster_forge_tasks` | 无 | `runtime`, `runtime-component`, `store`, `migrations`, `openapi` | retry、dedupe、steps、spec 默认可用；worker/scheduled runtime 和 component factory 分开启用；`store` 是 `aster_forge_scheduled_tasks` 表和 `ScheduledTaskDbStore`，`migrations` 加上它的 migration 集合。 |
+| `aster_forge_tasks` | 无 | `runtime`, `runtime-component`, `store`, `migrations`, `openapi` | retry、dedupe、steps、spec 默认可用；worker/scheduled runtime 和 component factory 分开启用；`store` 提供 tasks crate 拥有的表和 `ScheduledTaskDbStore`、`TaskStore`（表清单见 [tasks crate 页](/crates/aster_forge_tasks/)），`migrations` 加上它的 migration 集合。 |
 | `aster_forge_webdav` | 无 | `actix` | transport-neutral 协议内核默认可用；Actix adapter 显式启用。 |
 
 `aster_forge_api::SortOrder` 与 `aster_forge_api::SortOrder` 是同一个类型。API 层解析出的排序方向可以直接传给 DB sort helper。
@@ -198,7 +198,7 @@ startup 阶段注册在组件上（`registry.component(name).startup(phase, Star
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品启用用到的领域 crate 的 `migrations` feature 并显式 extend 这些领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_config::system::migrations()).extend(aster_forge_audit::migrations())…`），自己的 Migrator 只列产品 migration：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（清单见各领域 crate 页；模板 extend runtime、tasks、config、mail、audit 五个领域的迁移）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品启用用到的领域 crate 的 `migrations` feature 并显式 extend 这些领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_config::system::migrations()).extend(aster_forge_audit::migrations())…`），自己的 Migrator 只列产品 migration：
 
 ```toml
 aster_forge_audit = { workspace = true, features = ["migrations"] }
@@ -488,7 +488,7 @@ cargo check -p aster_forge_config --no-default-features --features redis-pubsub 
 cargo check -p aster_forge_db --no-default-features --all-targets
 cargo check -p aster_forge_db --no-default-features --features sqlite --all-targets
 cargo check -p aster_forge_mail --no-default-features --all-targets
-cargo check -p aster_forge_mail --no-default-features --features persistence --all-targets
+cargo check -p aster_forge_mail --no-default-features --features store --all-targets
 cargo check -p aster_forge_mail --no-default-features --features runtime-component --all-targets
 cargo check -p aster_forge_tasks --no-default-features --all-targets
 cargo check -p aster_forge_tasks --no-default-features --features runtime --all-targets

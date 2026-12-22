@@ -9,6 +9,7 @@ title: "RFC 0004：每个公开项只有一条公开路径，模块文件与模�
 | 日期 | 2026-12-10 |
 | 跟踪 issue | [#561](https://github.com/AsterCommunity/AsterForge/issues/561) |
 | 相关 | RFC 0001（#178）、epic #558（#548–#557） |
+| 修订 | 2026-12-22：`aster_forge_auth` 的 feature 按产品选择的组合划分（#692），规则 6 的示例更新，见「修订（2026-12-22）：aster_forge_auth 的 feature 按产品选择的组合划分」 |
 
 ## 概要
 
@@ -18,6 +19,13 @@ Forge crate 的每个公开项**只有一条公开路径**。crate 要么通过�
 - 有多个领域的 crate，每个领域是一个公开模块，根上不 re-export 这些模块里的东西。
 
 模块文件与模块树一致：`src/` 里不用 `#[path]`，也不用 `mod.rs`。feature 名和模块名都跟着领域走。CI 里的守卫 `scripts/ci/check-public-paths.py` 负责检查路径和文件这两条规则。
+
+## 修订（2026-12-22）：aster_forge_auth 的 feature 按产品选择的组合划分
+
+#692（2026-12-12）把 `aster_forge_auth` 的 feature 改成产品实际会选择的组合：`tokens`、`credentials`、`verification` 和 `flows` 并入 `accounts`，并新增 `invitations`。当前 feature 为 `password`、`accounts`、`mfa`、`external`、`invitations`、`migrations`（另有测试专用 feature）。规则 6 原先拿 `tokens`、`flows`、`verification` 当 auth 领域 feature 示例的写法因此不再成立。
+
+- **原因。** 没有哪个产品只开这四个 feature 中的一个，单独开启也找不到调用方；把账号内核相关的模块合在一个 feature 里，产品只需选择自己真正要用的能力。
+- **正文中被取代的部分。** 规则 6 的示例改为当前 feature：`accounts` 同时控制账号内核的公开模块（`accounts`、`browser`、`cookies`、`sessions`、`sign_in`、`tokens`、`verification`、`flows`，并带上 `password` 以构建 `credentials`）；`mfa`、`external` 各自控制同名模块；`password` 只构建 `credentials::PasswordHashRuntime`。模块名不变，但领域模块和 feature 不再一一对应。
 
 ## 背景
 
@@ -78,7 +86,7 @@ Forge crate 的每个公开项**只有一条公开路径**。crate 要么通过�
 
 ### 6. feature 名跟着领域走
 
-控制某个领域模块的 feature，用这个模块的名字（`aster_forge_auth` 的 `tokens`、`flows`、`mfa`、`verification`）。只为被另一个 feature 带上而存在、从没有人单独开启的 feature，并入那个 feature。只用于测试的 feature 以 `-tests` 结尾，或者就叫 `test-support`。crate 的 `default` feature 为空，除非有 RFC 另行规定（RFC 0003 的 `redis-rustls` 就是这种情况）。
+控制某个领域模块的 feature，用这个模块的名字（`aster_forge_auth` 的 `mfa`、`external`；`accounts` 是账号内核的 feature，覆盖 `accounts`、`sessions`、`sign_in`、`tokens`、`verification`、`flows` 等模块，见「修订（2026-12-22）」）。只为被另一个 feature 带上而存在、从没有人单独开启的 feature，并入那个 feature。只用于测试的 feature 以 `-tests` 结尾，或者就叫 `test-support`。crate 的 `default` feature 为空，除非有 RFC 另行规定（RFC 0003 的 `redis-rustls` 就是这种情况）。
 
 ## 落实
 
