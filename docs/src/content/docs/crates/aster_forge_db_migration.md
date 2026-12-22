@@ -217,7 +217,7 @@ fn refusals<'a>(
 - `Assembly(ForgeMigrationsAssemblyError)`：集合组装错误（`DuplicateDomain`、`InvalidEntryName`、`DuplicateEntry`），在访问数据库之前返回。
 - `UnknownHistory(UnknownForgeMigrations { unknown })`：见上表。
 - `History(DriverError)`：读取历史失败。
-- `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（MySQL 的 `GET_LOCK` 等满 `mysql_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。
+- `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（PostgreSQL 的 advisory lock 轮询与 MySQL 的 `GET_LOCK` 都等满 `lock_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。
 - `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::without_postgres_transaction()` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
 - `Schema(SchemaCheckError)`：表结构校验发现缺口（例如迁移后被手工删掉的列），或读不了 catalog。
 - `UnknownUpgradeFloor(UpgradeFloor)` / `BelowUpgradeFloor(UpgradeFloor)`：见产品规则 6。
@@ -410,7 +410,7 @@ aster_forge_db_migration::with_migration_lock(writer_db, &options, |connection| 
 .await?;
 ```
 
-PostgreSQL 使用私有单连接 pool 的 session advisory lock。等待时通过 `pg_try_advisory_lock` 每 25ms 重试，每次语句都在 autocommit 下结束，不在等待事务内保留 snapshot，避免与另一个实例的 `CREATE INDEX CONCURRENTLY` 形成等待环。session 锁与相同 key 的旧 transaction advisory lock 互斥，保留跨版本锁域。
+PostgreSQL 使用私有单连接 pool 的 session advisory lock。等待时通过 `pg_try_advisory_lock` 每 25ms 重试，最多等满 `lock_timeout_seconds`，超时返回 `MigrationLockError::Timeout`；每次语句都在 autocommit 下结束，不在等待事务内保留 snapshot，避免与另一个实例的 `CREATE INDEX CONCURRENTLY` 形成等待环。session 锁与相同 key 的旧 transaction advisory lock 互斥，保留跨版本锁域。
 
 默认 PostgreSQL callback 仍在事务内执行，失败时回滚。如果 migrator 包含并发建索引或需要每批独立提交的回填，显式关闭外层事务：
 
@@ -430,10 +430,10 @@ let options = aster_forge_db_migration::MigrationLockOptions::new(
     "aster_product:database_migrations",
 )
 .with_postgres_advisory_key(EXISTING_PRODUCT_LOCK_KEY)
-.with_mysql_timeout_seconds(300);
+.with_lock_timeout_seconds(300);
 ```
 
-MySQL namespace 必须为 1 到 64 字节且不得包含 NUL。timeout 必须能转换为有符号 64 位整数。非法配置在访问数据库前返回 `MigrationLockError::InvalidOptions(MigrationLockOptionsProblem)`（`NamespaceLength`、`NamespaceContainsNul`、`MysqlTimeoutOutOfRange`）。
+MySQL namespace 必须为 1 到 64 字节且不得包含 NUL。timeout 必须能转换为有符号 64 位整数。非法配置在访问数据库前返回 `MigrationLockError::InvalidOptions(MigrationLockOptionsProblem)`（`NamespaceLength`、`NamespaceContainsNul`、`LockTimeoutOutOfRange`）。
 
 ## Schema helper
 

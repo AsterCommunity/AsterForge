@@ -228,6 +228,11 @@ pub(super) fn require_url<'a>(value: Option<&'a str>, field: &'static str) -> Re
 }
 
 /// Parses the configured endpoint `field`: an absolute `http` or `https` URL.
+///
+/// Private and loopback hosts are deliberately allowed: the endpoint is operator configuration,
+/// and a private deployment may run its identity provider inside its network. Redirects are
+/// never followed, responses stay bounded and timeouts apply; isolation is the deployment's
+/// egress policy.
 pub(super) fn validate_url(value: &str, field: &'static str) -> Result<Url> {
     let parsed = Url::parse(value).map_err(|error| {
         ExternalAuthError::invalid(field, ExternalAuthFieldProblem::NotUrl(error.into()))

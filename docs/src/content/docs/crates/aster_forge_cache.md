@@ -276,13 +276,15 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 | `RedisCircuitClosed` | circuit 打开后（含冷却期结束后的探测）第一次成功，每次故障恢复只记一次 | info |
 | `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都计数 | 每个 operation 一次故障记一次 warn，重复记 debug，该 operation 再次成功记 info |
 | `StartedOnLocalFallback` | `FallbackToMemory` 下启动时 Redis 不可用，Redis cache 在本地 fallback 上启动（circuit 打开）；Redis 回来时照常记 `RedisCircuitClosed` | warn |
+| `GroupDeletesCollapsed` | Redis 没确认的组删除超过 1,024 个 key，收拢成它们根组的失效（见「缓存组」） | 该次故障首次 warn，重复 debug，追上后 info |
+| `ByteDeletesEvicted` | Redis 没确认的字节键删除超过 1,024 个 key，最旧的 key 被逐出（该 key 的陈旧窗口回退为它的 Redis TTL，见「Redis fallback」的字节键补删） | 该次故障首次 warn，重复 debug |
 | `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`（Redis 没应答）、`RedisUnfit`（Redis 应答但没通过推迟的检查，acquire 走了 fallback）、`FallbackUsed`、`CapacityExhausted { source }`；推迟的检查：`ChecksDeferred`（启动时推迟，一次）、`LateChecksFailed`（Redis 应答但检查没过，每次检查都计） | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info；推迟记 warn，检查失败每段记一次 error，检查通过记 info |
 
 选中的 backend 记一条 INFO `cache backend selected`：Redis 带 `endpoint_host`（只有主机名，不带凭据、端口、路径和查询），memory 带 `default_ttl_ms`。每次读取在 TRACE 级记 `operation`、`hit`、`source`（`redis`、`local_fallback` 或 `memory`），从不记录 key。
 
 circuit 有三个状态：关闭、打开（冷却期内跳过 Redis）、探测（冷却期结束，操作重新访问 Redis，成功才算关闭）。之前冷却期结束时直接清空状态，之后的成功就找不到"打开"，恢复既没记日志也没计数；现在恢复一定记一次。每次打开开始一个新的 epoch：在打开之前发出的请求，其成功回答照常返回给调用方，但不能关闭新打开的 circuit，冷却期因此不会被一个迟到的旧回答提前结束。
 
-`aster_forge_metrics::CacheClientMetrics`（`cache` feature）把这些事件记到 `aster.cache.*`：`aster.cache.redis.circuit.transitions{state, reason}`、`aster.cache.redis.command.failures{operation}`、`aster.cache.startup.fallbacks`、`aster.cache.gcra.events{event, source}`。`CacheMetrics::disabled()` 什么都不记。
+`aster_forge_metrics::CacheClientMetrics`（`cache` feature）把这些事件记到 `aster.cache.*`：`aster.cache.redis.circuit.transitions{state, reason}`、`aster.cache.redis.command.failures{operation}`、`aster.cache.startup.fallbacks`、`aster.cache.group.delete.collapses`、`aster.cache.byte.delete.evictions`、`aster.cache.gcra.events{event, source}`。`CacheMetrics::disabled()` 什么都不记。
 
 ## 缓存组（#451）
 
@@ -352,6 +354,16 @@ Redis backend 有健康检查和 fallback circuit。fallback circuit 只对可�
 - 是否把 fallback 状态暴露到 metrics 或 admin overview。
 
 Forge 只负责后端机制，不负责产品可用性策略。
+
+### Redis 没确认的字节键删除（#923、#927、#928）
+
+`delete`、`delete_many` 以及 `take_bytes` 里 Redis 的 pop 没落到 Redis（连接失败、超时或命令错误）时，这个删除会留在本实例的待补删表里：
+
+- 补删成功之前不读这个 key 的 Redis 值（`get_bytes` / `take_bytes` 只看本地影子），避免读出本该被删除的旧值。
+- 本实例下一次字节操作（`get_bytes`、`take_bytes`、`delete`、`delete_many`）开始前先重放待补删的 `DEL`；重放幂等，成功后从表里清掉。
+- 同键的成功写比保留的删除更新：`set_bytes`、返回 `Claimed` 的 `set_bytes_if_absent`，以及成功写入计数的 `increment` 都会取消该 key 的待补删，否则下一次重放的 `DEL` 会落在写之后、把产品显式写的值藏掉。`increment` 被 Redis 拒绝（null 回复、没有写入）时待补删仍然有效。
+- 表按 1,024 个 key 封顶，超过时逐出最旧的 key，记一次 `CacheEvent::ByteDeletesEvicted`（`aster.cache.byte.delete.evictions`）和一次边沿 warn；被逐出的 key 的陈旧窗口回退为它的 Redis TTL，不会无限期遮挡。
+- 其他实例在本实例补删之前仍可能从 Redis 读到旧值，最长到该 key 的 Redis TTL。
 
 ## 健康检查
 

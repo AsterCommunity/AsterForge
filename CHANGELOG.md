@@ -2509,6 +2509,31 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`aster_forge_webdav` adapters have one symmetric surface and PROPFIND depth policy
+  (breaking)** — the Actix-only convenience wrappers that duplicated transport-neutral calls are
+  removed: `gate_request_method`, `converted_headers`, `plan_http_conditionals`,
+  `capability_error_response`, `method_gate_error_response` and `conditional_plan_error_response`
+  (call `wire::response` / `methods::conditional` and pass the result to `into_response`;
+  `converted_headers` becomes `convert_header_map`). `protocol_error_response` on Actix now
+  takes `&DavProtocolError`, as Axum already did. Both adapters now also expose
+  `ensure_empty_body` and `collect_bounded_body`, and both `DavPreparedBody` types have `xml()` and
+  `bytes()`. `PROPFIND Depth: infinity` is governed by `DavPropfindDepthPolicy::{FiniteOnly,
+  AllowInfinity}`: `parse_propfind_depth`, `DavRequestHead::parse_known_method` and the adapters'
+  `request_head` take the policy, and `FiniteOnly` refuses `Depth: infinity` or an absent `Depth`
+  with the new `DavProtocolErrorKind::PropfindFiniteDepth` (403 `DAV:propfind-finite-depth` XML
+  via `protocol_error_response`). Product adoption: replace removed wrappers with their neutral
+  counterparts composed with `into_response`, borrow the error in `protocol_error_response`, and
+  pass the product's `DavPropfindDepthPolicy` to `request_head`/`parse_known_method` (add the
+  `PropfindFiniteDepth` arm to exhaustive `DavProtocolErrorKind` matches).
+- **The migration lock timeout is backend-neutral and bounds the PostgreSQL wait
+  (`aster_forge_db_migration`, breaking)** — `MigrationLockOptions` renames
+  `with_mysql_timeout_seconds` to `with_lock_timeout_seconds` and `mysql_timeout_seconds` to
+  `lock_timeout_seconds` (default 300 seconds), and `MigrationLockOptionsProblem::MysqlTimeoutOutOfRange`
+  becomes `LockTimeoutOutOfRange`. PostgreSQL's advisory-lock poll now waits up to the same
+  timeout and returns `MigrationLockError::Timeout` instead of polling forever; MySQL and SQLite
+  behave as before. Product adoption: replace the old builder/getter names and the renamed
+  problem variant (`AsterDrive` calls `.with_mysql_timeout_seconds(...)` and `AsterYggdrasil`'s
+  coordination test asserts `mysql_timeout_seconds()`).
 - **Runtime lease renewal errors retry before the local deadline (`aster_forge_runtime`, #899)** —
   a failed `store.renew()` (a guarded transaction holding the lease row until a lock timeout or
   deadlock, a dropped connection) no longer cancels the leased workload on the first error. The
@@ -8779,6 +8804,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **Redis byte-key deletes that did not land are replayed instead of resurfacing stale values
+  (`aster_forge_cache`, #923, #927, #928)** — a `delete` / `delete_many` whose `DEL` Redis did
+  not confirm, and a `take_bytes` whose pop did not land, are kept (bounded at 1,024 keys) and
+  replayed before this instance's next byte-key operation; until the replay lands, `get_bytes` /
+  `take_bytes` for that key read only the local shadow. A successful write of the same key
+  (`set_bytes`, a claimed `set_bytes_if_absent`, or an `increment` that wrote a value) cancels
+  the kept delete so the replay cannot land after it and hide the newer write; an `increment`
+  Redis rejected (a null reply, nothing written) leaves the kept delete in place. Past the bound
+  the oldest key is evicted, `CacheEvent::ByteDeletesEvicted` is counted (metric
+  `aster.cache.byte.delete.evictions`), and the evicted key's staleness window falls back to its
+  Redis TTL; other instances can still read an old value until that TTL expires. The cache
+  crate page documents the mechanism.
 - **Overflowing `u64` data points no longer stop the whole OTLP export (`aster_forge_metrics`,
   #905)** — one `u64` sum data point above `i64::MAX` made the exporter fail the entire
   snapshot with `MetricError::InvalidValue`; a cumulative counter never drops back below that

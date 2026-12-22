@@ -12,7 +12,7 @@ use super::value::{ConfigSensitivity, present_config_value};
 /// One stored system configuration row: what `SystemConfigStore` (feature `store`) reads and
 /// writes, what the runtime caches hold, and what admin APIs present. Products build it directly
 /// in test fixtures; it is not the table's entity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SystemConfigEntry {
     /// Stable row id.
     pub id: i64,
@@ -75,6 +75,34 @@ pub struct PresentedSystemConfig {
     pub updated_at: DateTime<Utc>,
     /// Optional actor user id.
     pub updated_by: Option<i64>,
+}
+
+impl std::fmt::Debug for SystemConfigEntry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A settings type that holds a secret writes its `Debug` by hand (R4): a sensitive row
+        // holds its value in plain text unless it is sealed, so it is never printed.
+        let value = if self.is_sensitive {
+            "<redacted>"
+        } else {
+            self.value.as_str()
+        };
+        formatter
+            .debug_struct("SystemConfigEntry")
+            .field("id", &self.id)
+            .field("key", &self.key)
+            .field("value", &value)
+            .field("value_type", &self.value_type)
+            .field("requires_restart", &self.requires_restart)
+            .field("is_sensitive", &self.is_sensitive)
+            .field("source", &self.source)
+            .field("visibility", &self.visibility)
+            .field("category", &self.category)
+            .field("description", &self.description)
+            .field("namespace", &self.namespace)
+            .field("updated_at", &self.updated_at)
+            .field("updated_by", &self.updated_by)
+            .finish()
+    }
 }
 
 impl SystemConfigEntry {

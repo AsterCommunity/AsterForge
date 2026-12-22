@@ -461,6 +461,8 @@ impl AuditWriter {
         let record = AuditRecord::accepted(request, created_at);
         let truncated = !record.truncated().is_empty();
         let result = self.writer.record(record).await;
+        // Full and NotRunning refuse the record before the writer takes it: nothing truncated
+        // was stored or retained, so counting them would report truncations that never happened.
         if truncated
             && !matches!(
                 result,

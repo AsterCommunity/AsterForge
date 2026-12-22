@@ -42,6 +42,8 @@ where
     // snapshot while waiting. CONCURRENTLY may wait for that snapshot, forming
     // a cycle with the lock holder. Each try statement ends its transaction.
     let mut wait = LockWait::start(DbBackend::Postgres);
+    let timeout = std::time::Duration::from_secs(options.lock_timeout_seconds());
+    let started = std::time::Instant::now();
     loop {
         let row = dedicated
             .query_one_raw(Statement::from_sql_and_values(
@@ -67,6 +69,11 @@ where
             break;
         }
         wait.held_elsewhere();
+        if started.elapsed() >= timeout {
+            // Close the private pool: this session never took the lock, and the wait is over.
+            close_session(dedicated).await;
+            return Err(MigrationLockError::Timeout);
+        }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     wait.acquired();
@@ -79,6 +86,11 @@ where
     };
     // Explicit close releases the session lock on success/error. Cancellation
     // drops the private pool as well; this session never returns to the writer pool.
+    close_session(dedicated).await;
+    result
+}
+
+async fn close_session(dedicated: DatabaseConnection) {
     if let Err(close_error) = dedicated.close().await {
         let close_error = DriverError::new(DriverStage::Close, close_error);
         aster_forge_logging::warn!(
@@ -87,5 +99,4 @@ where
             "failed to close dedicated PostgreSQL migration connection"
         );
     }
-    result
 }

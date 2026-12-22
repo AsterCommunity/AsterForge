@@ -12,15 +12,16 @@ use aster_forge_webdav::{
         DavRequestResource, DavResolve, DavResolveError, DavResourceKind, DavTarget,
     },
     wire::headers::{
-        DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, Depth, IfConditionSense,
-        IfHeader, IfStateCondition, destination_relative_path, enforce_if_header, parse_copy_depth,
-        parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite,
+        DavIfEvaluationError, DavOverwrite, DavPropfindDepthPolicy, DavProtocolErrorKind, Depth,
+        IfConditionSense, IfHeader, IfStateCondition, destination_relative_path, enforce_if_header,
+        parse_copy_depth, parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite,
         parse_propfind_depth,
     },
     wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
+    wire::response::{DavResponseBody, protocol_error_response},
 };
 use http::header::{HeaderMap, HeaderName, HeaderValue};
-use http::{Method, Uri};
+use http::{Method, StatusCode, Uri};
 
 fn origin(text: &str) -> DavRequestOrigin {
     text.parse().expect("origin")
@@ -57,8 +58,13 @@ fn request_target(path: &str) -> DavRequestHead {
         .expect("origin");
     let uri: Uri = format!("/webdav{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
-    DavRequestHead::parse_known_method(DavMethod::Put, &target, &HeaderMap::new())
-        .expect("request head")
+    DavRequestHead::parse_known_method(
+        DavMethod::Put,
+        &target,
+        &HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head")
 }
 
 /// Evaluates `if_header` as the `If` header of the request `head`.
@@ -292,10 +298,32 @@ fn advertised_methods_are_exactly_the_methods_recognized_by_the_protocol_layer()
 
 #[test]
 fn depth_rules_remain_method_specific() {
+    let allow = DavPropfindDepthPolicy::AllowInfinity;
+    let finite = DavPropfindDepthPolicy::FiniteOnly;
     assert_eq!(
-        parse_propfind_depth(&HeaderMap::new()).expect("default depth"),
+        parse_propfind_depth(&HeaderMap::new(), allow).expect("default depth when allowed"),
         Depth::Infinity
     );
+    assert_eq!(
+        parse_propfind_depth(&headers("Depth", "1"), finite).expect("finite depth"),
+        Depth::One
+    );
+    for request_headers in [HeaderMap::new(), headers("Depth", "infinity")] {
+        let refused = parse_propfind_depth(&request_headers, finite)
+            .expect_err("finite-only refuses infinity and an absent Depth");
+        assert_eq!(refused.kind(), DavProtocolErrorKind::PropfindFiniteDepth);
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let response = protocol_error_response(&refused);
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+        let DavResponseBody::Bytes(body) = response.body else {
+            panic!("finite-depth response carries the XML precondition element");
+        };
+        assert!(
+            String::from_utf8_lossy(&body).contains("propfind-finite-depth"),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+    }
     assert_eq!(
         parse_copy_depth(&headers("Depth", "0")).expect("copy depth zero"),
         Depth::Zero
@@ -313,19 +341,21 @@ fn depth_rules_remain_method_specific() {
 
 #[test]
 fn depth_values_are_case_insensitive_but_not_whitespace_tolerant() {
+    let allow = DavPropfindDepthPolicy::AllowInfinity;
+    let finite = DavPropfindDepthPolicy::FiniteOnly;
     assert_eq!(
-        parse_propfind_depth(&headers("Depth", "Infinity")).expect("case-insensitive depth"),
+        parse_propfind_depth(&headers("Depth", "Infinity"), allow).expect("case-insensitive depth"),
         Depth::Infinity
     );
-    assert!(parse_propfind_depth(&headers("Depth", "")).is_err());
-    assert!(parse_propfind_depth(&headers("Depth", " infinity ")).is_err());
+    assert!(parse_propfind_depth(&headers("Depth", ""), finite).is_err());
+    assert!(parse_propfind_depth(&headers("Depth", " infinity "), finite).is_err());
 
     let mut non_utf8 = HeaderMap::new();
     non_utf8.insert(
         HeaderName::from_static("depth"),
         HeaderValue::from_bytes(&[0xff]).expect("test header value"),
     );
-    assert!(parse_propfind_depth(&non_utf8).is_err());
+    assert!(parse_propfind_depth(&non_utf8, finite).is_err());
 }
 
 #[test]
@@ -756,8 +786,13 @@ fn request_head_parses_method_specific_contract() {
         .expect("origin");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin)
         .expect("COPY request target should parse");
-    let request = DavRequestHead::parse_known_method(method, &target, &request_headers)
-        .expect("COPY request head should parse");
+    let request = DavRequestHead::parse_known_method(
+        method,
+        &target,
+        &request_headers,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("COPY request head should parse");
 
     assert_eq!(request.target().as_str(), "/source.txt");
     assert_eq!(request.origin.to_string(), "https://dav.example");
@@ -781,8 +816,13 @@ fn a_request_head_keeps_no_credentials() {
     let mut request_headers = headers("Authorization", "Basic c2VjcmV0");
     request_headers.insert("Cookie", HeaderValue::from_static("session=secret"));
     request_headers.insert("Timeout", HeaderValue::from_static("Second-60"));
-    let head = DavRequestHead::parse_known_method(DavMethod::Lock, &target, &request_headers)
-        .expect("request head");
+    let head = DavRequestHead::parse_known_method(
+        DavMethod::Lock,
+        &target,
+        &request_headers,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     let shown = format!("{head:?}");
     assert!(!shown.contains("c2VjcmV0"), "{shown}");
     assert!(!shown.contains("session=secret"), "{shown}");
@@ -810,16 +850,25 @@ fn request_head_exercises_every_method_specific_depth_parser() {
                 HeaderValue::from_static("/webdav/destination"),
             );
         }
-        let request = DavRequestHead::parse_known_method(method, &target, &request_headers)
-            .unwrap_or_else(|error| panic!("{method:?} depth should parse: {error}"));
+        let request = DavRequestHead::parse_known_method(
+            method,
+            &target,
+            &request_headers,
+            aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .unwrap_or_else(|error| panic!("{method:?} depth should parse: {error}"));
         assert_eq!(request.depth, Some(expected), "method {method:?}");
     }
 
     // RFC 4918 §9.10.2: "A server MUST ignore the Depth header on a LOCK refresh", and only the
     // body says whether a LOCK is one, so the head leaves a LOCK's Depth to the LOCK runner.
-    let request =
-        DavRequestHead::parse_known_method(DavMethod::Lock, &target, &headers("Depth", "1"))
-            .expect("a LOCK head parses whatever its Depth");
+    let request = DavRequestHead::parse_known_method(
+        DavMethod::Lock,
+        &target,
+        &headers("Depth", "1"),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("a LOCK head parses whatever its Depth");
     assert_eq!(request.depth, None);
 }
 
@@ -851,8 +900,13 @@ fn request_head_accepts_a_root_mount() {
             .expect("origin"),
     )
     .expect("root-mounted WebDAV should accept descendant paths");
-    let request = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
-        .expect("root-mounted WebDAV should accept descendant paths");
+    let request = DavRequestHead::parse_known_method(
+        DavMethod::Get,
+        &target,
+        &HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("root-mounted WebDAV should accept descendant paths");
     assert_eq!(request.target().as_str(), "/folder/source.txt");
 }
 
@@ -866,7 +920,12 @@ fn request_target_mount_boundary_is_reused_for_destination_validation() {
         .expect("request target should parse");
     let request_headers = headers("Destination", "/other/destination.txt");
 
-    let error = DavRequestHead::parse_known_method(DavMethod::Move, &target, &request_headers)
-        .expect_err("Destination must use the request target mount boundary");
+    let error = DavRequestHead::parse_known_method(
+        DavMethod::Move,
+        &target,
+        &request_headers,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect_err("Destination must use the request target mount boundary");
     assert_eq!(error.message(), "Destination must stay under WebDAV prefix");
 }

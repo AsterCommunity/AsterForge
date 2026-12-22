@@ -59,7 +59,7 @@ async fn assert_same_namespace_serializes(database: &DatabaseConnection, namespa
     let active = Arc::new(AtomicUsize::new(0));
     let max_active = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
-    let options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(10);
+    let options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(10);
 
     let spawn_runner = || {
         let database = database.clone();
@@ -95,7 +95,7 @@ async fn assert_same_namespace_serializes(database: &DatabaseConnection, namespa
 }
 
 async fn assert_callback_error_releases_lock(database: &DatabaseConnection, namespace: &str) {
-    let options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(2);
+    let options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(2);
     let error = with_migration_lock(database, &options, |_connection| {
         Box::pin(async { Err::<(), _>(DbErr::Custom("expected migration error".to_string())) })
     })
@@ -128,7 +128,7 @@ async fn assert_different_namespaces_can_overlap(
         let database = database.clone();
         let entered = entered.clone();
         tokio::spawn(async move {
-            let options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(5);
+            let options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(5);
             with_migration_lock(&database, &options, |_connection| {
                 Box::pin(async move {
                     entered.wait().await;
@@ -159,7 +159,7 @@ async fn assert_lock_wait_is_announced_once(
 ) {
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Notify::new());
-    let options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(10);
+    let options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(10);
     let holder_database = holder.clone();
     let holder_options = options.clone();
     let holder_entered = entered.clone();
@@ -235,11 +235,11 @@ async fn assert_lock_wait_is_announced_once(
     );
 }
 
-async fn assert_mysql_lock_timeout(database: &DatabaseConnection, namespace: &str) {
+async fn assert_lock_timeout(database: &DatabaseConnection, namespace: &str) {
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Notify::new());
     let holder_database = database.clone();
-    let holder_options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(5);
+    let holder_options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(5);
     let holder_entered = entered.clone();
     let holder_release = release.clone();
     let holder = tokio::spawn(async move {
@@ -254,13 +254,22 @@ async fn assert_mysql_lock_timeout(database: &DatabaseConnection, namespace: &st
     });
 
     entered.wait().await;
-    let timeout_options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(0);
-    let error = with_migration_lock(database, &timeout_options, |_connection| {
-        Box::pin(async { Ok(()) })
-    })
+    let timeout_options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(1);
+    let started = std::time::Instant::now();
+    let error = tokio::time::timeout(
+        Duration::from_secs(5),
+        with_migration_lock(database, &timeout_options, |_connection| {
+            Box::pin(async { Ok(()) })
+        }),
+    )
     .await
+    .expect("a held migration lock must time out instead of waiting forever")
     .unwrap_err();
     assert!(matches!(error, MigrationLockError::Timeout), "{error:?}");
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "the wait must last for the configured timeout"
+    );
     assert_eq!(
         error.to_string(),
         "another instance held the migration lock for the whole wait"
@@ -274,7 +283,7 @@ async fn assert_mysql_callback_uses_lock_owning_session(
     database: &DatabaseConnection,
     namespace: &str,
 ) {
-    let options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(2);
+    let options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(2);
     let namespace = namespace.to_owned();
     with_migration_lock(database, &options, |connection| {
         Box::pin(async move {
@@ -305,7 +314,7 @@ async fn assert_mysql_callback_uses_lock_owning_session(
 async fn assert_mysql_ddl_is_not_rolled_back(database: &DatabaseConnection, namespace: &str) {
     let table_name = format!("migration_lock_ddl_{}", std::process::id());
     let create_table_name = table_name.clone();
-    let options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(2);
+    let options = MigrationLockOptions::new(namespace).with_lock_timeout_seconds(2);
     let error = with_migration_lock(database, &options, |connection| {
         Box::pin(async move {
             connection
@@ -426,6 +435,7 @@ async fn postgres_serializes_migrations_and_releases_after_error() {
     )
     .await;
     assert_callback_error_releases_lock(&database, "forge:postgres:error-release").await;
+    assert_lock_timeout(&database, "forge:postgres:timeout").await;
 
     database.close().await.unwrap();
     test_database.cleanup().await;
@@ -449,7 +459,7 @@ async fn mysql_serializes_migrations_and_releases_after_error() {
         "forge:mysql:independent-b",
     )
     .await;
-    assert_mysql_lock_timeout(&database, "forge:mysql:timeout").await;
+    assert_lock_timeout(&database, "forge:mysql:timeout").await;
     assert_mysql_callback_uses_lock_owning_session(&database, "forge:mysql:session").await;
     assert_mysql_ddl_is_not_rolled_back(&database, "forge:mysql:ddl").await;
     assert_callback_error_releases_lock(&database, "forge:mysql:error-release").await;

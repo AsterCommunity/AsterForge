@@ -1,8 +1,9 @@
-use sea_orm_migration::sea_orm::DatabaseBackend;
+use sea_orm_migration::sea_orm::{DatabaseBackend, DbErr};
 
 use super::sql::Nulls;
 use super::{
     ByteLimit, DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, OversizedValue,
+    preserve_import_error,
 };
 
 const CASE_INSENSITIVE: [DatabaseBackend; 2] = [DatabaseBackend::Sqlite, DatabaseBackend::MySql];
@@ -23,6 +24,25 @@ fn import() -> LegacyImport {
                 },
             },
         ])
+}
+
+#[test]
+fn a_failed_rollback_keeps_the_import_error() {
+    let error = LegacyImportError::Incomplete {
+        legacy_table: "legacy_things".to_string(),
+        target: "aster_forge_things",
+        missing: 3,
+    };
+    let preserved = preserve_import_error(
+        error,
+        Some(DbErr::Custom(
+            "rollback failed after the connection dropped".to_string(),
+        )),
+    );
+    assert!(
+        matches!(preserved, LegacyImportError::Incomplete { missing: 3, .. }),
+        "the import's check error must win over the rollback error: {preserved:?}"
+    );
 }
 
 #[test]

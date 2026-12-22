@@ -19,7 +19,7 @@ mod mysql;
 #[cfg(feature = "postgres")]
 mod postgres;
 
-const DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS: u64 = 300;
+const DEFAULT_LOCK_TIMEOUT_SECONDS: u64 = 300;
 const MYSQL_LOCK_NAME_MAX_BYTES: usize = 64;
 
 /// Boxed migration callback future tied to the coordinated database connection.
@@ -41,10 +41,11 @@ pub enum MigrationLockError {
         /// The connection's backend.
         backend: DbBackend,
     },
-    /// Another instance held the migration lock for the whole wait: `MySQL`'s `GET_LOCK` for
-    /// [`MigrationLockOptions::mysql_timeout_seconds`], or `SQLite`'s `BEGIN IMMEDIATE` (the
-    /// database write lock is the migration lock there) for the connection's busy timeout.
-    /// Nothing was migrated; starting again after the other instance finished succeeds.
+    /// Another instance held the migration lock for the whole wait: `PostgreSQL`'s advisory
+    /// lock and `MySQL`'s `GET_LOCK` for [`MigrationLockOptions::lock_timeout_seconds`], or
+    /// `SQLite`'s `BEGIN IMMEDIATE` (the database write lock is the migration lock there) for
+    /// the connection's busy timeout. Nothing was migrated; starting again after the other
+    /// instance finished succeeds.
     #[error("another instance held the migration lock for the whole wait")]
     Timeout,
     /// `MySQL`'s `RELEASE_LOCK` found the lock not held by the migration session.
@@ -86,8 +87,8 @@ pub enum MigrationLockOptionsProblem {
     NamespaceLength,
     /// The namespace contains a NUL byte.
     NamespaceContainsNul,
-    /// The `MySQL` lock timeout does not fit a signed 64-bit integer.
-    MysqlTimeoutOutOfRange,
+    /// The lock timeout does not fit `MySQL`'s signed 64-bit `GET_LOCK` argument.
+    LockTimeoutOutOfRange,
 }
 
 impl std::fmt::Display for MigrationLockOptionsProblem {
@@ -100,8 +101,8 @@ impl std::fmt::Display for MigrationLockOptionsProblem {
             Self::NamespaceContainsNul => {
                 formatter.write_str("the namespace must not contain NUL bytes")
             }
-            Self::MysqlTimeoutOutOfRange => {
-                formatter.write_str("the MySQL lock timeout exceeds the signed 64-bit range")
+            Self::LockTimeoutOutOfRange => {
+                formatter.write_str("the migration lock timeout exceeds the signed 64-bit range")
             }
         }
     }
@@ -146,7 +147,7 @@ pub struct MigrationLockOptions {
     namespace: String,
     postgres_advisory_key: i64,
     postgres_callback: PostgresCallback,
-    mysql_timeout_seconds: u64,
+    lock_timeout_seconds: u64,
     upgrade_floor: Option<UpgradeFloor>,
     existing_install_markers: &'static [&'static str],
     preflight: Option<ProductPreflight>,
@@ -163,7 +164,7 @@ impl MigrationLockOptions {
             postgres_advisory_key: stable_advisory_key(&namespace),
             namespace,
             postgres_callback: PostgresCallback::InTransaction,
-            mysql_timeout_seconds: DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS,
+            lock_timeout_seconds: DEFAULT_LOCK_TIMEOUT_SECONDS,
             upgrade_floor: None,
             existing_install_markers: &[],
             preflight: None,
@@ -190,10 +191,12 @@ impl MigrationLockOptions {
         self
     }
 
-    /// Overrides the `MySQL` named-lock wait timeout in whole seconds.
+    /// Overrides the migration lock wait timeout in whole seconds: `PostgreSQL`'s advisory
+    /// lock poll and `MySQL`'s `GET_LOCK` both wait up to this long before returning
+    /// [`MigrationLockError::Timeout`]. `SQLite` keeps using the connection's busy timeout.
     #[must_use]
-    pub const fn with_mysql_timeout_seconds(mut self, seconds: u64) -> Self {
-        self.mysql_timeout_seconds = seconds;
+    pub const fn with_lock_timeout_seconds(mut self, seconds: u64) -> Self {
+        self.lock_timeout_seconds = seconds;
         self
     }
 
@@ -264,10 +267,10 @@ impl MigrationLockOptions {
         self.postgres_advisory_key
     }
 
-    /// Returns the `MySQL` named-lock wait timeout in seconds.
+    /// Returns the migration lock wait timeout in seconds.
     #[must_use]
-    pub const fn mysql_timeout_seconds(&self) -> u64 {
-        self.mysql_timeout_seconds
+    pub const fn lock_timeout_seconds(&self) -> u64 {
+        self.lock_timeout_seconds
     }
 
     fn validate(&self) -> Result<(), MigrationLockError> {
@@ -276,17 +279,17 @@ impl MigrationLockOptions {
                 MigrationLockOptionsProblem::NamespaceLength
             } else if self.namespace.contains('\0') {
                 MigrationLockOptionsProblem::NamespaceContainsNul
-            } else if self.mysql_timeout().is_none() {
-                MigrationLockOptionsProblem::MysqlTimeoutOutOfRange
+            } else if self.mysql_lock_timeout().is_none() {
+                MigrationLockOptionsProblem::LockTimeoutOutOfRange
             } else {
                 return Ok(());
             };
         Err(MigrationLockError::InvalidOptions(problem))
     }
 
-    /// The `MySQL` lock timeout as the `GET_LOCK` argument; `None` beyond `i64::MAX`.
-    fn mysql_timeout(&self) -> Option<i64> {
-        i64::try_from(self.mysql_timeout_seconds).ok()
+    /// The lock timeout as `MySQL`'s `GET_LOCK` argument; `None` beyond `i64::MAX`.
+    pub(crate) fn mysql_lock_timeout(&self) -> Option<i64> {
+        i64::try_from(self.lock_timeout_seconds).ok()
     }
 }
 
@@ -297,11 +300,12 @@ impl MigrationLockOptions {
 /// directly only to coordinate the migrations yourself; the callback must then run the Forge
 /// migrations first.
 ///
-/// `PostgreSQL` acquires a session advisory lock without opening a waiting transaction;
-/// the callback is transactional unless explicitly disabled in the options. `MySQL`
-/// uses a dedicated session and named lock without a DDL transaction. `SQLite` runs
-/// the callback in a `BEGIN IMMEDIATE` transaction: the database write lock is the
-/// migration lock, and a concurrent starter waits for it up to the busy timeout.
+/// `PostgreSQL` acquires a session advisory lock without opening a waiting transaction, polling
+/// up to [`MigrationLockOptions::lock_timeout_seconds`]; the callback is transactional unless
+/// explicitly disabled in the options. `MySQL` uses a dedicated session and named lock without
+/// a DDL transaction, waiting up to the same timeout. `SQLite` runs the callback in a
+/// `BEGIN IMMEDIATE` transaction: the database write lock is the migration lock, and a
+/// concurrent starter waits for it up to the busy timeout.
 ///
 /// # Errors
 ///
@@ -511,6 +515,11 @@ mod tests {
             Err(MigrationLockError::InvalidOptions(problem)) => Some(problem),
             Err(error) => panic!("expected an options problem, got {error:?}"),
         };
+        assert_eq!(
+            MigrationLockOptions::new("a").lock_timeout_seconds(),
+            300,
+            "the default migration lock wait is 300 seconds"
+        );
         assert_eq!(problem(MigrationLockOptions::new("a")), None);
         assert_eq!(problem(MigrationLockOptions::new("a".repeat(64))), None);
         for namespace in [String::new(), "a".repeat(65)] {
@@ -524,8 +533,8 @@ mod tests {
             Some(MigrationLockOptionsProblem::NamespaceContainsNul)
         );
         assert_eq!(
-            problem(MigrationLockOptions::new("a").with_mysql_timeout_seconds(u64::MAX)),
-            Some(MigrationLockOptionsProblem::MysqlTimeoutOutOfRange)
+            problem(MigrationLockOptions::new("a").with_lock_timeout_seconds(u64::MAX)),
+            Some(MigrationLockOptionsProblem::LockTimeoutOutOfRange)
         );
         assert_eq!(
             MigrationLockError::InvalidOptions(MigrationLockOptionsProblem::NamespaceLength)

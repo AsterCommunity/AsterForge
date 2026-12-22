@@ -4,7 +4,9 @@ use aster_forge_utils::setting::{
 };
 use std::error::Error;
 
-use super::{ConfigReadError, RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry};
+use super::{
+    ConfigReadError, RuntimeConfigChange, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
+};
 use crate::{
     ConfigCoreError,
     system::{CheckedValue, ConfigKey, ConfigSource, ConfigValueType, ConfigVisibility},
@@ -277,6 +279,42 @@ fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
         assert_eq!(std::error::Error::source(&error).unwrap().to_string(), rule);
         assert!(!format!("{error:?}").contains("secret"), "{error:?}");
     }
+}
+
+/// `Debug` never prints a sensitive row's value; the snapshot and runtime cache print through
+/// that `Debug` and stay redacted too.
+#[test]
+fn system_config_entry_debug_redacts_sensitive_values() {
+    let sensitive = SystemConfigEntry {
+        key: "smtp_password".to_string(),
+        value: "hunter2".to_string(),
+        is_sensitive: true,
+        ..hot_config("unused", "unused")
+    };
+    let entry = format!("{sensitive:?}");
+    assert!(!entry.contains("hunter2"), "{entry}");
+    assert!(entry.contains("<redacted>"), "{entry}");
+    assert!(entry.contains("smtp_password"), "{entry}");
+
+    let public = hot_config("site_name", "Aster");
+    let entry = format!("{public:?}");
+    assert!(entry.contains("Aster"), "{entry}");
+
+    let snapshot =
+        SyncConfigSnapshot::<WriteRegistry>::from_configs(vec![sensitive.clone(), public]);
+    let rendered = format!("{snapshot:?}");
+    assert!(!rendered.contains("hunter2"), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    assert!(rendered.contains("Aster"), "{rendered}");
+
+    let runtime = SyncRuntimeConfig::<WriteRegistry>::new();
+    let changes = runtime.replace(vec![sensitive]);
+    let rendered = format!("{runtime:?}");
+    assert!(!rendered.contains("hunter2"), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    let change = format!("{:?}", changes.first().expect("one change"));
+    assert!(!change.contains("hunter2"), "{change}");
+    assert!(change.contains("<redacted>"), "{change}");
 }
 
 mod logging;

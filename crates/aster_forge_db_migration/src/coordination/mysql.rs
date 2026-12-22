@@ -84,9 +84,9 @@ async fn acquire_mysql_lock(
     options: &MigrationLockOptions,
 ) -> Result<(), MigrationLockError> {
     let timeout = options
-        .mysql_timeout()
+        .mysql_lock_timeout()
         .ok_or(MigrationLockError::InvalidOptions(
-            MigrationLockOptionsProblem::MysqlTimeoutOutOfRange,
+            MigrationLockOptionsProblem::LockTimeoutOutOfRange,
         ))?;
     let get_lock = |timeout: i64| {
         mysql_lock_query_result(

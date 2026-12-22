@@ -22,7 +22,9 @@ use aster_forge_webdav::{
         DavSearchCapabilities, DavWriteCapabilities, plan_capabilities,
     },
     discovery::extension::{DavExtensionPackage, DavExtensionSet},
-    methods::conditional::{DavConditionalOutcome, DavConditionalResource},
+    methods::conditional::{
+        DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
+    },
     methods::deltav::{
         DavVersionProperty, DavVersionReportItem, DavVersionTreeRequest, version_tree_response,
     },
@@ -75,6 +77,16 @@ async fn payload_from_chunks(chunks: &[&'static [u8]]) -> web::Payload {
     web::Payload::from_request(&request, &mut payload)
         .await
         .expect("chunked test payload should extract")
+}
+
+fn plan_headers(
+    headers: &actix_web::http::header::HeaderMap,
+    method: DavMethod,
+    resource: DavConditionalResource<'_>,
+) -> Result<DavConditionalPlan, DavConditionalPlanError> {
+    let headers = aster_forge_webdav::transport::actix::convert_header_map(headers)
+        .expect("valid Actix headers should convert");
+    aster_forge_webdav::methods::conditional::plan_http_conditionals(method, &headers, resource)
 }
 
 #[actix_web::test]
@@ -352,7 +364,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         .insert_header(("If-None-Match", "\"etag-a\""))
         .to_http_request();
     assert_eq!(
-        aster_forge_webdav::transport::actix::plan_http_conditionals(
+        plan_headers(
             matching_none_match.headers(),
             DavMethod::Get,
             DavConditionalResource {
@@ -370,7 +382,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         .insert_header(("If-Match", "\"etag-b\""))
         .to_http_request();
     assert_eq!(
-        aster_forge_webdav::transport::actix::plan_http_conditionals(
+        plan_headers(
             mismatching_if_match.headers(),
             DavMethod::Put,
             DavConditionalResource {
@@ -387,7 +399,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
     let malformed_if_match = actix_web::test::TestRequest::default()
         .insert_header(("If-Match", "bare-etag"))
         .to_http_request();
-    let error = aster_forge_webdav::transport::actix::plan_http_conditionals(
+    let error = plan_headers(
         malformed_if_match.headers(),
         DavMethod::Put,
         DavConditionalResource {
@@ -397,11 +409,13 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         },
     )
     .expect_err("malformed If-Match should return a typed error");
-    let response = aster_forge_webdav::transport::actix::conditional_plan_error_response(&error);
+    let response = aster_forge_webdav::transport::actix::into_response(
+        aster_forge_webdav::wire::response::conditional_plan_error_response(&error),
+    );
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     let converted =
-        aster_forge_webdav::transport::actix::converted_headers(malformed_if_match.headers())
+        aster_forge_webdav::transport::actix::convert_header_map(malformed_if_match.headers())
             .expect("valid Actix headers should convert");
     assert_eq!(converted.get("If-Match").expect("If-Match"), "bare-etag");
 }
@@ -418,9 +432,14 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
             .expect("unknown method target should parse");
     assert_eq!(target.target().as_str(), "/folder/file.txt");
     assert!(
-        aster_forge_webdav::transport::actix::request_head(&unknown, "/webdav", Some(&origin))
-            .expect("target should parse")
-            .is_none()
+        aster_forge_webdav::transport::actix::request_head(
+            &unknown,
+            "/webdav",
+            Some(&origin),
+            aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .expect("target should parse")
+        .is_none()
     );
 
     let outside = actix_web::test::TestRequest::default()
@@ -428,8 +447,13 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
         .uri("/outside/file.txt")
         .to_http_request();
     assert!(
-        aster_forge_webdav::transport::actix::request_head(&outside, "/webdav", Some(&origin))
-            .is_err()
+        aster_forge_webdav::transport::actix::request_head(
+            &outside,
+            "/webdav",
+            Some(&origin),
+            aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .is_err()
     );
 }
 
@@ -478,8 +502,11 @@ fn actix_dispatch_gate_uses_snapshot_allow_for_known_and_unknown_methods() {
         .uri("/webdav/file.txt")
         .to_http_request();
     assert_eq!(
-        aster_forge_webdav::transport::actix::gate_request_method(&get, &snapshot)
-            .expect("GET should be allowed"),
+        aster_forge_webdav::wire::response::gate_method(
+            DavMethod::from_name(get.method().as_str()),
+            &snapshot
+        )
+        .expect("GET should be allowed"),
         DavMethod::Get
     );
 
@@ -492,9 +519,14 @@ fn actix_dispatch_gate_uses_snapshot_allow_for_known_and_unknown_methods() {
             .uri("/webdav/file.txt")
             .to_http_request(),
     ] {
-        let error = aster_forge_webdav::transport::actix::gate_request_method(&request, &snapshot)
-            .expect_err("method should be rejected");
-        let response = aster_forge_webdav::transport::actix::method_gate_error_response(&snapshot);
+        let error = aster_forge_webdav::wire::response::gate_method(
+            DavMethod::from_name(request.method().as_str()),
+            &snapshot,
+        )
+        .expect_err("method should be rejected");
+        let response = aster_forge_webdav::transport::actix::into_response(
+            aster_forge_webdav::wire::response::method_not_allowed_response(&snapshot),
+        );
         assert_eq!(
             error,
             aster_forge_webdav::discovery::capability::DavMethodGateError::MethodNotAllowed
@@ -521,7 +553,9 @@ fn actix_capability_adapter_answers_a_refused_declaration_with_500() {
         DavMethodSet::from_methods(&[DavMethod::Get]),
     ))
     .expect_err("GET without OPTIONS is refused");
-    let invalid = aster_forge_webdav::transport::actix::capability_error_response(&invalid);
+    let invalid = aster_forge_webdav::transport::actix::into_response(
+        aster_forge_webdav::wire::response::capability_plan_error_response(&invalid),
+    );
     assert_eq!(invalid.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 

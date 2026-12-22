@@ -455,6 +455,121 @@ async fn the_request_origin_resolves_alike() {
     }
 }
 
+/// The target authority wins over `Host` (RFC 9112 §3.2.2), and two `Host` header lines are
+/// refused with 400 (RFC 9112 §3.2) on both stacks, absolute-form included.
+#[actix_web::test]
+async fn the_origin_prefers_the_target_authority_and_refuses_two_host_headers_alike() {
+    let origins: PublicSiteOrigins =
+        r#"["http://lan.example.com", "http://target.example", "http://evil.example"]"#
+            .parse()
+            .unwrap();
+    let pick = move |origin: &RequestOrigin| {
+        origins
+            .for_request(origin)
+            .map(|origin| origin.as_str().to_owned())
+            .unwrap_or_default()
+    };
+    let (actix_pick, axum_pick) = (pick.clone(), pick);
+    let actix = actix_test::init_service(
+        App::new()
+            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+                trusted(),
+            ))
+            .default_service(web::to(move |origin: web::ReqData<RequestOrigin>| {
+                let picked = actix_pick(&origin);
+                async move { HttpResponse::Ok().body(picked) }
+            })),
+    )
+    .await;
+    let axum = Router::new()
+        .fallback(
+            move |Extension(origin): Extension<RequestOrigin>| async move { axum_pick(&origin) },
+        )
+        .layer(middleware::from_fn_with_state(
+            client_address_config(Scheme::Http),
+            crate::client_ip::axum::client_address,
+        ));
+    let client = Some("203.0.113.9:4000");
+
+    // An absolute-form target whose Host names another origin: the target's authority wins.
+    let parts = Parts {
+        peer: client,
+        headers: &[("host", "evil.example")],
+    };
+    let left = actix_test::call_service(
+        &actix,
+        actix_request(parts)
+            .uri("http://target.example/")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(left.status().as_u16(), 200);
+    assert_eq!(
+        actix_test::read_body(left).await,
+        b"http://target.example".as_slice()
+    );
+    let mut absolute = axum_request(parts);
+    *absolute.uri_mut() = "http://target.example/".parse().unwrap();
+    let right = axum.clone().oneshot(absolute).await.unwrap();
+    assert_eq!(right.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(right.into_body(), 1024).await.unwrap(),
+        b"http://target.example".as_slice()
+    );
+
+    // An absolute-form target with no Host header still names its own authority.
+    let parts = Parts {
+        peer: client,
+        headers: &[],
+    };
+    let left = actix_test::call_service(
+        &actix,
+        actix_request(parts)
+            .uri("http://target.example/")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(left.status().as_u16(), 200);
+    assert_eq!(
+        actix_test::read_body(left).await,
+        b"http://target.example".as_slice()
+    );
+    let mut absolute = axum_request(parts);
+    *absolute.uri_mut() = "http://target.example/".parse().unwrap();
+    let right = axum.clone().oneshot(absolute).await.unwrap();
+    assert_eq!(right.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(right.into_body(), 1024).await.unwrap(),
+        b"http://target.example".as_slice()
+    );
+
+    // Two Host header lines are refused with 400, in origin-form and absolute-form alike.
+    for target in [None, Some("http://target.example/")] {
+        let parts = Parts {
+            peer: client,
+            headers: &[("host", "lan.example.com"), ("host", "evil.example")],
+        };
+        let mut request = actix_request(parts);
+        if let Some(target) = target {
+            request = request.uri(target);
+        }
+        let left = actix_test::try_call_service(&actix, request.to_request())
+            .await
+            .expect_err("actix refuses two Host header lines");
+        assert_eq!(
+            left.as_response_error().status_code().as_u16(),
+            400,
+            "actix {target:?}"
+        );
+        let mut absolute = axum_request(parts);
+        if let Some(target) = target {
+            *absolute.uri_mut() = target.parse().unwrap();
+        }
+        let right = axum.clone().oneshot(absolute).await.unwrap();
+        assert_eq!(right.status(), StatusCode::BAD_REQUEST, "axum {target:?}");
+    }
+}
+
 /// The listener's scheme names the origin on both stacks: on a TLS listener (actix: an app
 /// config that is secure, as `bind_rustls` builds it; axum: `Scheme::Https` in the
 /// configuration) the same origin-form request picks the `https` origin, and an absolute-form

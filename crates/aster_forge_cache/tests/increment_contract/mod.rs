@@ -150,6 +150,8 @@ pub async fn zero_ttl_retains_nothing_on_create(cache: Arc<dyn CacheBackend>, pr
 pub async fn ttl_is_set_on_create_and_never_refreshed(cache: Arc<dyn CacheBackend>, prefix: &str) {
     let key = format!("{prefix}:short");
     assert_eq!(cache.increment(&key, 1, Some(1)).await, Some(1));
+    // moka's expiration clock and Redis's server clock are both real time, and this contract
+    // runs against both: the wait must be real (see `backend/memory/tests.rs`).
     sleep(Duration::from_millis(400)).await;
     assert_eq!(cache.increment(&key, 1, LONG_TTL).await, Some(2));
     assert_eq!(cache.increment(&key, 1, LONG_TTL).await, Some(3));
@@ -174,6 +176,7 @@ pub async fn missing_ttl_uses_the_backend_default(
     let key = format!("{prefix}:default");
     assert_eq!(default_ttl_cache.increment(&key, 1, None).await, Some(1));
     assert_eq!(default_ttl_cache.get_bytes(&key).await, Some(b"1".to_vec()));
+    // Real-time expiry on both backends, as above: the default TTL is one second.
     sleep(Duration::from_millis(1_300)).await;
     assert_eq!(default_ttl_cache.get_bytes(&key).await, None);
     assert_eq!(default_ttl_cache.increment(&key, 1, None).await, Some(1));

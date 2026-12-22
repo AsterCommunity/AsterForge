@@ -1,0 +1,36 @@
+# In-repo declaration of the Codecov configuration this repository reports under.
+#
+# Until now there was no codecov.yml, so Codecov applied its platform defaults;
+# this file states those defaults explicitly so the reported statuses are
+# auditable in-repo, with no behavior change. Forge's coverage run is the
+# weekly / dispatched Rust Full Validation job (`rust-full.yml`), not a
+# per-PR required check (`.github/aster-automation.json` has an empty
+# `readiness.requiredChecks`), so this file documents the baseline rather than
+# a merge-blocking gate.
+#
+# An org-level shared configuration is tracked in aster-automation#57; until
+# that lands, this file stays the local source of truth. Changing the targets
+# or ignore paths below changes what Codecov reports, so do it deliberately.
+codecov:
+  # Platform default (true): statuses are only reported once CI finishes.
+  require_ci_to_pass: true
+
+coverage:
+  status:
+    patch:
+      default:
+        # The platform's current behavior, stated explicitly: the patch status
+        # holds an automatic target (must not fall below the project's existing
+        # coverage), not a fixed percentage. Changing this goes through the
+        # aster-automation#57 org-level sync.
+        target: auto
+    project:
+      default:
+        # Platform default: no fixed percentage; the project status holds the
+        # current baseline instead of an absolute target.
+        target: auto
+
+  # Intentionally empty pending aster-automation#57 org-level sync: adding
+  # paths here would shrink the patch denominator, which is a behavior change
+  # beyond this file's scope.
+  ignore: []

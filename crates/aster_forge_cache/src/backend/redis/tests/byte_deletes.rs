@@ -66,3 +66,39 @@ async fn a_write_after_a_failed_delete_cancels_the_pending_replay() {
         "the replay must not delete the write"
     );
 }
+
+#[tokio::test]
+async fn an_increment_after_a_failed_delete_cancels_the_pending_replay() {
+    // A successful increment is a newer write of the same key: its counter must survive the
+    // replay of an earlier kept delete, which otherwise lands after the write and clears it.
+    let (cache, redis) = cache_with_fake_redis(60);
+    redis.insert("attempts", b"1");
+
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    cache.delete("attempts").await;
+    assert_eq!(cache.increment("attempts", 1, Some(60)).await, Some(2));
+
+    redis.refuse_deletes.store(false, Ordering::SeqCst);
+    // Any later byte operation flushes kept deletes; it must not delete the counter write.
+    assert_eq!(
+        cache.get_bytes("attempts").await,
+        Some(b"2".to_vec()),
+        "the replay must not delete the counter"
+    );
+    assert!(redis.contains_key("attempts"));
+}
+
+#[tokio::test]
+async fn a_rejected_increment_keeps_the_pending_replay() {
+    // A nil reply (a rejected value) wrote nothing, so an older kept delete still applies.
+    let (cache, redis) = cache_with_fake_redis(60);
+    redis.insert("broken", b"not a number");
+
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    cache.delete("broken").await;
+    assert_eq!(cache.increment("broken", 1, Some(60)).await, None);
+
+    redis.refuse_deletes.store(false, Ordering::SeqCst);
+    assert_eq!(cache.get_bytes("broken").await, None);
+    assert!(!redis.contains_key("broken"));
+}

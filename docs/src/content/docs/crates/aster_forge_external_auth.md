@@ -205,6 +205,8 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 产品仍负责注入自己的 User-Agent。`openidconnect` 的默认 reqwest feature 不应重新启用，
 否则会把另一代 HTTP transport 带回完整依赖图。
 
+出站 provider endpoint（issuer、discovery、token、userinfo 等）由管理员配置，`validate_url` 只要求 `http`/`https`，**有意不拒绝私有/回环地址**：私有部署可能把 IdP 放在内网；信任边界是管理员配置面，配合 redirect 全禁、15 秒 timeout 和响应体上限。需要硬隔离时由部署侧网络出口策略负责，而不是拒绝私网地址。
+
 不要在产品仓库保留只重复这些规则的实现。产品常量应直接传给带 `max_len` 等参数的 Forge helper；不要为了注入一个常量建立同名纯转发 helper。
 
 ### Secret 摘要（`TokenHash`）

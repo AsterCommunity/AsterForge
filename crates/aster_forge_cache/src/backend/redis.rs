@@ -538,6 +538,12 @@ where
             // Redis answered, so it is authoritative for the counter: drop any local shadow
             // left from an outage. A nil reply is a rejected value, not an outage.
             Some(value) => {
+                // A successful counter write is newer than any delete of this key still kept:
+                // cancel the replay, or it would land after the write and hide it. A nil reply
+                // wrote nothing, so a kept delete still applies then.
+                if value.is_some() {
+                    self.byte_pending.remove(key.as_bytes());
+                }
                 self.delete_local(key).await;
                 value.as_deref().and_then(crate::parse_counter)
             }

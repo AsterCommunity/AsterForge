@@ -57,8 +57,20 @@ fn origins(request: &Request, configured: Option<&DavRequestOrigin>) -> [Option<
 /// Whether each adapter accepts the request's head (its `Destination` among the rest).
 fn heads(request: &Request, configured: Option<&DavRequestOrigin>) -> [bool; 2] {
     [
-        transport::actix::request_head(&actix(request), "/webdav", configured).is_ok(),
-        transport::axum::request_head(&axum(request), "/webdav", configured).is_ok(),
+        transport::actix::request_head(
+            &actix(request),
+            "/webdav",
+            configured,
+            aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .is_ok(),
+        transport::axum::request_head(
+            &axum(request),
+            "/webdav",
+            configured,
+            aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .is_ok(),
     ]
 }
 
@@ -237,4 +249,104 @@ fn a_response_keeps_its_status_and_every_header_line_on_both() {
         axum.headers().get("lock-token").expect("Lock-Token"),
         "<urn:uuid:a>"
     );
+}
+
+/// PROPFIND Depth policy: `FiniteOnly` refuses `Depth: infinity` and an absent Depth with the
+/// finite-depth precondition on both adapters, while `0`, `1` and `AllowInfinity` serve.
+#[test]
+fn propfind_depth_policy_is_alike_on_both() {
+    use aster_forge_webdav::wire::headers::{DavPropfindDepthPolicy, DavProtocolErrorKind, Depth};
+    const REFUSED: [&[(&str, &str)]; 3] = [&[], &[("Depth", "infinity")], &[("Depth", "Infinity")]];
+    const ALLOWED: [&[(&str, &str)]; 2] = [&[("Depth", "0")], &[("Depth", "1")]];
+    const INFINITE: [&[(&str, &str)]; 2] = [&[], &[("Depth", "infinity")]];
+    let configured = configured();
+    for headers in REFUSED {
+        let request = Request {
+            method: "PROPFIND",
+            uri: "/webdav/",
+            headers,
+        };
+        for (label, error) in [
+            (
+                "actix",
+                transport::actix::request_head(
+                    &actix(&request),
+                    "/webdav",
+                    Some(&configured),
+                    DavPropfindDepthPolicy::FiniteOnly,
+                )
+                .err(),
+            ),
+            (
+                "axum",
+                transport::axum::request_head(
+                    &axum(&request),
+                    "/webdav",
+                    Some(&configured),
+                    DavPropfindDepthPolicy::FiniteOnly,
+                )
+                .err(),
+            ),
+        ] {
+            let error = error.expect("finite-only refuses infinity and an absent Depth");
+            assert_eq!(
+                error.kind(),
+                DavProtocolErrorKind::PropfindFiniteDepth,
+                "{label} {headers:?}"
+            );
+            assert_eq!(error.status(), StatusCode::FORBIDDEN, "{label} {headers:?}");
+        }
+    }
+    for headers in ALLOWED {
+        let request = Request {
+            method: "PROPFIND",
+            uri: "/webdav/",
+            headers,
+        };
+        assert!(
+            transport::actix::request_head(
+                &actix(&request),
+                "/webdav",
+                Some(&configured),
+                DavPropfindDepthPolicy::FiniteOnly
+            )
+            .expect("finite depth is served")
+            .is_some()
+        );
+        assert!(
+            transport::axum::request_head(
+                &axum(&request),
+                "/webdav",
+                Some(&configured),
+                DavPropfindDepthPolicy::FiniteOnly
+            )
+            .expect("finite depth is served")
+            .is_some()
+        );
+    }
+    for headers in INFINITE {
+        let request = Request {
+            method: "PROPFIND",
+            uri: "/webdav/",
+            headers,
+        };
+        let actix = transport::actix::request_head(
+            &actix(&request),
+            "/webdav",
+            Some(&configured),
+            DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .expect("allow-infinity parses")
+        .expect("PROPFIND head");
+        let axum = transport::axum::request_head(
+            &axum(&request),
+            "/webdav",
+            Some(&configured),
+            DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .expect("allow-infinity parses")
+        .expect("PROPFIND head");
+        assert_eq!(actix.depth, Some(Depth::Infinity));
+        assert_eq!(axum.depth, Some(Depth::Infinity));
+    }
 }
