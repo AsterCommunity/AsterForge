@@ -199,21 +199,35 @@ fn expiry_derives_duration_from_absolute_expires_at() {
     );
 }
 
+/// Polls until `key` is gone, within a bounded deadline, so expiry waits observe the
+/// transition instead of sleeping a guessed duration on the real moka clock.
+async fn wait_until_gone(cache: &MemoryCache, key: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if cache.get_bytes(key).await.is_none() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{key} did not expire before the deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn per_entry_ttl_outlives_shorter_default_ttl() {
     let cache = MemoryCache::new(1, crate::CacheMetrics::disabled());
     cache.set_bytes("default", b"default".to_vec(), None).await;
     cache.set_bytes("long", b"long".to_vec(), Some(2)).await;
 
-    // moka's expiration clock is real time, so this test must really wait.
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
-
     // The M1 bug: a builder-level time_to_live evicted "long" at the 1s default even
     // though its per-entry TTL is 2s.
+    wait_until_gone(&cache, "default").await;
     assert_eq!(cache.get_bytes("default").await, None);
     assert_eq!(cache.get_bytes("long").await, Some(b"long".to_vec()));
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    wait_until_gone(&cache, "long").await;
     assert_eq!(cache.get_bytes("long").await, None);
 }
 
