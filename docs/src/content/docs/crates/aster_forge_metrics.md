@@ -146,7 +146,7 @@ macro 中 labels 是有序 schema，`bind` 的值按相同顺序和数量传入�
 
 预算均须大于零；通过 `builder.with_limits(...)` 显式调整。每个 descriptor 最多八个 label。预算控制内存和输出规模，不能代替产品有限枚举分类。路由使用模板；用户 ID、文件名、对象 key、完整 URL、SQL、token 和其他凭据不能进入 labels。未知分类应在产品边界映射到有限的 `unknown`/`other`，不要把原始输入直接交给 recorder。
 
-内核超限拒绝新系列，已有系列可继续记录；不会悄悄把不同业务对象汇入正常标签。系列不能 unregister，删除 handle 不释放 SDK 已注册的系列。长时间运行服务必须按最大可能组合数设计标签，而不是按一次请求的标签数估算。
+内核超限拒绝新系列，已有系列可继续记录；不会悄悄把不同业务对象汇入正常标签。系列不能 unregister，删除 handle 不释放 SDK 已注册的系列。长时间运行服务必须按最大可能组合数设计标签，而不是按一次请求的标签数估算。标签值可以是任意 UTF-8（受字节上限约束）；Prometheus 文本格式里换行、引号和反斜杠由 `prometheus` crate 的 `TextEncoder` 转义（`\n`、`\"`、`\\`），仓内导出测试用含换行的标签值钉住这一行为；OTLP 是二进制格式，没有注入面。
 
 ## 通用指标与兼容
 
@@ -170,9 +170,9 @@ proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的�
 
 同一 OTel MeterProvider 为 Prometheus 与 OTLP 分别维护 reader aggregation。OTLP 使用 cumulative temporality 与 descriptor buckets；重启会有新的 start timestamp。失败在下一周期重发累计快照，没有业务重试队列；scrape 不触发 push。只有 collector 成功确认才更新本地成功时间，不代表下游平台已经持久化。
 
-`provider.otlp_diagnostics()` 提供本地成功/失败累计值、最后成功时间与已跳过 data point 数（`OtlpExportSnapshot` 的 `successes`、`failures`、`last_success_unix_seconds`、`dropped_data_points` 字段），不依赖故障 exporter 自报。infrastructure updater 把同一份快照同步到 Prometheus 序列 `aster_telemetry_exports_total{exporter="otlp"}`、`aster_telemetry_export_failures_total{exporter="otlp"}`、`aster_telemetry_export_dropped_data_points_total{exporter="otlp"}`、`aster_telemetry_export_last_success_seconds{exporter="otlp"}`。endpoint、headers 和远端错误响应不出现在 Debug、错误或这些 labels 中。
+`provider.otlp_diagnostics()` 提供本地成功/失败累计值、最后成功时间、已跳过 data point 数、最近一次请求编码大小和连续失败次数（`OtlpExportSnapshot` 的 `successes`、`failures`、`last_success_unix_seconds`、`dropped_data_points`、`last_request_bytes`、`consecutive_failures` 字段），不依赖故障 exporter 自报。`last_request_bytes` 是最近一次构造出的请求编码字节数（未发送也记录，0 表示还没尝试过）；它大于 `max_request_bytes` 说明整份快照被拒绝发送。`consecutive_failures` 是自上次成功以来的连续失败次数，成功后归零；collector 永久拒绝同一份快照时它会持续增长。infrastructure updater 把同一份快照同步到 Prometheus 序列 `aster_telemetry_exports_total{exporter="otlp"}`、`aster_telemetry_export_failures_total{exporter="otlp"}`、`aster_telemetry_export_dropped_data_points_total{exporter="otlp"}`、`aster_telemetry_export_last_success_seconds{exporter="otlp"}`。endpoint、headers 和远端错误响应不出现在 Debug、错误或这些 labels 中。
 
-导出失败按边沿记录：一次故障的第一次失败记 `WARN`（带 `error`），之后每个周期的重复失败记 `DEBUG`，恢复后的第一次成功记一条 `INFO`（`OTLP metrics export recovered`）。跳过超出 OTLP int64 范围的 `u64` data point 单独走一条边沿：第一次记 `WARN`（带 `dropped_data_points`），重复记 `DEBUG`，不再跳过时记 `INFO`（`OTLP metrics export no longer skips out-of-range data points`）。系统指标采样器的初始化失败与采样任务失败同理。
+导出失败按边沿记录：一次故障的第一次失败记 `WARN`（带 `error`），之后每个周期的重复失败记 `DEBUG`，恢复后的第一次成功记一条 `INFO`（`OTLP metrics export recovered`）。编码后超过 `max_request_bytes` 的整份快照不发送并计为失败，第一次失败带 `request_bytes` 与 `max_request_bytes` 说明超限，之后的重复仍是 `DEBUG`，大小同时保留在 `last_request_bytes`。`partial_success` 有拒绝数据点或错误消息、非 200 响应等也都按整次失败重试（没有隐藏重试队列，下个累计快照自然重发）；若同一次故障连续失败 10 次仍不恢复（例如 collector 永久拒绝部分数据点，或快照永久超限），第 10 次额外记一条升级 `WARN`（带 `consecutive_failures` 和 `error`），之后仍是 `DEBUG`，`consecutive_failures` 持续增长供 health 读取。边沿没有迟滞，`interval` 的 1s 下界保证振荡最多每秒一对 `WARN`/`INFO`。跳过超出 OTLP int64 范围的 `u64` data point 单独走一条边沿：第一次记 `WARN`（带 `dropped_data_points`），重复记 `DEBUG`，不再跳过时记 `INFO`（`OTLP metrics export no longer skips out-of-range data points`）。系统指标采样器的初始化失败与采样任务失败同理。
 
 ### OTLP 完整配置示例
 
@@ -206,10 +206,10 @@ fn create() -> MetricResult<MetricsProvider> {
 | --- | --- |
 | endpoint | HTTP/HTTPS、必须有 host，不能有 URL 用户信息、query 或 fragment |
 | timeout | 大于零、不超过 60s，且不超过 interval |
-| interval | 1s 到 1h |
+| interval | 1s 到 1h；下界同时保证无边沿迟滞的失败日志在振荡时最多每秒一对 WARN/INFO |
 | headers | 最多 16 个；每个值最多 4096 bytes，名称和值必须为合法 HTTP header |
 | 保留 headers | 不接受 `content-type`、`content-length`、`host`、`connection`、`transfer-encoding` |
-| 请求预算 | 大于零，最多 64 MiB |
+| 请求预算 | 大于零，最多 64 MiB；整份快照编码后超过它就不发送，按失败重试并记录 `last_request_bytes` |
 | 响应预算 | 大于零，最多 1 MiB |
 
 不接受重定向。代理取决于 `outbound_http`：为 `None` 时直连，不读代理环境变量；需要代理时传入配置了 proxy 的产品 builder（`HttpClient::builder().proxy(..)`，或保留其默认的系统代理），exporter 原样保留它的 proxy 设置。SDK 定期 worker 负责后台发送，业务记录不执行网络 I/O。HTTP 成功还必须得到可接受的 OTLP acknowledgement；部分拒绝等情况按失败处理。Debug、错误、诊断计数不暴露 endpoint、headers 或远端响应体。

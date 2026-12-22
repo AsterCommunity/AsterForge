@@ -29,9 +29,14 @@ pub struct OtlpMetricsConfig {
     pub headers: BTreeMap<String, String>,
     /// Per-request deadline; must be positive, at most one minute, and not exceed `interval`.
     pub timeout: Duration,
-    /// Push cadence; between one second and one hour.
+    /// Push cadence; between one second and one hour. Failure logs edge-trigger on each attempt
+    /// without hysteresis, so the lower bound bounds an alternating success/failure run to one
+    /// WARN and one INFO per second.
     pub interval: Duration,
-    /// Upper bound for one encoded export request body (at most 64 MiB).
+    /// Upper bound for one encoded export request body (at most 64 MiB). A snapshot whose
+    /// encoded request exceeds it is refused whole and retried on the next interval; its encoded
+    /// size stays in [`OtlpExportSnapshot::last_request_bytes`] and the first failure of a run
+    /// warns with both sizes.
     pub max_request_bytes: usize,
     /// Upper bound accepted for one export response body (at most 1 MiB).
     pub max_response_bytes: usize,
@@ -179,6 +184,8 @@ struct Diagnostics {
     failures: AtomicU64,
     last_success_unix_seconds: AtomicU64,
     dropped_data_points: AtomicU64,
+    last_request_bytes: AtomicU64,
+    consecutive_failures: AtomicU64,
 }
 
 /// Point-in-time copy of the OTLP push counters.
@@ -193,6 +200,14 @@ pub struct OtlpExportSnapshot {
     /// `u64` sum data points skipped from completed exports because their value exceeds the
     /// OTLP signed `int64` range, since provider startup.
     pub dropped_data_points: u64,
+    /// Encoded size in bytes of the most recent export request built, whether or not it was
+    /// sent; zero before the first attempt. A value above
+    /// [`OtlpMetricsConfig::max_request_bytes`] means the snapshot was refused without sending,
+    /// so a permanent oversized snapshot is visible here instead of only as a failure count.
+    pub last_request_bytes: u64,
+    /// Consecutive failed export attempts since the last success; zero before any failure and
+    /// after a success. A collector permanently rejecting the snapshot keeps this growing.
+    pub consecutive_failures: u64,
 }
 impl OtlpExportDiagnostics {
     /// Loads the current export counters without blocking the push loop.
@@ -203,6 +218,8 @@ impl OtlpExportDiagnostics {
             failures: self.inner.failures.load(Ordering::Relaxed),
             last_success_unix_seconds: self.inner.last_success_unix_seconds.load(Ordering::Relaxed),
             dropped_data_points: self.inner.dropped_data_points.load(Ordering::Relaxed),
+            last_request_bytes: self.inner.last_request_bytes.load(Ordering::Relaxed),
+            consecutive_failures: self.inner.consecutive_failures.load(Ordering::Relaxed),
         }
     }
 }
@@ -243,6 +260,12 @@ struct ExportReport {
     /// `u64` sum data points skipped because their value exceeds OTLP's signed `int64` range.
     dropped_data_points: u64,
 }
+
+/// Consecutive failed exports after which one escalation WARN names a run that is not healing;
+/// otherwise repeats stay at DEBUG. Permanent causes (a snapshot always above
+/// `max_request_bytes`, a collector rejecting the same data points) still accumulate
+/// [`OtlpExportSnapshot::consecutive_failures`].
+const FAILURE_ESCALATION_AFTER: u64 = 10;
 
 struct HttpExporter {
     config: OtlpMetricsConfig,
@@ -289,7 +312,12 @@ impl HttpExporter {
 
     fn send(&self, metrics: &ResourceMetrics) -> MetricResult<ExportReport> {
         let (request, report) = build_request(metrics);
-        if request.encoded_len() > self.config.max_request_bytes {
+        let request_bytes = request.encoded_len();
+        self.diagnostics.inner.last_request_bytes.store(
+            u64::try_from(request_bytes).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        if request_bytes > self.config.max_request_bytes {
             return Err(MetricError::Export);
         }
         let mut builder = self
@@ -393,7 +421,9 @@ fn build_request(metrics: &ResourceMetrics) -> (ExportMetricsServiceRequest, Exp
 
 impl HttpExporter {
     /// Counts an export result and logs it, edge-triggered: the first failure of an outage at
-    /// WARN, repeats at DEBUG, the first success after it at INFO. Skipped out-of-range data
+    /// WARN, repeats at DEBUG, the first success after it at INFO. A request refused for
+    /// exceeding `max_request_bytes` warns with its size and the limit; a failure run that
+    /// reaches [`FAILURE_ESCALATION_AFTER`] emits one escalation WARN. Skipped out-of-range data
     /// points follow the same edge on their own run.
     fn record(&self, result: Result<&ExportReport, &MetricError>) {
         match result {
@@ -402,6 +432,10 @@ impl HttpExporter {
                     .inner
                     .successes
                     .fetch_add(1, Ordering::Relaxed);
+                self.diagnostics
+                    .inner
+                    .consecutive_failures
+                    .store(0, Ordering::Relaxed);
                 if report.dropped_data_points > 0 {
                     self.diagnostics
                         .inner
@@ -446,7 +480,47 @@ impl HttpExporter {
                     .inner
                     .failures
                     .fetch_add(1, Ordering::Relaxed);
-                if self.export_failing.failed() == aster_forge_logging::FailureRun::Started {
+                let consecutive = self
+                    .diagnostics
+                    .inner
+                    .consecutive_failures
+                    .fetch_add(1, Ordering::Relaxed)
+                    .saturating_add(1);
+                let run = self.export_failing.failed();
+                if consecutive == FAILURE_ESCALATION_AFTER {
+                    aster_forge_logging::warn!(
+                        error = error as &dyn std::error::Error,
+                        consecutive_failures = consecutive,
+                        "OTLP metrics export keeps failing; snapshots are still rejected"
+                    );
+                    return;
+                }
+                let request_bytes = self
+                    .diagnostics
+                    .inner
+                    .last_request_bytes
+                    .load(Ordering::Relaxed);
+                let max_request_bytes =
+                    u64::try_from(self.config.max_request_bytes).unwrap_or(u64::MAX);
+                if request_bytes > max_request_bytes {
+                    if run == aster_forge_logging::FailureRun::Started {
+                        aster_forge_logging::warn!(
+                            error = error as &dyn std::error::Error,
+                            request_bytes,
+                            max_request_bytes,
+                            "OTLP metrics export request exceeds max_request_bytes; the snapshot \
+                             was not sent"
+                        );
+                    } else {
+                        aster_forge_logging::debug!(
+                            error = error as &dyn std::error::Error,
+                            request_bytes,
+                            max_request_bytes,
+                            "OTLP metrics export request exceeds max_request_bytes; the snapshot \
+                             was not sent"
+                        );
+                    }
+                } else if run == aster_forge_logging::FailureRun::Started {
                     aster_forge_logging::warn!(
                         error = error as &dyn std::error::Error,
                         "OTLP metrics export failed; retrying with the next snapshot"
