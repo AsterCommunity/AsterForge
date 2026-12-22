@@ -18,7 +18,7 @@ use super::{
     legacy, m20261204_000001_system_config, m20261223_000001_system_config_lock, migrations, names,
 };
 use crate::system::SystemConfigStore;
-use crate::system::store::{entity, lock_entity};
+use crate::system::store::{dependency_lock, entity};
 
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 /// Every column, in table order.
@@ -43,7 +43,7 @@ fn the_entity_uses_the_migration_names() {
     let spec = TableSpec::of::<entity::Entity>();
     assert_eq!(spec.table(), names::TABLE);
     assert_eq!(spec.columns(), COLUMNS, "entity columns, in table order");
-    let lock = TableSpec::of::<lock_entity::Entity>();
+    let lock = TableSpec::of::<dependency_lock::Entity>();
     assert_eq!(lock.table(), names::LOCK_TABLE);
     assert_eq!(
         lock.columns(),
@@ -157,7 +157,7 @@ fn system_config_table() -> EntityTable {
 
 /// The dependency-lock table as the entity describes it, plus its unique name index.
 fn system_config_lock_table() -> EntityTable {
-    EntityTable::of::<lock_entity::Entity>()
+    EntityTable::of::<dependency_lock::Entity>()
         .binary_key(names::LOCK_NAME)
         .unique_index(names::LOCK_NAME_UNIQUE_INDEX, &[names::LOCK_NAME])
 }

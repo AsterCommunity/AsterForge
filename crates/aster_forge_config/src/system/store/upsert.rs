@@ -46,18 +46,18 @@ const DEPENDENCY_LOCK_NAME: &str = "dependency_validator";
 pub(super) async fn lock_dependency_validators(txn: &impl InTransaction) -> Result<()> {
     for _ in 0..2 {
         let filter =
-            Condition::all().add(super::lock_entity::Column::Name.eq(DEPENDENCY_LOCK_NAME));
-        let locked = lock::touch_one_for_update::<super::lock_entity::Entity>(
+            Condition::all().add(super::dependency_lock::Column::Name.eq(DEPENDENCY_LOCK_NAME));
+        let locked = lock::touch_one_for_update::<super::dependency_lock::Entity>(
             txn,
             filter,
-            super::lock_entity::Column::Name,
+            super::dependency_lock::Column::Name,
         )
         .await
         .map_err(database)?;
         if matches!(locked, LockedOne::Found(_)) {
             return Ok(());
         }
-        let row = super::lock_entity::ActiveModel {
+        let row = super::dependency_lock::ActiveModel {
             name: Set(DEPENDENCY_LOCK_NAME.to_owned()),
             ..Default::default()
         };
