@@ -261,9 +261,7 @@ async fn a_panicking_payload_handler_future_is_isolated() {
         move |payload: String| {
             let seen = std::sync::Arc::clone(&seen);
             async move {
-                if payload == "panic" {
-                    panic!("handler future panicked");
-                }
+                assert!(payload != "panic", "handler future panicked");
                 seen.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(payload);
@@ -291,9 +289,7 @@ async fn a_panicking_handler_call_is_isolated() {
     let mut handler = {
         let seen = std::sync::Arc::clone(&seen);
         move |payload: String| {
-            if payload == "build" {
-                panic!("handler body panicked");
-            }
+            assert!(payload != "build", "handler body panicked");
             seen.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(payload);

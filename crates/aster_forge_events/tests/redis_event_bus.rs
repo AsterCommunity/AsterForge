@@ -424,9 +424,7 @@ async fn a_panicking_payload_handler_does_not_end_the_subscription() {
                 move |payload| {
                     let payload_tx = payload_tx.clone();
                     async move {
-                        if payload == "panic" {
-                            panic!("product payload handler panicked");
-                        }
+                        assert!(payload != "panic", "product payload handler panicked");
                         payload_tx
                             .send(payload)
                             .expect("payload receiver stays open");
