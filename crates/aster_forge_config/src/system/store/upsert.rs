@@ -2,7 +2,7 @@
 //! in-transaction value checks that seeding, repair and upsert use.
 
 use chrono::{DateTime, TimeDelta};
-use sea_orm::{ActiveModelTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait as _, Condition, DbErr, Set};
 
 use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{self, Inserted, Locked, LockedOne};
@@ -31,12 +31,55 @@ pub(super) fn check_value_size(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The stable name of the singleton row whose lock serializes dependency-validated writes.
+const DEPENDENCY_LOCK_NAME: &str = "dependency_validator";
+
+/// Locks the singleton dependency-validator row in `txn`, serializing every write that runs a
+/// dependency validator (and every startup seed carrying one) across transactions and processes
+/// until the transaction ends. Call it before locking or inserting any configuration row.
+///
+/// The row is created on first use. `touch_one_for_update` locks an existing row
+/// (`SELECT ... FOR UPDATE` on `PostgreSQL` and `MySQL`; a no-op `UPDATE` plus read on `SQLite`).
+/// When absent, `insert_locked` creates it and holds its lock until the transaction ends; a
+/// concurrent creator's insert waits on the same unique key and the loop then locks the committed
+/// row. On `MySQL`'s generated-key insert form a taken key locks the existing row exclusively.
+pub(super) async fn lock_dependency_validators(txn: &impl InTransaction) -> Result<()> {
+    for _ in 0..2 {
+        let filter =
+            Condition::all().add(super::lock_entity::Column::Name.eq(DEPENDENCY_LOCK_NAME));
+        let locked = lock::touch_one_for_update::<super::lock_entity::Entity>(
+            txn,
+            filter,
+            super::lock_entity::Column::Name,
+        )
+        .await
+        .map_err(database)?;
+        if matches!(locked, LockedOne::Found(_)) {
+            return Ok(());
+        }
+        let row = super::lock_entity::ActiveModel {
+            name: Set(DEPENDENCY_LOCK_NAME.to_owned()),
+            ..Default::default()
+        };
+        if lock::insert_locked(txn, row)
+            .await
+            .map_err(database)?
+            .is_some()
+        {
+            return Ok(());
+        }
+    }
+    Err(database(DbErr::RecordNotFound(
+        "system config dependency lock row".to_owned(),
+    )))
+}
+
 /// `value` of the registered `key`, checked by `registry` in `txn`: against the rows of `txn` when
 /// the setting has a dependency validator, which reads them, and against no rows otherwise. This
 /// is the store's authoritative check: startup seeding and repair use it, and `upsert` re-runs it
-/// after the row's lock for a dependency-validated key so it sees the rows committed before it
-/// runs (the row lock does not serialize concurrent writes to different dependency keys). The
-/// caller-side check in
+/// under the shared dependency lock (acquired before the row lock) for a dependency-validated
+/// key, so it sees the rows committed before it runs, including concurrent writes to different
+/// dependency keys. The caller-side check in
 /// [`ConfigRegistry::normalize_value`](crate::system::ConfigRegistry::normalize_value) is an early
 /// check against the caller's lookup, not a substitute for this one.
 pub(super) async fn check_in(
@@ -156,13 +199,17 @@ pub(super) async fn upsert_row(
             |definition| system_row(definition, value.to_owned(), now, request.updated_by),
         )
     };
+    // A dependency-validated write locks the shared dependency row before it touches its own
+    // row: concurrent writes to two different dependency keys serialize there, so each sees the
+    // rows committed before its check. The caller-side check in `normalize_value` ran against the
+    // caller's lookup (usually the runtime snapshot) and is only an early refusal.
+    let dependency_validated = registry.has_dependency_validator(key);
+    if dependency_validated {
+        lock_dependency_validators(txn).await?;
+        aster_forge_db::pause_point!("system_config_upsert.after_dependency_lock");
+    }
     let existing = insert_or_lock(txn, new_row, key).await?;
-    // The value's dependency validator ran earlier against the caller's lookup (usually the
-    // runtime snapshot). Re-check after the row is locked, against the rows of this transaction:
-    // another transaction may have committed a value since the caller's lookup, and two upserts
-    // of dependency-validated keys could otherwise each pass on an old read and commit a
-    // combination neither check saw whole.
-    if registry.has_dependency_validator(key) {
+    if dependency_validated {
         check_in(txn, registry, key, value).await?;
     }
     let existing = match existing {

@@ -223,7 +223,7 @@ async fn recorded_store(
 /// without them would refuse `checked = true`).
 #[tokio::test]
 async fn a_seed_reads_the_rows_only_for_a_dependency_validator() {
-    use aster_forge_db::DbQueryKind::Select;
+    use aster_forge_db::DbQueryKind::{Insert, Select, Update};
     use aster_forge_db::testing::statement_log::{LoggedStatement::Succeeded, StatementLog};
 
     let log = std::sync::Arc::new(StatementLog::default());
@@ -247,10 +247,16 @@ async fn a_seed_reads_the_rows_only_for_a_dependency_validator() {
         Seeded::Inserted
     );
     let checked = log.take();
-    let expected: Vec<_> = std::iter::once(Succeeded(Select)).chain(plain).collect();
+    // The first dependency-validated write locks the dependency row: SQLite's touch is an
+    // UPDATE that finds nothing, the insert creates the row and holds its lock, then the rows
+    // are read for the validator, then the plain seed's statements run.
+    let expected: Vec<_> = [Succeeded(Update), Succeeded(Insert), Succeeded(Select)]
+        .into_iter()
+        .chain(plain)
+        .collect();
     assert_eq!(
         checked, expected,
-        "one read of the rows, then the plain seed's statements"
+        "lock the dependency row, one read of the rows, then the plain seed's statements"
     );
     assert_eq!(
         store
@@ -353,10 +359,8 @@ async fn set_plain(store: &SystemConfigStore, value: &str) {
 /// as a custom key (no extra read).
 #[tokio::test]
 async fn an_upsert_reads_the_rows_only_for_a_dependency_validator() {
-    use aster_forge_db::DbQueryKind::Select;
-    use aster_forge_db::testing::statement_log::{
-        LoggedStatement, LoggedStatement::Succeeded, StatementLog,
-    };
+    use aster_forge_db::DbQueryKind::{Select, Update};
+    use aster_forge_db::testing::statement_log::{LoggedStatement::Succeeded, StatementLog};
 
     let log = std::sync::Arc::new(StatementLog::default());
     let store = recorded_store(&log).await;
@@ -396,20 +400,17 @@ async fn an_upsert_reads_the_rows_only_for_a_dependency_validator() {
         plain_statements, unvalidated,
         "a key without a dependency validator runs the same statements as a custom key"
     );
-    let selects = |statements: &[LoggedStatement]| {
-        statements
-            .iter()
-            .filter(|statement| **statement == Succeeded(Select))
-            .count()
-    };
+    // The validated upsert locks the existing dependency row first (SQLite's touch is an UPDATE
+    // plus the read under it), then runs the plain upsert's statements with one full-row read
+    // for the validator after the target row is locked. The plain upsert is the insert attempt,
+    // the target row lock (UPDATE and read), and the update.
+    let mut expected = vec![Succeeded(Update), Succeeded(Select)];
+    expected.extend(plain_statements.iter().copied().take(3));
+    expected.push(Succeeded(Select));
+    expected.extend(plain_statements.iter().copied().skip(3));
     assert_eq!(
-        checked_statements.len(),
-        plain_statements.len() + 1,
-        "{checked_statements:?}"
-    );
-    assert_eq!(
-        selects(&checked_statements),
-        selects(&plain_statements) + 1,
-        "the validated upsert runs exactly one read of the rows: {checked_statements:?}"
+        checked_statements, expected,
+        "the dependency-row lock, then the plain upsert with one read of the rows: \
+         {checked_statements:?}"
     );
 }

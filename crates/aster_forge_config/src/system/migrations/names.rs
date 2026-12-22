@@ -31,3 +31,14 @@ pub(crate) const UPDATED_AT: &str = "updated_at";
 pub(crate) const UPDATED_BY: &str = "updated_by";
 /// Unique index name for configuration keys.
 pub(crate) const KEY_UNIQUE_INDEX: &str = "idx_aster_forge_system_config_key_unique";
+
+/// Single-row dependency-validator lock table name. A dependency-validated write locks its
+/// singleton row first, so writes to different dependency keys serialize across transactions.
+pub(crate) const LOCK_TABLE: &str = "aster_forge_system_config_lock";
+/// Generated id of the lock row (the MySQL generated-key insert form locks an existing row
+/// exclusively on a duplicate key).
+pub(crate) const LOCK_ID: &str = "id";
+/// Stable name of the lock row.
+pub(crate) const LOCK_NAME: &str = "name";
+/// Unique index name for the lock row's name.
+pub(crate) const LOCK_NAME_UNIQUE_INDEX: &str = "idx_aster_forge_system_config_lock_name_unique";

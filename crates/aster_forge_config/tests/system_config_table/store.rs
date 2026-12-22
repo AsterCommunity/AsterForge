@@ -20,7 +20,7 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE]
+        [TABLE, "aster_forge_system_config_lock"]
     );
     let store = SystemConfigStore::connect(&ready, SEED_CONFIG).expect("store");
     assert_eq!(
@@ -50,8 +50,8 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Without the config set, the store refuses to connect and names exactly the missing table and
-/// the domain to extend; the preflight reports the same table missing on the database.
+/// Without the config set, the store refuses to connect and names exactly the missing tables and
+/// the domain to extend; the preflight reports the same tables missing on the database.
 pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend) {
     let (database, db) = backend.open().await;
     let ready = run_product_migrations::<NoProduct>(
@@ -66,7 +66,13 @@ pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend
     .expect("no domain");
     let error = SystemConfigStore::connect(&ready, SEED_CONFIG).expect_err("not extended");
     assert_eq!(error.domain(), &DOMAIN);
-    assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
+    assert_eq!(
+        error.unverified(),
+        [
+            SchemaGap::Table(TABLE),
+            SchemaGap::Table("aster_forge_system_config_lock")
+        ]
+    );
     assert!(
         error.store().ends_with("SystemConfigStore"),
         "{}",
@@ -91,7 +97,13 @@ pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend
     let SchemaPreflightError::Check(SchemaCheckError::SchemaOutdated(outdated)) = error else {
         panic!("expected a schema gap, got {error:?}");
     };
-    assert_eq!(outdated.gaps(), [SchemaGap::Table(TABLE)]);
+    assert_eq!(
+        outdated.gaps(),
+        [
+            SchemaGap::Table(TABLE),
+            SchemaGap::Table("aster_forge_system_config_lock")
+        ]
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -191,7 +203,10 @@ pub(super) async fn unknown_config_history_is_refused(backend: Backend) {
     };
     assert_eq!(
         unknown.unknown,
-        ["com.astercosm.forge.config/m20261204_000001_system_config"]
+        [
+            "com.astercosm.forge.config/m20261204_000001_system_config",
+            "com.astercosm.forge.config/m20261223_000001_system_config_lock",
+        ]
     );
     let future = "com.astercosm.forge.config/m20991231_000001_future";
     db.execute_raw(Statement::from_sql_and_values(

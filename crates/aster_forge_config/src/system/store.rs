@@ -26,6 +26,7 @@ use crate::{
 };
 
 pub(crate) mod entity;
+pub(crate) mod lock_entity;
 mod rows;
 #[cfg(feature = "test-support")]
 mod test_support;
@@ -33,7 +34,10 @@ mod upsert;
 
 use entity::{ActiveModel, Column, Entity, Model};
 use rows::{seed_row, system_row};
-use upsert::{InsertOrLock, check_in, check_value_size, insert_or_lock, stamp, upsert_row};
+use upsert::{
+    InsertOrLock, check_in, check_value_size, insert_or_lock, lock_dependency_validators, stamp,
+    upsert_row,
+};
 
 /// The config domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.config/<entry>`) and [`SystemConfigStore`]'s `ForgeStore::DOMAIN`.
@@ -272,8 +276,10 @@ impl SystemConfigStoreConfig {
 /// the rows of the writing transaction (the same in-transaction check startup seeding
 /// ([`Self::ensure_system_value_if_missing`]) and repair ([`Self::rewrite_value_in`]) run,
 /// #613): a value committed before that re-check cannot leave an invalid combination stored on
-/// `SQLite`, `PostgreSQL` or `MySQL`. The row lock serializes writes to the same key only;
-/// concurrent writes to two different dependency keys are not serialized against each other.
+/// `SQLite`, `PostgreSQL` or `MySQL`. A shared dependency lock row
+/// (`aster_forge_system_config_lock`), taken before the target row lock, serializes every
+/// dependency-validated write, so writes to two different dependency keys see one another's
+/// committed rows before validating.
 ///
 /// An unchecked write does not compile:
 ///
@@ -329,7 +335,10 @@ impl ForgeStore for SystemConfigStore {
     type Config = SystemConfigStoreConfig;
 
     fn tables() -> Vec<TableSpec> {
-        vec![TableSpec::of::<Entity>()]
+        vec![
+            TableSpec::of::<Entity>(),
+            TableSpec::of::<lock_entity::Entity>(),
+        ]
     }
 
     fn assemble(proof: Verified<Self>, config: SystemConfigStoreConfig) -> Self {
@@ -503,9 +512,9 @@ impl SystemConfigStore {
     /// the caller's lookup (an early check). After the row is locked (whether it was inserted
     /// or already existed), a registered key with a dependency validator is checked again by
     /// the store's own registry against the rows of `txn`, so a value another transaction
-    /// committed since the caller's lookup cannot leave an invalid combination stored. The lock
-    /// covers the target row only: concurrent writes to two different dependency keys are not
-    /// serialized against each other. A
+    /// committed since the caller's lookup cannot leave an invalid combination stored. Before
+    /// touching its own row, a dependency-validated write locks the shared dependency row
+    /// (`aster_forge_system_config_lock`), serializing writes to different dependency keys too. A
     /// refusal is [`SystemConfigStoreError::RefusedValue`]; the caller must roll its
     /// transaction back, which removes an inserted row and leaves an existing row unchanged.
     /// Neither commits nor updates snapshots: do that after the commit.
@@ -578,7 +587,8 @@ impl SystemConfigStore {
     /// never writes a value its registry refuses, and the product learns why. This in-transaction
     /// check is the authoritative one; the caller-side dependency check `normalize_value` runs
     /// for requests is only an early check against the caller's lookup, and the same lock- and
-    /// transaction-scoped re-check guards [`Self::upsert`] / [`Self::upsert_in`].
+    /// transaction-scoped re-check guards [`Self::upsert`] / [`Self::upsert_in`]. A setting with
+    /// a dependency validator takes the shared dependency lock before its row lock.
     ///
     /// A repair's dependency validators read the stored rows, and a row still in its legacy form
     /// reads as that form: repair a setting another one's validator depends on first.
@@ -606,6 +616,9 @@ impl SystemConfigStore {
             return Err(SystemConfigStoreError::UnregisteredSystemKey {
                 key: key.to_owned(),
             });
+        }
+        if registry.has_dependency_validator(key) {
+            lock_dependency_validators(txn).await?;
         }
         let LockedOne::Found(existing) = lock_row(txn, key).await? else {
             return Ok(ValueRewrite::NoRow);
@@ -708,6 +721,9 @@ impl SystemConfigStore {
         };
         let clock = &self.clock;
         transaction::with_transaction(&self.db, async |txn| {
+            if registry.has_dependency_validator(key) {
+                lock_dependency_validators(txn).await?;
+            }
             let value = check_in(txn, registry, key, value).await?.into_stored();
             check_value_size(key, &value)?;
             // A placeholder: an inserted row gets its time from `stamp`, after the insert.
@@ -779,6 +795,14 @@ async fn ensure_defaults_in(
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
 ) -> Result<SeedReport> {
+    // A seed validated by a dependency validator is inserted under the shared dependency lock,
+    // so a concurrent validated write cannot commit a combination with it unseen.
+    if seeds
+        .iter()
+        .any(|seed| config.registry.has_dependency_validator(&seed.key))
+    {
+        lock_dependency_validators(txn).await?;
+    }
     // The retired keys' rows go through `KeyOrdered` (#543): deleted one primary key at a time,
     // in key order. A row's key never changes, so there is nothing to recheck under its lock.
     // Keys compare byte for byte, so only the listed spellings are deleted.

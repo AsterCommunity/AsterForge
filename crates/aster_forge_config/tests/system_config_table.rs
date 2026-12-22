@@ -279,6 +279,9 @@ async fn sqlite_system_config_table() {
 async fn postgres_system_config_table() {
     every_scenario(Backend::Postgres).await;
     interleavings::interleavings(Backend::Postgres).await;
+    revalidation::concurrent_dependency_writes_are_serialized(Backend::Postgres).await;
+    revalidation::concurrent_first_dependency_writes_create_the_lock_row_once(Backend::Postgres)
+        .await;
     inserted_rows::inserted_rows(Backend::Postgres).await;
 }
 
@@ -287,6 +290,8 @@ async fn postgres_system_config_table() {
 async fn mysql_system_config_table() {
     every_scenario(Backend::MySql).await;
     interleavings::interleavings(Backend::MySql).await;
+    revalidation::concurrent_dependency_writes_are_serialized(Backend::MySql).await;
+    revalidation::concurrent_first_dependency_writes_create_the_lock_row_once(Backend::MySql).await;
     inserted_rows::inserted_rows(Backend::MySql).await;
 }
 
