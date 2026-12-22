@@ -292,6 +292,11 @@ fn close_witness(
 /// stops (a worker enqueues one last mail as it stops), then the mail component stops claiming,
 /// lets its running delivery finish and drains the last mail, then the audit component records
 /// the shutdown and drains its writer, and only then does the database component close.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one deterministic shutdown-ordering scenario: the setup, pause-point boundaries \
+              and final order assertions share the gated handler and must be read together"
+)]
 pub(super) async fn the_component_stops_claiming_then_drains_before_its_followers(
     backend: Backend,
 ) {

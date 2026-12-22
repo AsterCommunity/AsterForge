@@ -339,7 +339,7 @@ fn tls_parameters(host: &str) -> Result<TlsParameters, lettre::transport::smtp::
     tls_parameters_builder(host).build_rustls()
 }
 
-#[cfg(feature = "native-tls")]
+#[cfg(all(feature = "native-tls", not(feature = "rustls-aws-lc-rs")))]
 fn tls_parameters(host: &str) -> Result<TlsParameters, lettre::transport::smtp::Error> {
     tls_parameters_builder(host).build_native()
 }

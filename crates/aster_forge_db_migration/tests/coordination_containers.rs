@@ -24,7 +24,7 @@ use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait,
+    ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement,
 };
 use tokio::sync::{Barrier, Notify};
 
@@ -237,7 +237,7 @@ async fn assert_lock_wait_is_announced_once(
     );
 }
 
-/// A TCP relay in front of PostgreSQL that swallows every server-to-client byte once the client
+/// A TCP relay in front of `PostgreSQL` that swallows every server-to-client byte once the client
 /// sends the lock probe: the query reaches the server (which may grant the lock) but its answer
 /// never returns to the client.
 struct StallingProxy {
@@ -263,7 +263,7 @@ impl StallingProxy {
                 match listener.accept() {
                     Ok((client, _)) => {
                         let stalled = Arc::clone(&stalled_for_accept);
-                        std::thread::spawn(move || relay(client, upstream, stalled));
+                        std::thread::spawn(move || relay(&client, upstream, &stalled));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5));
@@ -295,13 +295,15 @@ impl StallingProxy {
 impl Drop for StallingProxy {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
+        if let Some(accept) = self.accept.take()
+            && accept.join().is_err()
+        {
+            // The accept thread must not panic; Drop cannot unwind, so the test ignores it.
         }
     }
 }
 
-/// Tracks PostgreSQL frontend frames from the client so the relay starts swallowing replies only
+/// Tracks `PostgreSQL` frontend frames from the client so the relay starts swallowing replies only
 /// once the lock probe is actually executed. `SQLx` prepares the statement first (`Parse`), waits
 /// for `ParseComplete`, and only then sends `Bind`/`Execute`; stalling on the `Parse` bytes alone
 /// would leave the server holding no lock at all.
@@ -386,7 +388,7 @@ impl ProbeFrames {
     }
 }
 
-fn relay(client: TcpStream, upstream: SocketAddr, stalled: Arc<AtomicBool>) {
+fn relay(client: &TcpStream, upstream: SocketAddr, stalled: &Arc<AtomicBool>) {
     // On macOS an accepted socket inherits the listener's nonblocking flag.
     if client.set_nonblocking(false).is_err() {
         return;
@@ -402,7 +404,7 @@ fn relay(client: TcpStream, upstream: SocketAddr, stalled: Arc<AtomicBool>) {
     ) else {
         return;
     };
-    let stalled_for_reader = Arc::clone(&stalled);
+    let stalled_for_reader = Arc::clone(stalled);
     let reader = std::thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
         let mut frames = ProbeFrames::new();
@@ -420,8 +422,8 @@ fn relay(client: TcpStream, upstream: SocketAddr, stalled: Arc<AtomicBool>) {
                 }
             }
         }
-        let _ = server_write.shutdown(Shutdown::Both);
-        let _ = client_read.shutdown(Shutdown::Both);
+        close_socket(&server_write);
+        close_socket(&client_read);
     });
     let mut buffer = [0_u8; 8192];
     loop {
@@ -436,9 +438,16 @@ fn relay(client: TcpStream, upstream: SocketAddr, stalled: Arc<AtomicBool>) {
             }
         }
     }
-    let _ = server_read.shutdown(Shutdown::Both);
-    let _ = client_write.shutdown(Shutdown::Both);
-    let _ = reader.join();
+    close_socket(&server_read);
+    close_socket(&client_write);
+    reader.join().expect("proxy reader thread");
+}
+
+/// Closes a test proxy socket; its peer may already be gone by teardown.
+fn close_socket(stream: &TcpStream) {
+    if let Err(_error) = stream.shutdown(Shutdown::Both) {
+        // A closed peer is expected during teardown.
+    }
 }
 
 fn upstream_addr(url: &str) -> SocketAddr {
@@ -452,7 +461,7 @@ fn upstream_addr(url: &str) -> SocketAddr {
     authority.parse().expect("PostgreSQL test URL authority")
 }
 
-/// Whether another session currently holds the PostgreSQL advisory lock for `key`.
+/// Whether another session currently holds the `PostgreSQL` advisory lock for `key`.
 async fn advisory_lock_held(database: &DatabaseConnection, key: i64) -> bool {
     let row = database
         .query_one_raw(Statement::from_sql_and_values(
@@ -526,7 +535,9 @@ async fn assert_lock_probe_stalled_times_out_and_releases(
     // the same advisory lock.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let transaction = database.begin().await.expect("probe transaction");
+            let transaction = aster_forge_db::transaction::begin_write(database)
+                .await
+                .expect("probe transaction");
             let row = transaction
                 .query_one_raw(Statement::from_sql_and_values(
                     DbBackend::Postgres,
