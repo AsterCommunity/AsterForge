@@ -542,5 +542,11 @@ async fn normalized_string_limiter_folds_ascii_case_only() {
             "{variant:?} is a distinct bucket"
         );
     }
+    // U+212A (Kelvin sign) folds to ASCII `k` under Unicode lowercasing; ASCII-only keeps it apart.
+    assert!(limiter.check("Key").await.is_none());
+    assert!(
+        limiter.check("\u{212A}ey").await.is_none(),
+        "Unicode lowercase would fold this into the `key` bucket"
+    );
     assert!(limiter.check("ADMIN@example.com").await.is_some());
 }
