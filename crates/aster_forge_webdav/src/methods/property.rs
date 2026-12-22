@@ -6,16 +6,14 @@ use std::time::SystemTime;
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 
-use crate::wire::response::{xml_document_response, xml_request_error_response};
+use crate::wire::response::xml_request_error_response;
 use crate::{
     discovery::extension::DavLiveProperty,
     path::DavPath,
     ports::backend::{DavBackendError, DavEntityTag, DavLock, DavMetaData, DavProp},
     wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
     wire::response::DavResponse,
-    wire::xml::response::{
-        DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_error_element,
-    },
+    wire::xml::response::{DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat},
     wire::xml::{DavPropertyElement, DavPropfindRequest, DavXmlElement, DavXmlError},
 };
 
@@ -448,10 +446,7 @@ pub fn proppatch_xml_error_response(error: DavXmlError) -> Result<DavResponse, D
 ///
 /// Returns [`DavXmlError`] when the finite-depth error response cannot be encoded.
 pub fn propfind_finite_depth_response() -> Result<DavResponse, DavXmlError> {
-    xml_document_response(
-        StatusCode::FORBIDDEN,
-        &dav_error_element(&DavErrorCondition::PropfindFiniteDepth),
-    )
+    crate::wire::response::propfind_finite_depth_xml_response()
 }
 
 /// Returns a stable label for protocol metrics and tracing.

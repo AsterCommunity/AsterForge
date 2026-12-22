@@ -323,8 +323,13 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
         .expect("origin");
     let uri: http::Uri = format!("/webdav{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
-    let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
-        .expect("request head");
+    let mut head = DavRequestHead::parse_known_method(
+        DavMethod::Get,
+        &target,
+        &HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     head.method = method;
     head.if_header = if_header;
     head
@@ -350,7 +355,13 @@ fn lock_status(
             HeaderValue::from_str(value).expect("header value"),
         );
     }
-    let head = DavRequestHead::parse_known_method(method, &target, &map).expect("request head");
+    let head = DavRequestHead::parse_known_method(
+        method,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     let resource = resource(&head);
     let response = block_on(async {
         match method {

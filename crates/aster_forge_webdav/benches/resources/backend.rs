@@ -411,7 +411,13 @@ pub(super) fn head(method: DavMethod, path: &str, headers: &[(&str, String)]) ->
             HeaderValue::from_str(value).expect("header value"),
         );
     }
-    DavRequestHead::parse_known_method(method, &target, &map).expect("head")
+    DavRequestHead::parse_known_method(
+        method,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("head")
 }
 
 pub(super) fn alice() -> DavPrincipal {

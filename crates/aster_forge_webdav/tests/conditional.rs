@@ -542,9 +542,13 @@ fn plan_request<R: DavIfStateResolver<Target = PathTarget>>(
         .expect("request URI");
     let request_target =
         DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
-    let mut head =
-        DavRequestHead::parse_known_method(DavMethod::Get, &request_target, &HeaderMap::new())
-            .expect("request head");
+    let mut head = DavRequestHead::parse_known_method(
+        DavMethod::Get,
+        &request_target,
+        &HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     head.method = method;
     head.if_header = if_header.cloned();
     futures::executor::block_on(async {

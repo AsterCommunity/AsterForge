@@ -328,7 +328,17 @@ pub fn protocol_error_response(error: &DavProtocolError) -> DavResponse {
     match error.kind() {
         DavProtocolErrorKind::BadRequest => text_document_response(error.status(), error.message()),
         DavProtocolErrorKind::PreconditionFailed => no_store_empty_response(error.status()),
+        DavProtocolErrorKind::PropfindFiniteDepth => propfind_finite_depth_xml_response()
+            .unwrap_or_else(|_| text_document_response(error.status(), error.message())),
     }
+}
+
+/// Builds the RFC 4918 §9.1.1 finite-depth precondition response.
+pub(crate) fn propfind_finite_depth_xml_response() -> Result<DavResponse, DavXmlError> {
+    xml_document_response(
+        StatusCode::FORBIDDEN,
+        &dav_error_element(&DavErrorCondition::PropfindFiniteDepth),
+    )
 }
 
 /// Maps a failed `If` header evaluation to its response: 412 for a header that evaluated to false

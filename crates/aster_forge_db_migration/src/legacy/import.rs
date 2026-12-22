@@ -1,7 +1,10 @@
 //! Moving the rows of a legacy table into its `aster_forge_*` table.
 
+use aster_forge_db::{DriverError, DriverStage};
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{DatabaseBackend, QueryResult, TransactionTrait};
+use sea_orm_migration::sea_orm::{
+    DatabaseBackend, DatabaseTransaction, DbErr, QueryResult, TransactionTrait,
+};
 
 use sql::{SourceRows, execute, quote};
 
@@ -279,39 +282,9 @@ impl LegacyImport {
         let expected = total.saturating_sub(already_present);
         let computed = self.compute_values(&transaction, backend).await?;
         let inserted = self.copy_missing(&transaction, backend, &columns).await?;
-        if inserted != expected {
-            transaction.rollback().await?;
-            return Err(LegacyImportError::CountMismatch {
-                legacy_table: self.legacy_table.clone(),
-                expected,
-                inserted,
-            });
-        }
-        let unfilled = self.store_computed(&transaction, computed).await?;
-        if unfilled != 0 {
-            transaction.rollback().await?;
-            return Err(LegacyImportError::Incomplete {
-                legacy_table: self.legacy_table.clone(),
-                target: self.target,
-                missing: unfilled,
-            });
-        }
-        let missing = total.saturating_sub(
-            self.count(
-                &transaction,
-                backend,
-                &self.source_rows(backend, SourceRows::InTarget),
-            )
-            .await?,
-        );
-        if missing != 0 {
-            transaction.rollback().await?;
-            return Err(LegacyImportError::Incomplete {
-                legacy_table: self.legacy_table.clone(),
-                target: self.target,
-                missing,
-            });
-        }
+        let transaction = self
+            .verify_copy(transaction, backend, total, expected, inserted, computed)
+            .await?;
         if let (DatabaseBackend::Postgres, Some(serial)) = (backend, self.serial) {
             execute(
                 &transaction,
@@ -339,6 +312,62 @@ impl LegacyImport {
             inserted,
             already_present,
         })
+    }
+
+    /// After the copy: checks the inserted count, fills `computed`, and checks that all `total`
+    /// rows are present; a failed check rolls the transaction back and returns its error.
+    async fn verify_copy(
+        &self,
+        transaction: DatabaseTransaction,
+        backend: DatabaseBackend,
+        total: u64,
+        expected: u64,
+        inserted: u64,
+        computed: Vec<derive::ComputedRow>,
+    ) -> Result<DatabaseTransaction, LegacyImportError> {
+        if inserted != expected {
+            return rollback_preserving_error(
+                transaction,
+                LegacyImportError::CountMismatch {
+                    legacy_table: self.legacy_table.clone(),
+                    expected,
+                    inserted,
+                },
+            )
+            .await;
+        }
+        let unfilled = self.store_computed(&transaction, computed).await?;
+        if unfilled != 0 {
+            return rollback_preserving_error(
+                transaction,
+                LegacyImportError::Incomplete {
+                    legacy_table: self.legacy_table.clone(),
+                    target: self.target,
+                    missing: unfilled,
+                },
+            )
+            .await;
+        }
+        let missing = total.saturating_sub(
+            self.count(
+                &transaction,
+                backend,
+                &self.source_rows(backend, SourceRows::InTarget),
+            )
+            .await?,
+        );
+        if missing != 0 {
+            return rollback_preserving_error(
+                transaction,
+                LegacyImportError::Incomplete {
+                    legacy_table: self.legacy_table.clone(),
+                    target: self.target,
+                    missing,
+                },
+            )
+            .await;
+        }
+        Ok(transaction)
     }
 
     /// There is no legacy table: already imported and dropped, or never there. Every start after
@@ -403,6 +432,31 @@ impl LegacyImport {
             )
             .await
     }
+}
+
+/// Rolls `transaction` back and returns the import's own check error; a failed rollback is
+/// logged at WARN and never replaces it (the crate's cleanup rule).
+async fn rollback_preserving_error<T>(
+    transaction: DatabaseTransaction,
+    error: LegacyImportError,
+) -> Result<T, LegacyImportError> {
+    let rollback_error = transaction.rollback().await.err();
+    Err(preserve_import_error(error, rollback_error))
+}
+
+/// Keeps the import's error when its rollback also failed, logging the rollback error.
+fn preserve_import_error(
+    error: LegacyImportError,
+    rollback_error: Option<DbErr>,
+) -> LegacyImportError {
+    if let Some(rollback_error) = rollback_error {
+        let rollback_error = DriverError::new(DriverStage::Rollback, rollback_error);
+        aster_forge_logging::warn!(
+            rollback_error = &rollback_error as &dyn std::error::Error,
+            "failed to rollback legacy import transaction after an import verification failure"
+        );
+    }
+    error
 }
 
 /// The prefix of every Forge table's name.

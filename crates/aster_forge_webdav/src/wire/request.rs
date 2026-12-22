@@ -4,9 +4,9 @@ use http::{HeaderMap, Method, Uri};
 
 use crate::observe::DavOperation;
 use crate::wire::headers::{
-    DavProtocolError, Depth, Destination, IfHeader, destination_relative_path, parse_copy_depth,
-    parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
-    strip_mount_prefix,
+    DavPropfindDepthPolicy, DavProtocolError, Depth, Destination, IfHeader,
+    destination_relative_path, parse_copy_depth, parse_delete_depth, parse_if_header,
+    parse_move_depth, parse_overwrite, parse_propfind_depth, strip_mount_prefix,
 };
 use crate::{path::DavPath, wire::headers::DavOverwrite};
 
@@ -530,13 +530,19 @@ impl DavRequestHead {
 
     /// Parses method-specific protocol headers after the target has been resolved.
     ///
+    /// `propfind_depth` decides whether a `PROPFIND` may use `Depth: infinity` (or omit it, which
+    /// means infinity): [`DavPropfindDepthPolicy::FiniteOnly`] refuses it with `403`
+    /// `DAV:propfind-finite-depth`, [`DavPropfindDepthPolicy::AllowInfinity`] serves it.
+    ///
     /// # Errors
     ///
-    /// Returns [`DavProtocolError`] when the target, destination, or method headers are invalid.
+    /// Returns [`DavProtocolError`] when the target, destination, or method headers are invalid,
+    /// or when the server refuses `PROPFIND Depth: infinity`.
     pub fn parse_known_method(
         method: DavMethod,
         request_target: &DavRequestTarget<'_>,
         headers: &HeaderMap,
+        propfind_depth: DavPropfindDepthPolicy,
     ) -> Result<Self, DavProtocolError> {
         let destination = || {
             destination_relative_path(headers, request_target.mount_path, &request_target.origin)
@@ -545,7 +551,7 @@ impl DavRequestHead {
         // invalid one is the one reported.
         let (depth, overwrite, destination) = match method {
             DavMethod::Propfind => (
-                Some(parse_propfind_depth(headers)?),
+                Some(parse_propfind_depth(headers, propfind_depth)?),
                 DavOverwrite::Allowed,
                 None,
             ),

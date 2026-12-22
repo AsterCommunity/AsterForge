@@ -91,8 +91,13 @@ fn send_with(
             HeaderValue::from_str(value).expect("header value"),
         );
     }
-    let head =
-        DavRequestHead::parse_known_method(DavMethod::Put, &target, &map).expect("request head");
+    let head = DavRequestHead::parse_known_method(
+        DavMethod::Put,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     let body = futures::stream::iter(body.into_iter().map(|chunk| chunk.map(Bytes::from_static)));
     block_on(async {
         let resolved = memory

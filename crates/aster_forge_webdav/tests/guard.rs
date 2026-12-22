@@ -47,8 +47,13 @@ fn head(method: DavMethod, path: &str, if_header: Option<&IfHeader>) -> DavReque
         .expect("origin");
     let uri: http::Uri = format!("/webdav{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
-    let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
-        .expect("request head");
+    let mut head = DavRequestHead::parse_known_method(
+        DavMethod::Get,
+        &target,
+        &HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     head.method = method;
     head.if_header = if_header.cloned();
     head

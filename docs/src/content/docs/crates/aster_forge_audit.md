@@ -452,6 +452,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 - detail struct、serde schema 和脱敏规则。
 - admin API 的查询、权限、分页和展示模型；CSV 导出的路由、权限、行数上限、文件名、列选择、表头文案和产品列。
 - 哪些 action 归入登录活跃、Yggdrasil API 调用或管理操作。
+- 多租户 / namespace 隔离：`AuditLogFilter` 只按 `user_id`、`action`、`entity_type`、`entity_id` 和 `created_at` 过滤，其中 `action`、`entity_type` 均为单值精确匹配；审计表没有 namespace/tenant 列。列表与 CSV 导出一次只接受一个 `AuditLogFilter`，因此把租户编进 `action` / `entity_type` 的产品无法用一次查询或一次导出取得该租户跨多个 action/entity_type 的完整记录；`count_created_between` 只接收时间范围；`count_created_between_with_actions` 与 `count_distinct_users_created_between_with_actions` 支持多个 `action`，但不支持 `entity_type` 列表，也不能与租户范围组合。共享内核当前不提供租户范围原语，产品不能绕过 `AuditLogStore` 直接查 Forge 表；需要按租户完整列表、导出或统计时，须由共享内核增加租户范围过滤与列（见跟踪 issue #952）。
 
 Forge 侧承接：
 

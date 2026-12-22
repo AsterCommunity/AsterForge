@@ -187,6 +187,7 @@ fn parsed_head(method: DavMethod, target: &str) -> DavRequestHead {
         DavMethod::Get,
         &request_target,
         &http::HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
     )
     .expect("request head");
     head.method = method;

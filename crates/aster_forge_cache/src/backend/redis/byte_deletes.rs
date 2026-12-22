@@ -31,7 +31,8 @@ where
     }
 
     /// Keeps `keys` as deletes Redis did not confirm, and makes an eviction past the bound
-    /// visible: the evicted key's staleness window falls back to its Redis TTL, counted instead
+    /// visible: the evicted key's staleness window falls back to its Redis TTL when it has one
+    /// (keys without a TTL can stay readable until an explicit delete succeeds), counted instead
     /// of silent. The WARN is edge-triggered, once per failure run.
     pub(super) fn record_byte_deletes(&self, keys: &[&[u8]]) {
         if keys.is_empty() {
@@ -44,7 +45,8 @@ where
                 aster_forge_logging::warn!(
                     operation = RedisOperation::Delete.as_str(),
                     "redis cache byte deletes kept past their bound; the oldest was evicted and \
-                     its staleness window is the key's redis ttl"
+                     its staleness window is the key's redis ttl (until an explicit delete \
+                     succeeds when it has none)"
                 );
             } else {
                 aster_forge_logging::debug!(

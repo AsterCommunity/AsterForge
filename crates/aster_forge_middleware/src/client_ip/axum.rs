@@ -9,7 +9,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, last_field};
+use super::{
+    FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, MultipleHostHeaders,
+    last_field, request_host,
+};
 
 /// The client-address middleware's configuration: the startup's trusted proxies, and the scheme
 /// the server's listener speaks. Axum doesn't tell a handler whether its connection is TLS (an
@@ -72,13 +75,22 @@ pub async fn client_address(
                 .map(|value| value.to_str().ok()),
         )
     };
+    let host = match request_host(
+        request.uri().authority().map(http::uri::Authority::as_str),
+        headers
+            .get_all(http::header::HOST)
+            .iter()
+            .map(|value| value.to_str().ok()),
+    ) {
+        Ok(host) => host,
+        Err(MultipleHostHeaders) => return http::StatusCode::BAD_REQUEST.into_response(),
+    };
     // The listener's scheme, never the URI's (an absolute-form request names any scheme).
     let origin = trusted.request_origin(
         peer,
         OriginFields {
             scheme: config.scheme,
-            host: field(http::header::HOST.as_str())
-                .or_else(|| request.uri().authority().map(http::uri::Authority::as_str)),
+            host,
             forwarded_proto: field(FORWARDED_PROTO),
             forwarded_host: field(FORWARDED_HOST),
         },

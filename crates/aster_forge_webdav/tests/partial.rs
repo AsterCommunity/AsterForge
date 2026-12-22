@@ -94,7 +94,13 @@ fn send(
             HeaderValue::from_str(value).expect("header value"),
         );
     }
-    let head = DavRequestHead::parse_known_method(method, &target, &map).expect("request head");
+    let head = DavRequestHead::parse_known_method(
+        method,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     let body = futures::stream::iter(body.into_iter().map(|chunk| chunk.map(Bytes::from_static)));
     let alice = DavPrincipal::Authenticated(DavPrincipalId::new("alice").expect("principal id"));
     block_on(async {

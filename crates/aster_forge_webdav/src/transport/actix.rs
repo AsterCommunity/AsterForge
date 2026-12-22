@@ -6,10 +6,8 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
-use crate::wire::headers::DavProtocolError;
+use crate::wire::headers::{DavPropfindDepthPolicy, DavProtocolError};
 use crate::{
-    discovery::capability::DavCapabilitySnapshot,
-    methods::conditional::{DavConditionalPlan, DavConditionalResource},
     wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
@@ -49,23 +47,26 @@ impl DavPreparedBody {
 ///
 /// `origin` is the product's configured origin, if it has one; without it the request's own
 /// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
-/// ([`DavRequestOrigin`]).
+/// ([`DavRequestOrigin`]). `propfind_depth` is the product's choice for `PROPFIND Depth:
+/// infinity`; [`DavPropfindDepthPolicy::FiniteOnly`] refuses it with `403
+/// DAV:propfind-finite-depth`.
 ///
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when the URI, the `Host`, the mount path or the headers are
-/// invalid.
+/// invalid, or when `PROPFIND Depth: infinity` is refused.
 pub fn request_head(
     request: &HttpRequest,
     mount_path: &str,
     origin: Option<&DavRequestOrigin>,
+    propfind_depth: DavPropfindDepthPolicy,
 ) -> Result<Option<DavRequestHead>, DavProtocolError> {
     let request_target = request_target(request, mount_path, origin)?;
     let Some(method) = DavMethod::from_name(request.method().as_str()) else {
         return Ok(None);
     };
     let headers = convert_header_map(request.headers())?;
-    DavRequestHead::parse_known_method(method, &request_target, &headers).map(Some)
+    DavRequestHead::parse_known_method(method, &request_target, &headers, propfind_depth).map(Some)
 }
 
 /// Parses the request target before resolving whether the HTTP method is known to Forge.
@@ -108,18 +109,6 @@ pub fn request_target<'a>(
     DavRequestHead::parse_target(&uri, mount_path, &origin)
 }
 
-/// Applies the resource-aware dispatch gate to an Actix request method.
-///
-/// # Errors
-///
-/// Returns [`crate::discovery::capability::DavMethodGateError`] when the snapshot does not dispatch the request method.
-pub fn gate_request_method(
-    request: &HttpRequest,
-    snapshot: &DavCapabilitySnapshot,
-) -> Result<DavMethod, crate::discovery::capability::DavMethodGateError> {
-    crate::wire::response::gate_method(DavMethod::from_name(request.method().as_str()), snapshot)
-}
-
 /// Converts a transport-neutral response into an Actix response.
 pub fn into_response(response: DavResponse) -> HttpResponse {
     let status = ActixStatusCode::from_u16(response.status.as_u16())
@@ -154,60 +143,8 @@ where
 
 /// Maps a transport-neutral protocol error into its Actix response.
 #[must_use]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The owned error signature composes directly with Result::map_err at the Actix \
-              boundary."
-)]
-pub fn protocol_error_response(error: DavProtocolError) -> HttpResponse {
-    into_response(crate::wire::response::protocol_error_response(&error))
-}
-
-/// Copies Actix headers into the transport-neutral map.
-///
-/// # Errors
-///
-/// Returns [`DavProtocolError`] when an Actix header cannot be represented by `http` 1.x.
-pub fn converted_headers(source: &actix_header::HeaderMap) -> Result<HeaderMap, DavProtocolError> {
-    convert_header_map(source)
-}
-
-/// Converts Actix headers and runs the method-aware conditional request planner.
-///
-/// # Errors
-///
-/// Returns a compact typed failure when header conversion or conditional planning fails.
-pub fn plan_http_conditionals(
-    headers: &actix_header::HeaderMap,
-    method: DavMethod,
-    resource: DavConditionalResource<'_>,
-) -> Result<DavConditionalPlan, crate::methods::conditional::DavConditionalPlanError> {
-    let headers = converted_headers(headers)?;
-    crate::methods::conditional::plan_http_conditionals(method, &headers, resource)
-}
-
-/// Maps a refused capability declaration to Actix at the handler boundary.
-#[must_use]
-pub fn capability_error_response(
-    error: &crate::discovery::capability::DavCapabilityPlanError,
-) -> HttpResponse {
-    into_response(crate::wire::response::capability_plan_error_response(error))
-}
-
-/// Maps a rejected method gate to the canonical 405 Actix response.
-#[must_use]
-pub fn method_gate_error_response(snapshot: &DavCapabilitySnapshot) -> HttpResponse {
-    into_response(crate::wire::response::method_not_allowed_response(snapshot))
-}
-
-/// Maps conditional planning failures to Actix at the handler boundary.
-#[must_use]
-pub fn conditional_plan_error_response(
-    error: &crate::methods::conditional::DavConditionalPlanError,
-) -> HttpResponse {
-    into_response(crate::wire::response::conditional_plan_error_response(
-        error,
-    ))
+pub fn protocol_error_response(error: &DavProtocolError) -> HttpResponse {
+    into_response(crate::wire::response::protocol_error_response(error))
 }
 
 /// Copies Actix header types into the transport-neutral `http` 1.x map.

@@ -60,7 +60,13 @@ fn head(method: DavMethod, path: &str, headers: &[(&str, &str)]) -> DavRequestHe
             HeaderValue::from_str(value).expect("header value"),
         );
     }
-    DavRequestHead::parse_known_method(method, &target, &map).expect("request head")
+    DavRequestHead::parse_known_method(
+        method,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head")
 }
 
 fn send_lock(

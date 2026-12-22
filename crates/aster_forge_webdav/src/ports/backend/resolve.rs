@@ -109,7 +109,7 @@ pub trait DavResolve: Send + Sync {
 /// let uri = "/webdav/a.txt".parse().unwrap();
 /// let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).unwrap();
 /// let mut head =
-///     DavRequestHead::parse_known_method(DavMethod::Get, &target, &http::HeaderMap::new()).unwrap();
+///     DavRequestHead::parse_known_method(DavMethod::Get, &target, &http::HeaderMap::new(), aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity).unwrap();
 /// head.method = DavMethod::Put; // the parsed fields stay the caller's
 /// assert_eq!(head.target().as_str(), "/a.txt");
 /// ```
@@ -120,7 +120,7 @@ pub trait DavResolve: Send + Sync {
 /// let uri = "/webdav/a.txt".parse().unwrap();
 /// let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).unwrap();
 /// let mut head =
-///     DavRequestHead::parse_known_method(DavMethod::Get, &target, &http::HeaderMap::new()).unwrap();
+///     DavRequestHead::parse_known_method(DavMethod::Get, &target, &http::HeaderMap::new(), aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity).unwrap();
 /// head.target = DavPath::new("/destination.txt").unwrap();
 /// ```
 ///

@@ -73,3 +73,24 @@ const FORWARDING_HEADERS: [&str; 4] = [FORWARDED_FOR, FORWARDED, FORWARDED_PROTO
 fn last_field<'h>(fields: impl Iterator<Item = Option<&'h str>>) -> Option<&'h str> {
     fields.last().flatten()
 }
+
+/// Why a request cannot name one host: it carries more than one `Host` header field line.
+#[cfg(any(feature = "actix", feature = "axum"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MultipleHostHeaders;
+
+/// The host a request names: its target authority (the HTTP/2 `:authority` or an absolute-form
+/// request target, which RFC 9112 §3.2.2 requires an origin server to use instead of any `Host`
+/// header), else its single `Host` header. More than one `Host` header field line is refused
+/// (RFC 9112 §3.2 requires a 400 response).
+#[cfg(any(feature = "actix", feature = "axum"))]
+fn request_host<'h>(
+    authority: Option<&'h str>,
+    mut host_fields: impl Iterator<Item = Option<&'h str>>,
+) -> Result<Option<&'h str>, MultipleHostHeaders> {
+    let first = host_fields.next();
+    if host_fields.next().is_some() {
+        return Err(MultipleHostHeaders);
+    }
+    Ok(authority.or(first.flatten()))
+}

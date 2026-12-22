@@ -45,6 +45,9 @@ struct FakeRedisClient {
     refuse_deletes: AtomicBool,
     /// Runs inside a group lookup, before the fake answers: a test's interleaving point.
     group_lookup_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Runs after a write lands in the fake, before the fake answers: a test's interleaving
+    /// point for a delete recorded while a write is in flight.
+    write_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     get_calls: AtomicUsize,
     take_calls: AtomicUsize,
     set_calls: AtomicUsize,
@@ -165,6 +168,17 @@ impl FakeRedisClient {
         self.ping_calls.load(Ordering::SeqCst)
     }
 
+    fn run_write_hook(&self) {
+        if let Some(hook) = self
+            .write_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            hook();
+        }
+    }
+
     fn maybe_fail(&self) -> redis::RedisResult<()> {
         if self.fail_operations.load(Ordering::SeqCst) {
             Err(redis::RedisError::from((
@@ -219,6 +233,7 @@ impl RedisClient for Arc<FakeRedisClient> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key.to_string(), value);
+        self.run_write_hook();
         Ok(())
     }
 
@@ -238,6 +253,8 @@ impl RedisClient for Arc<FakeRedisClient> {
             Ok(None)
         } else {
             entries.insert(key.to_string(), value);
+            drop(entries);
+            self.run_write_hook();
             Ok(Some("OK".to_string()))
         }
     }
@@ -273,6 +290,8 @@ impl RedisClient for Arc<FakeRedisClient> {
         } else {
             entries.insert(key.to_string(), next.to_string().into_bytes());
         }
+        drop(entries);
+        self.run_write_hook();
         Ok(Some(next.to_string().into_bytes()))
     }
 

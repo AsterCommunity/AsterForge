@@ -387,8 +387,13 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
         .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
-    let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
-        .expect("request head");
+    let mut head = DavRequestHead::parse_known_method(
+        DavMethod::Get,
+        &target,
+        &HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     head.method = method;
     head.if_header = if_header;
     head
@@ -616,7 +621,13 @@ fn request_with_headers(
             HeaderValue::from_str(value).expect("header value"),
         );
     }
-    DavRequestHead::parse_known_method(method, &target, &map).expect("request head")
+    DavRequestHead::parse_known_method(
+        method,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head")
 }
 
 const LOCKINFO: &str = r#"<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
@@ -786,9 +797,13 @@ fn one_resolution_before_the_head_serves_the_request() {
         DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     // Before the head: the capability gate reads this target.
     let target = block_on(files.resolve(request_target.target())).expect("resolution");
-    let head =
-        DavRequestHead::parse_known_method(DavMethod::Put, &request_target, &HeaderMap::new())
-            .expect("request head");
+    let head = DavRequestHead::parse_known_method(
+        DavMethod::Put,
+        &request_target,
+        &HeaderMap::new(),
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     let resource = DavRequestResource::bind(&head, target).expect("the request's own target");
     let locks = counted_locks(Vec::new());
     assert_eq!(evaluate_if(&files, &locks, &resource), Ok(()));

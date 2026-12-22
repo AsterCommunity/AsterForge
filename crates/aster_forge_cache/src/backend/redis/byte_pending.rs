@@ -1,14 +1,16 @@
 //! Byte-key deletes Redis did not confirm, kept until a later one lands.
 //!
 //! A byte-key delete Redis never ran leaves the old value readable there until the key's TTL
-//! expires. The set keeps such keys so this instance never reads Redis for them again (its own
-//! delete should have hidden the value), and so a later operation replays the `DEL`: replaying
-//! a delete is harmless, so one whose reply was lost is simply repeated.
+//! expires (or until an explicit delete lands when the key has no TTL). The set keeps such keys
+//! so this instance never reads Redis for them again (its own delete should have hidden the
+//! value), and so a later operation replays the `DEL`: replaying a delete is harmless, so one
+//! whose reply was lost is simply repeated.
 //!
 //! Unlike the group path there is no root to collapse into — byte keys are the product's
 //! arbitrary strings — so past [`BYTE_PENDING_DELETES_CAP`] keys the oldest is evicted and the
 //! loss is made visible (`CacheEvent::ByteDeletesEvicted`): that key's staleness window falls
-//! back to its Redis TTL, bounded and counted, instead of a silent resurface.
+//! back to its Redis TTL when it has one (keys without a TTL can stay readable until an explicit
+//! delete succeeds), counted instead of a silent resurface.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -50,10 +52,23 @@ impl BytePendingDeletes {
         self.state().keys.contains_key(key)
     }
 
-    /// Forgets `key`: this instance has since written it, so an older delete must not land
-    /// after the newer write and hide it.
-    pub(super) fn remove(&self, key: &[u8]) {
-        self.state().keys.remove(key);
+    /// The current record sequence; a write captures it when it starts so its completion only
+    /// cancels deletes recorded before it.
+    pub(super) fn sequence(&self) -> u64 {
+        self.state().sequence
+    }
+
+    /// Forgets `key` only when its kept delete was recorded at or before `sequence`: a delete
+    /// recorded while the write was in flight is newer and must still replay.
+    pub(super) fn remove_recorded_up_to(&self, key: &[u8], sequence: u64) {
+        let mut state = self.state();
+        if state
+            .keys
+            .get(key)
+            .is_some_and(|recorded| *recorded <= sequence)
+        {
+            state.keys.remove(key);
+        }
     }
 
     /// Keeps `keys`, and says whether the oldest had to be evicted past the cap.

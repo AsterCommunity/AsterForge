@@ -116,6 +116,9 @@ pub enum DavProtocolErrorKind {
     BadRequest,
     /// A failed precondition; maps to `412 Precondition Failed`.
     PreconditionFailed,
+    /// `PROPFIND Depth: infinity` refused by a finite-only server: maps to `403 Forbidden` with
+    /// the `DAV:propfind-finite-depth` precondition error ([RFC 4918 §9.1.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.1.1)).
+    PropfindFiniteDepth,
 }
 
 /// A product-neutral `WebDAV` protocol error.
@@ -161,19 +164,50 @@ impl DavProtocolError {
             message: "Precondition failed",
         }
     }
+
+    pub(crate) fn propfind_finite_depth() -> Self {
+        Self {
+            kind: DavProtocolErrorKind::PropfindFiniteDepth,
+            status: StatusCode::FORBIDDEN,
+            message: "PROPFIND Depth: infinity is not supported",
+        }
+    }
 }
 
-/// Parses the `Depth` semantics used by `PROPFIND`.
+/// How a server treats a `PROPFIND` with `Depth: infinity` (or without a `Depth` header, which
+/// servers SHOULD treat as `Depth: infinity`, [RFC 4918 §9.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.1)).
+/// A server MAY refuse infinite-depth PROPFIND with `403 Forbidden` and the
+/// `DAV:propfind-finite-depth` precondition ([§9.1.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.1.1)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DavPropfindDepthPolicy {
+    /// Refuse `Depth: infinity` and an absent `Depth` with `403` `DAV:propfind-finite-depth`.
+    /// The recommended default: infinite-depth PROPFIND is disabled.
+    FiniteOnly,
+    /// Serve `Depth: infinity` and an absent `Depth` as infinite.
+    AllowInfinity,
+}
+
+/// Parses the `Depth` semantics used by `PROPFIND` under `policy`.
 ///
 /// # Errors
 ///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_propfind_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError> {
-    match parse_depth_header(headers)? {
-        Some(Depth::Zero) => Ok(Depth::Zero),
-        Some(Depth::One) => Ok(Depth::One),
-        Some(Depth::Infinity) | None => Ok(Depth::Infinity),
+/// Returns an error when the `WebDAV` header is malformed or its condition fails, including
+/// [`DavProtocolErrorKind::PropfindFiniteDepth`] (`403`) when `policy` is
+/// [`DavPropfindDepthPolicy::FiniteOnly`] and the request asks for `Depth: infinity` (or omits
+/// `Depth`).
+pub fn parse_propfind_depth(
+    headers: &HeaderMap,
+    policy: DavPropfindDepthPolicy,
+) -> Result<Depth, DavProtocolError> {
+    let depth = match parse_depth_header(headers)? {
+        Some(Depth::Zero) => Depth::Zero,
+        Some(Depth::One) => Depth::One,
+        Some(Depth::Infinity) | None => Depth::Infinity,
+    };
+    if depth == Depth::Infinity && policy == DavPropfindDepthPolicy::FiniteOnly {
+        return Err(DavProtocolError::propfind_finite_depth());
     }
+    Ok(depth)
 }
 
 /// Parses the `Depth` semantics used by `COPY`.

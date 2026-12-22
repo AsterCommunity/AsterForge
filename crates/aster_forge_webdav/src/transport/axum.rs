@@ -10,7 +10,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use http_body_util::LengthLimitError;
 
 use crate::{
-    wire::headers::DavProtocolError,
+    wire::headers::{DavPropfindDepthPolicy, DavProtocolError},
     wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
@@ -25,28 +25,51 @@ pub enum DavPreparedBody {
     Bytes(Vec<u8>),
 }
 
+impl DavPreparedBody {
+    /// Returns the collected XML bytes, or an empty slice for bodyless methods.
+    #[must_use]
+    pub fn xml(&self) -> &[u8] {
+        match self {
+            Self::None | Self::Bytes(_) => &[],
+            Self::Xml(body) => body,
+        }
+    }
+
+    /// Returns collected opaque bytes, or an empty slice for other body policies.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(body) => body,
+            Self::None | Self::Xml(_) => &[],
+        }
+    }
+}
+
 /// Parses an Axum request into the transport-neutral request head, as
 /// [`crate::transport::actix::request_head`] does for Actix.
 ///
 /// `origin` is the product's configured origin, if it has one; without it the request's own
 /// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
-/// ([`DavRequestOrigin`]).
+/// ([`DavRequestOrigin`]). `propfind_depth` is the product's choice for `PROPFIND Depth:
+/// infinity`; [`DavPropfindDepthPolicy::FiniteOnly`] refuses it with `403
+/// DAV:propfind-finite-depth`.
 ///
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when the URI, the `Host`, the mount path or the headers are
-/// invalid.
+/// invalid, or when `PROPFIND Depth: infinity` is refused.
 pub fn request_head(
     request: &Request,
     mount_path: &str,
     origin: Option<&DavRequestOrigin>,
+    propfind_depth: DavPropfindDepthPolicy,
 ) -> Result<Option<DavRequestHead>, DavProtocolError> {
     let target = request_target(request, mount_path, origin)?;
     let Some(method) = DavMethod::from_name(request.method().as_str()) else {
         return Ok(None);
     };
     let headers = convert_header_map(request.headers())?;
-    DavRequestHead::parse_known_method(method, &target, &headers).map(Some)
+    DavRequestHead::parse_known_method(method, &target, &headers, propfind_depth).map(Some)
 }
 
 /// Parses the request target before resolving whether the HTTP method is known to Forge.
@@ -188,8 +211,15 @@ pub async fn prepare_request_body(
     }
 }
 
-/// Rejects the first non-empty chunk without reading the rest of the body.
-async fn ensure_empty_body(body: Body) -> Result<(), DavBodyError> {
+/// Rejects the first non-empty body chunk without buffering the remaining body.
+///
+/// A body over a length limit layer is [`DavBodyError::BodyNotAllowed`]: that limit only trips
+/// on body data, and the method takes none, as the Actix adapter reports it.
+///
+/// # Errors
+///
+/// Returns [`DavBodyError`] when reading fails or the body is not empty.
+pub async fn ensure_empty_body(body: Body) -> Result<(), DavBodyError> {
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|error| {
@@ -206,8 +236,17 @@ async fn ensure_empty_body(body: Body) -> Result<(), DavBodyError> {
     Ok(())
 }
 
-/// Collects at most `maximum` bytes, failing on the chunk that would exceed it.
-async fn collect_bounded_body(body: Body, maximum: usize) -> Result<Vec<u8>, DavBodyError> {
+/// Collects a bounded request body for parsing by the protocol or product layer.
+///
+/// The limit is enforced while the body streams in: a body of exactly `maximum` bytes is
+/// accepted, and the chunk that would take it past `maximum` ends the read with
+/// [`DavBodyError::BodyTooLarge`] without buffering the rest. A forbidden body is rejected at
+/// its first non-empty chunk.
+///
+/// # Errors
+///
+/// Returns [`DavBodyError`] when reading fails or the configured maximum is exceeded.
+pub async fn collect_bounded_body(body: Body, maximum: usize) -> Result<Vec<u8>, DavBodyError> {
     let mut chunks = body.into_data_stream();
     let mut collected = Vec::with_capacity(maximum.min(4096));
     while let Some(chunk) = chunks.next().await {

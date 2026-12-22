@@ -422,8 +422,8 @@ where
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
         self.flush_byte_deletes().await;
         if self.byte_pending.contains(key.as_bytes()) {
-            // Same as `get_bytes`: the delete inside the take has not landed on Redis, so the
-            // value there is one this instance should not serve. The local shadow only.
+            // Same as `get_bytes`: the delete inside the take has not been confirmed on Redis,
+            // so the value there is one this instance should not serve. The local shadow only.
             return self.local.take_bytes(key).await;
         }
         match self
@@ -437,9 +437,9 @@ where
             }
             Ok(None) => self.local.take_bytes(key).await,
             Err(_) => {
-                // The pop did not land: the caller learned nothing, and the value stays live on
-                // Redis. Keep it pending like a delete, so this instance replays it and does not
-                // serve the value until the replay lands.
+                // The pop was not confirmed (it may have run): the caller learned nothing and
+                // the value may still be live on Redis. Keep it pending like a delete, so this
+                // instance replays it and does not serve the value until the replay lands.
                 self.record_byte_deletes(&[key.as_bytes()]);
                 self.local.take_bytes(key).await
             }
@@ -455,6 +455,7 @@ where
             self.delete(key).await;
             return;
         }
+        let pending_before = self.byte_pending.sequence();
         if self
             .redis_operation(
                 RedisOperation::Set,
@@ -464,9 +465,11 @@ where
             .ok()
             .is_some()
         {
-            // The write is newer than any delete of this key still kept: it must not land
-            // after the write and hide it.
-            self.byte_pending.remove(key.as_bytes());
+            // The write is newer than any delete of this key kept before it began: cancel that
+            // replay, or it would land after the write and hide it. A delete recorded while the
+            // write was in flight is newer and keeps its replay.
+            self.byte_pending
+                .remove_recorded_up_to(key.as_bytes(), pending_before);
             self.delete_local(key).await;
         } else {
             self.set_local_bytes(key, value, ttl_secs).await;
@@ -499,6 +502,7 @@ where
                 None => self.set_local_bytes_if_absent(key, value, Some(0)).await,
             };
         }
+        let pending_before = self.byte_pending.sequence();
         match self
             .redis_operation(
                 RedisOperation::SetIfAbsent,
@@ -508,9 +512,11 @@ where
             .ok()
         {
             Some(Some(_)) => {
-                // The claim is a newer write than any kept delete: cancel the replay, or it
-                // would land after the write and hide it.
-                self.byte_pending.remove(key.as_bytes());
+                // The claim is a newer write than any delete kept before it began: cancel that
+                // replay, or it would land after the write and hide it. A delete recorded while
+                // the claim was in flight is newer and keeps its replay.
+                self.byte_pending
+                    .remove_recorded_up_to(key.as_bytes(), pending_before);
                 self.delete_local(key).await;
                 SetIfAbsent::Claimed
             }
@@ -527,6 +533,7 @@ where
             return None;
         }
         let ttl = ttl_secs.unwrap_or(self.default_ttl);
+        let pending_before = self.byte_pending.sequence();
         match self
             .redis_operation(
                 RedisOperation::Increment,
@@ -538,6 +545,14 @@ where
             // Redis answered, so it is authoritative for the counter: drop any local shadow
             // left from an outage. A nil reply is a rejected value, not an outage.
             Some(value) => {
+                // A successful counter write is newer than any delete of this key kept before
+                // it began: cancel that replay, or it would land after the write and hide it. A
+                // delete recorded while the increment was in flight is newer and keeps its
+                // replay; a nil reply wrote nothing, so a kept delete still applies then.
+                if value.is_some() {
+                    self.byte_pending
+                        .remove_recorded_up_to(key.as_bytes(), pending_before);
+                }
                 self.delete_local(key).await;
                 value.as_deref().and_then(crate::parse_counter)
             }

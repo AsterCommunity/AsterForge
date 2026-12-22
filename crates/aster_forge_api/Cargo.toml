@@ -16,6 +16,13 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
+# The strict OpenAPI -> TypeScript SDK check: exports the lib schema, generates with the pinned
+# openapi-typescript and TypeScript 6, and type-checks the fixtures (the script runs on Node's
+# npx, which the Linux runner provides).
+[[package.metadata.aster-forge.test]]
+name = "response-sdk"
+script = "scripts/test-api-response-sdk.sh"
+
 [package.metadata.docs.rs]
 all-features = true
 

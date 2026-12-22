@@ -7,7 +7,10 @@ use actix_web::{
 use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
 use futures::future::{Either, Ready, err, ok};
 
-use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, last_field};
+use super::{
+    FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, MultipleHostHeaders,
+    last_field, request_host,
+};
 
 /// Resolves each request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) and
 /// [`RequestOrigin`](aster_forge_utils::url::RequestOrigin) from its peer, scheme, `Host` and
@@ -81,6 +84,20 @@ where
                 .map(|value| value.to_str().ok()),
         );
         let field = |name| last_field(headers.get_all(name).map(|value| value.to_str().ok()));
+        let host = match request_host(
+            request
+                .uri()
+                .authority()
+                .map(actix_web::http::uri::Authority::as_str),
+            headers.get_all("host").map(|value| value.to_str().ok()),
+        ) {
+            Ok(host) => host,
+            Err(MultipleHostHeaders) => {
+                return Either::Right(err(actix_web::error::ErrorBadRequest(
+                    "multiple Host headers",
+                )));
+            }
+        };
         // The connection's own scheme and host, never `ConnectionInfo` (which reads forwarded
         // headers from any client).
         // The listener's scheme: actix marks the app config secure when the server terminates
@@ -93,12 +110,7 @@ where
                 } else {
                     Scheme::Http
                 },
-                host: field("host").or_else(|| {
-                    request
-                        .uri()
-                        .authority()
-                        .map(actix_web::http::uri::Authority::as_str)
-                }),
+                host,
                 forwarded_proto: field(FORWARDED_PROTO),
                 forwarded_host: field(FORWARDED_HOST),
             },

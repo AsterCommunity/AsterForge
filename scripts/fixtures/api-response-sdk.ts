@@ -40,41 +40,41 @@ const failure: DriveFailure = {
 const nullData: DriveFailure = { code: "success", msg: "", data: null };
 void [profile, task, gate, group, failure, nullData];
 
-// @ts-expect-error Product codes must not leak across envelope schemas.
 const wrongCode: DriveProfile = {
+	// @ts-expect-error Product codes must not leak across envelope schemas.
 	code: "account.identifier_conflict",
 	msg: "",
 };
-// @ts-expect-error Task fields must not replace a profile DTO.
 const wrongData: DriveProfile = {
 	code: "success",
 	msg: "",
+	// @ts-expect-error Task fields must not replace a profile DTO.
 	data: { id: 1, completed: true },
 };
-// @ts-expect-error Error metadata retains a boolean retryability contract.
 const wrongMetadata: DriveFailure = {
 	code: "rate_limited",
 	msg: "",
+	// @ts-expect-error Error metadata retains a boolean retryability contract.
 	error: { retryable: "yes" },
 };
-// @ts-expect-error Typed diagnostics reject unvalidated field types.
 const wrongDiagnostic: DriveFailure = {
 	code: "rate_limited",
 	msg: "",
+	// @ts-expect-error Typed diagnostics reject unvalidated field types.
 	error: { retryable: true, diagnostic: { kind: 42, message: "bad" } },
 };
 // @ts-expect-error Unit-valued data is JSON null, not unconstrained JSON.
 const wrongUnit: DriveFailure = { code: "success", msg: "", data: {} };
-// @ts-expect-error Nested DTO references retain their required fields.
 const wrongGroup: GateGroup = {
 	code: "success",
 	msg: "",
+	// @ts-expect-error Nested DTO references retain their required fields.
 	data: { owner: { id: 7 } },
 };
-// @ts-expect-error A missing diagnostic type cannot carry arbitrary diagnostic JSON.
 const wrongGateDiagnostic: GateProfile = {
 	code: "account.identifier_conflict",
 	msg: "",
+	// @ts-expect-error A missing diagnostic type cannot carry arbitrary diagnostic JSON.
 	error: { retryable: false, diagnostic: {} },
 };
 void [

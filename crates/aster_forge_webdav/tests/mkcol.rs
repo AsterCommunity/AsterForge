@@ -48,8 +48,13 @@ fn send(memory: &Memory, path: &str, headers: &[(&str, &str)]) -> DavResponse {
             HeaderValue::from_str(value).expect("header value"),
         );
     }
-    let head =
-        DavRequestHead::parse_known_method(DavMethod::Mkcol, &target, &map).expect("request head");
+    let head = DavRequestHead::parse_known_method(
+        DavMethod::Mkcol,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
     let alice = DavPrincipal::Authenticated(DavPrincipalId::new("alice").expect("principal id"));
     block_on(async {
         let resolved = memory
