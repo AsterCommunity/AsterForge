@@ -122,7 +122,7 @@ impl RotatingFile {
                 self.next_rotation = next_boundary(now, self.name.period_seconds());
                 self.failed = None;
                 if let Err(error) = self.prune() {
-                    self.report_prune_failure(error);
+                    self.report_prune_failure(&error);
                 }
             }
             Err(error) => {
@@ -135,13 +135,13 @@ impl RotatingFile {
                     ));
                 }
                 if let Err(error) = self.prune_failed_period() {
-                    self.report_prune_failure(error);
+                    self.report_prune_failure(&error);
                 }
             }
         }
     }
 
-    fn report_prune_failure(&self, error: io::Error) {
+    fn report_prune_failure(&self, error: &io::Error) {
         report(format_args!(
             "removing old log files in `{}` failed: {error}",
             self.directory.display()
