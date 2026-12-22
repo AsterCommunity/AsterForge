@@ -47,13 +47,13 @@ Forge holds mechanisms, not product semantics. Permissions, user-facing API beha
 
 ## Crates
 
-Crate names use the `aster_forge_` prefix and match their crates.io names. They are organized in the layers of [RFC 0001](https://forge.docs.astercosm.com/en/rfcs/0001-crate-layers-and-domain-owned-tables/): a crate depends only on lower layers (plus listed same-layer edges), and CI checks this from `cargo metadata`. The Tables column lists the tables a crate owns; L0 crates own none.
+Crate names use the `aster_forge_` prefix and match their crates.io names. They are organized in the layers of [RFC 0001](https://forge.docs.astercosm.com/en/rfcs/0001-crate-layers-and-domain-owned-tables/): a crate depends only on lower layers (plus listed same-layer edges), and CI checks this from `cargo metadata`. Each crate page lists the tables that crate owns; L0 crates own none.
 
 ### L0: primitives
 
 | Crate | Role |
 | --- | --- |
-| [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/) | Connections, transactions, row locks and lock witnesses, store clocks, pagination, `ForgeStore` and `ForgeReady`; owns no tables |
+| [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/) | Connections, transactions, row locks and lock witnesses, store clocks, `ForgeStore` and `ForgeReady`; owns no tables |
 | [`aster_forge_db_migration`](https://forge.docs.astercosm.com/crates/aster_forge_db_migration/) | Migration runner with its own history table, migration lock, DDL and import helpers; owns no tables |
 | [`aster_forge_logging`](https://forge.docs.astercosm.com/crates/aster_forge_logging/) | Logging facade, `LoggingConfig` and outputs; every Forge crate logs through it |
 | [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | The product-wide rustls crypto provider (aws-lc-rs) and the shared `TlsNotCompiled` error |
@@ -75,29 +75,29 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 
 ### L1: infrastructure
 
-| Crate | Role | Tables |
-| --- | --- | --- |
-| [`aster_forge_runtime`](https://forge.docs.astercosm.com/crates/aster_forge_runtime/) | `AsterRuntime`, components, health, startup and shutdown phases, runtime leases | `aster_forge_runtime_leases` |
-| [`aster_forge_tasks`](https://forge.docs.astercosm.com/crates/aster_forge_tasks/) | Background task mechanics, workers and scheduled tasks | `aster_forge_scheduled_tasks` |
-| [`aster_forge_config`](https://forge.docs.astercosm.com/crates/aster_forge_config/) | Typed runtime configuration, snapshots and reload notification | `aster_forge_system_config` |
-| [`aster_forge_config_macros`](https://docs.rs/aster_forge_config_macros) | Derives for configuration validation | — |
-| [`aster_forge_cache`](https://forge.docs.astercosm.com/crates/aster_forge_cache/) | Memory and Redis cache backends, GCRA rate limiting | — |
-| [`aster_forge_events`](https://forge.docs.astercosm.com/crates/aster_forge_events/) | Transient cross-process event transport | — |
-| [`aster_forge_metrics`](https://forge.docs.astercosm.com/crates/aster_forge_metrics/) | Metrics recorders and registration; Prometheus and OTLP | — |
-| [`aster_forge_observability`](https://forge.docs.astercosm.com/crates/aster_forge_observability/) | HTTP observability endpoints | — |
-| [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files layer | — |
-| [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE layer | — |
-| [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Bridge contracts for Apple File Provider extensions | — |
-| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | External auth provider drivers: the OIDC and OAuth2 protocol, the claims-to-profile mapping and its evidence; protocol only | — |
+| Crate | Role |
+| --- | --- |
+| [`aster_forge_runtime`](https://forge.docs.astercosm.com/crates/aster_forge_runtime/) | `AsterRuntime`, components, health, startup and shutdown phases, runtime leases |
+| [`aster_forge_tasks`](https://forge.docs.astercosm.com/crates/aster_forge_tasks/) | Background task mechanics, workers and scheduled tasks |
+| [`aster_forge_config`](https://forge.docs.astercosm.com/crates/aster_forge_config/) | Typed runtime configuration, snapshots and reload notification |
+| [`aster_forge_config_macros`](https://docs.rs/aster_forge_config_macros) | Derives for configuration validation |
+| [`aster_forge_cache`](https://forge.docs.astercosm.com/crates/aster_forge_cache/) | Memory and Redis cache backends, GCRA rate limiting |
+| [`aster_forge_events`](https://forge.docs.astercosm.com/crates/aster_forge_events/) | Transient cross-process event transport |
+| [`aster_forge_metrics`](https://forge.docs.astercosm.com/crates/aster_forge_metrics/) | Metrics recorders and registration; Prometheus and OTLP |
+| [`aster_forge_observability`](https://forge.docs.astercosm.com/crates/aster_forge_observability/) | HTTP observability endpoints |
+| [`aster_forge_cloud_files_windows`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows/) | Windows Cloud Files layer |
+| [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE layer |
+| [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Bridge contracts for Apple File Provider extensions |
+| [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | External auth provider drivers: the OIDC and OAuth2 protocol, the claims-to-profile mapping and its evidence; protocol only |
 
 ### L2: domains
 
-| Crate | Role | Tables |
-| --- | --- | --- |
-| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | Sessions and JWT, passwords, login backoff, accounts, MFA, one-time verification tokens and send cooldowns | `aster_forge_auth_accounts`, `aster_forge_auth_totp_factors`, `aster_forge_auth_recovery_codes`, `aster_forge_auth_verification_tokens`, `aster_forge_auth_verification_cooldowns` |
-| [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | Templates, SMTP, the transactional outbox and its dispatch | `aster_forge_mail_outbox` |
-| [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | Buffered and transactional audit writes, filtered queries and retention | `aster_forge_audit_logs` |
-| [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV protocol engine with Actix and Axum adapters | — |
+| Crate | Role |
+| --- | --- |
+| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | Sessions and JWT, passwords, login backoff, accounts, MFA, one-time verification tokens and send cooldowns |
+| [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | Templates, SMTP, the transactional outbox and its dispatch |
+| [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | Buffered and transactional audit writes, filtered queries and retention |
+| [`aster_forge_webdav`](https://forge.docs.astercosm.com/crates/aster_forge_webdav/) | WebDAV protocol engine with Actix and Axum adapters |
 
 ### L3: compositions, and test support
 

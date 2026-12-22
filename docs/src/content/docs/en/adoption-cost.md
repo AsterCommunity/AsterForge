@@ -39,14 +39,14 @@ PR6 (ops), PR7 (MFA) and PR8 (leftovers) haven't started.
 
 ### Cost per area
 
-The table is the baseline before #704: since then the product names no stage type, its hooks take only a `TransactionRef`, and it calls no `advance`.
+The table is the baseline before #704: since then the product names no stage type, its hooks take only a `TransactionRef`, and it calls no `advance`. The measured revision (`ac4a413b`) predates #692: auth's features were then `flows`, `password`, `tokens` and `verification`, and #692 merged `flows`, `tokens` and `verification` into `accounts`. Feature names in the table follow the current manifest with the measured names in parentheses; the numbers stay as measured.
 
 | Area | Hooks / trait methods (impl lines) | Glue lines | Generics and stage types named | Features |
 |---|---|---|---|---|
-| auth accounts | `AccountHooks`: 14 methods + 3 associated types (244). All 14 are required (15 with `mfa`); none has a default. | 600 | `AuthTxn<'_, Account>` ×8 and `AuthTxn<'_, Identity>` ×3 in hook signatures; `CredentialVerifier<UsernamePolicy>` | auth `flows`, `password`, `tokens`, `verification`; migration crate auth `accounts`, `migrations` |
-| auth flows | none of its own (uses `AccountHooks`) | ≤ 1,379 | `FlowError<AsterError>`; no stage types | auth `flows`, `verification` |
+| auth accounts | `AccountHooks`: 14 methods + 3 associated types (244). All 14 are required (15 with `mfa`); none has a default. | 600 | `AuthTxn<'_, Account>` ×8 and `AuthTxn<'_, Identity>` ×3 in hook signatures; `CredentialVerifier<UsernamePolicy>` | auth `accounts` (measured with: `flows`, `password`, `tokens`, `verification`); migration crate auth `accounts`, `migrations` |
+| auth flows | none of its own (uses `AccountHooks`) | ≤ 1,379 | `FlowError<AsterError>`; no stage types | auth `accounts` (measured with: `flows`, `verification`) |
 | external sign-in | `ExternalHooks`: 1 method (19); `ValidatableConfig` for `[secrets]` (5) | 315 | `AuthTxn<'_, Provider, H>` with `H: Holder`; `advance::<Provider>()`, `advance::<Identity>()` in the provider deletion | auth `external`; external_auth `github`, `google`, `microsoft`, `qq` (model crate `sea-orm`); crypto `master-key`, migration crate `secret-envelope` |
-| sessions | none (calls only) | ≤ 991 | `advance::<Flow>()` and `advance::<Mfa>()` around `NoSecondFactors` at both sign-in call sites (panel, launcher); `VerifiedCredential<LoginAccount, LoginIdentifier>`, `CredentialError<AccountStoreError>` | auth `tokens` |
+| sessions | none (calls only) | ≤ 991 | `advance::<Flow>()` and `advance::<Mfa>()` around `NoSecondFactors` at both sign-in call sites (panel, launcher); `VerifiedCredential<LoginAccount, LoginIdentifier>`, `CredentialError<AccountStoreError>` | auth `accounts` (measured with: `tokens`) |
 | mfa | not adopted | – | – | `mfa` off |
 | mail | `MailOutboxHandler`: 7 methods + 1 associated type (84) | 278 | `RuntimeComponentBundleRegistration`, `ShutdownResourceComponent` | mail `runtime-component`, `store`; migration crate `migrations` |
 | tasks | 11 traits, 53 methods in 13 impl blocks (553): `ClaimedTaskExecutionStore` 15, `TaskConsumer` 9, `BackgroundTaskSpec` 7 ×2, `TaskRecord` 4, `ExecutableTaskRecord` 3, `RegisteredRuntimeTaskKind` 3, and 1 each for `LifecycleTaskRecord`, `ClaimableTaskRecord`, `TaskClaimStore`, `TaskHeartbeatStore`, `DispatchLane` | 966 | `BackgroundTaskSpec<State, Task, Config, Context, Error>` (5 type parameters, pinned with 4 associated types in a product sub-trait), `TaskClaimStore<Task, Kind, Lane>`, `ClaimedTaskExecutionStore<Task, Kind>`, `TaskRecord<Kind>` and two more record traits | tasks `runtime-component`, `store`; migration crate `migrations` |

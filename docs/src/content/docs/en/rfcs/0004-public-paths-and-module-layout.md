@@ -9,6 +9,7 @@ title: "RFC 0004: One public path per item, and module files that match the modu
 | Date | 2026-12-10 |
 | Tracking issue | [#561](https://github.com/AsterCommunity/AsterForge/issues/561) |
 | Related | RFC 0001 (#178), epic #558 (#548–#557) |
+| Revision | 2026-12-22: `aster_forge_auth` features follow the combinations products choose (#692); rule 6's example is updated, see "Amendment (2026-12-22): aster_forge_auth features follow the combinations products choose" |
 
 ## Summary
 
@@ -18,6 +19,13 @@ Every public item of a Forge crate has **exactly one public path**. A crate expo
 - A crate with several domains exposes each domain as a public module, and its root re-exports nothing from them.
 
 Module files match the module tree: no `#[path]` in `src/`, and no `mod.rs`. Feature names and module names follow the domains. The guard `scripts/ci/check-public-paths.py` enforces the path and file rules in CI.
+
+## Amendment (2026-12-22): aster_forge_auth features follow the combinations products choose
+
+#692 (2026-12-12) changed the `aster_forge_auth` features to the combinations products actually choose: `tokens`, `credentials`, `verification` and `flows` were merged into `accounts`, and `invitations` was added. The current features are `password`, `accounts`, `mfa`, `external`, `invitations` and `migrations` (plus test-only features). Rule 6's example that named `tokens`, `flows` and `verification` as auth domain features no longer holds.
+
+- **Why.** No product enables just one of those four features, and enabling one alone has no caller; grouping the account-kernel modules under one feature lets a product choose only the capabilities it actually uses.
+- **Superseded in the body.** Rule 6's example now uses the current features: `accounts` gates the account kernel's public modules (`accounts`, `browser`, `cookies`, `sessions`, `sign_in`, `tokens`, `verification` and `flows`, and enables `password` to build `credentials`); `mfa` and `external` each gate the module of the same name; `password` builds only `credentials::PasswordHashRuntime`. The module names are unchanged, but domain modules and features no longer map one to one.
 
 ## Background
 
@@ -78,7 +86,7 @@ Test support lives under one module, `testing`, behind the `test-support` featur
 
 ### 6. Feature names follow the domains
 
-A feature that gates a domain module has that module's name (`aster_forge_auth`: `tokens`, `flows`, `mfa`, `verification`). A feature that only exists to be implied by another one, and that nothing enables alone, is folded into it. Test-only features end in `-tests` or are `test-support`. A crate's `default` features are empty unless an RFC says otherwise (RFC 0003's `redis-rustls` is such a case).
+A feature that gates a domain module has that module's name (`aster_forge_auth`: `mfa`, `external`; `accounts` is the account-kernel feature covering the `accounts`, `sessions`, `sign_in`, `tokens`, `verification`, `flows` and other modules, see "Amendment (2026-12-22)"). A feature that only exists to be implied by another one, and that nothing enables alone, is folded into it. Test-only features end in `-tests` or are `test-support`. A crate's `default` features are empty unless an RFC says otherwise (RFC 0003's `redis-rustls` is such a case).
 
 ## Enforcement
 
