@@ -76,7 +76,7 @@ let config = PanicHookConfig::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSIO
 
 `install_panic_hook` 返回 `InstallOutcome`。首次安装替换已有 hook，**不链式调用**旧 hook，避免旧输出泄漏完整报告。后续调用返回 `AlreadyInstalled` 且不执行 `set_hook`；宿主后来替换 hook 时也不重新抢回。panicking thread 调用返回 `PanickingThread`。并发宿主自行调用 `set_hook` 不在此合同内。
 
-hook 使用 try_lock 串行化完整处理；其他线程同时 panic 时跳过报告，不等待占用的 hook。默认文件 writer 也使用 try_lock。文件与 stderr I/O、用户 writer/sink 错误均 best-effort 忽略；writer 失败时只输出应用选择的回退，不会自行扩大。摘要行和回退一次写出，stderr 关闭或断管时直接丢弃，不改变退出语义。同步文件/输出 I/O 本身没有超时保证。
+hook 使用 try_lock 串行化完整处理；其他线程同时 panic 时跳过报告，不等待占用的 hook。`PanicOutput::Human` 在这种情况下向 stderr 写一行固定摘要 `panic report suppressed: another panic is being reported`（不含 payload 或线程名）；`Silent` 和 `Sink` 不额外输出。默认文件 writer 也使用 try_lock。文件与 stderr I/O、用户 writer/sink 错误均 best-effort 忽略；writer 失败时只输出应用选择的回退，不会自行扩大。摘要行和回退一次写出，stderr 关闭或断管时直接丢弃，不改变退出语义。同步文件/输出 I/O 本身没有超时保证。
 
 **自定义 writer、sink 和时钟必须不 panic、不阻塞等待锁。** Rust 在 hook 内二次 panic 会直接 abort，不能依赖 `catch_unwind` 救回。分配失败、栈溢出、abort 类故障也不保证报告生成。
 

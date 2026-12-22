@@ -15,6 +15,7 @@ use crate::errors::Result;
 pub async fn prepare_state(
     config: crate::config::AppConfig,
     clock: aster_forge_db::clock::Clock,
+    logging_health: Option<crate::runtime::LoggingHealth>,
 ) -> Result<crate::runtime::AppState> {
     let metrics = crate::runtime::metrics::create_metrics_recorder(&config.observability)?;
     let metrics_auth = crate::runtime::metrics::create_metrics_auth(&config.observability);
@@ -58,7 +59,7 @@ pub async fn prepare_state(
         aster_forge_mail::MailSendTimeout::DEFAULT,
     );
 
-    crate::runtime::AppState::new(
+    let mut state = crate::runtime::AppState::new(
         config,
         database,
         cache,
@@ -66,7 +67,9 @@ pub async fn prepare_state(
         metrics,
         mail_sender,
         metrics_auth,
-    )
+    )?;
+    state.logging_health = logging_health;
+    Ok(state)
 }
 
 /// Assembles and runs the Forge runtime.

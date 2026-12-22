@@ -413,7 +413,9 @@ where
     let transaction = transaction.map_err(|error| {
         let error = DriverError::new(DriverStage::Begin, error);
         // On `SQLite` the write lock is the migration lock: busy for the whole busy timeout
-        // means another instance held it.
+        // means another instance held it. `SQLite` reports no lock-specific error code of its
+        // own here; this branch relies on sqlx/sea-orm classifying the exhausted `BEGIN
+        // IMMEDIATE` busy wait as `LockTimeout`. Revisit it whenever that mapping changes.
         if database.get_database_backend() == DbBackend::Sqlite
             && error.kind() == Some(DatabaseErrorKind::LockTimeout)
         {

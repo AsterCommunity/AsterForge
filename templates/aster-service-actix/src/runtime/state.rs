@@ -8,6 +8,9 @@ use std::sync::Arc;
 use crate::config::AppConfig;
 use crate::errors::Result;
 
+/// Reads the cumulative log-sink counters from the guard `entrypoint::run` keeps alive.
+pub type LoggingHealth = Arc<dyn Fn() -> aster_forge_logging::SinkHealth + Send + Sync>;
+
 /// Shared runtime state passed to HTTP handlers and component factories.
 #[derive(Clone)]
 pub struct AppState {
@@ -32,6 +35,8 @@ pub struct AppState {
     /// Process-wide Prometheus scrape checker; every HTTP worker shares its password budget.
     pub metrics_auth:
         actix_web::web::Data<aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth>,
+    /// Log-sink health from the process logging guard, when the entrypoint installed it.
+    pub logging_health: Option<LoggingHealth>,
 }
 
 impl AppState {
@@ -60,6 +65,7 @@ impl AppState {
             metrics,
             mail_sender,
             metrics_auth,
+            logging_health: None,
         })
     }
 

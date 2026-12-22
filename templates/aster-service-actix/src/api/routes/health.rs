@@ -56,10 +56,13 @@ pub async fn health() -> HttpResponse {
 )]
 pub async fn ready(state: web::Data<crate::runtime::AppState>) -> HttpResponse {
     let started = std::time::Instant::now();
-    let component_reports = vec![
+    let mut component_reports = vec![
         check_database(state.get_ref()).await,
         check_cache(state.get_ref()).await,
     ];
+    if let Some(logging_health) = state.logging_health.as_ref() {
+        component_reports.push(check_logging(logging_health.as_ref()));
+    }
     let report = SystemHealthReport::with_duration(component_reports, started.elapsed());
     #[cfg(feature = "metrics")]
     state.metrics.record_health(
@@ -104,5 +107,24 @@ async fn check_cache(state: &crate::runtime::AppState) -> HealthComponentReport 
         Err(error) => {
             HealthComponentReport::unhealthy("cache", format!("cache health check failed: {error}"))
         }
+    }
+}
+
+/// Reports the logging guard's cumulative sink counters: zero lost lines is healthy; any dropped
+/// line or refused write degrades readiness until the service is restarted from a working sink.
+fn check_logging(
+    health: &(dyn Fn() -> aster_forge_logging::SinkHealth + Send + Sync),
+) -> HealthComponentReport {
+    let sink = health();
+    if sink == aster_forge_logging::SinkHealth::default() {
+        HealthComponentReport::healthy("logging", "log outputs accepted every line")
+    } else {
+        HealthComponentReport::degraded(
+            "logging",
+            format!(
+                "log outputs dropped {} lines and refused {} writes",
+                sink.dropped_lines, sink.write_errors
+            ),
+        )
     }
 }

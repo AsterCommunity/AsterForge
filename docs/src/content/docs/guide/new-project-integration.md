@@ -125,7 +125,7 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_tasks` | 无 | `runtime`, `runtime-component`, `store`, `migrations`, `openapi` | retry、dedupe、steps、spec 默认可用；worker/scheduled runtime 和 component factory 分开启用；`store` 提供 tasks crate 拥有的表和 `ScheduledTaskDbStore`、`TaskStore`（表清单见 [tasks crate 页](/crates/aster_forge_tasks/)），`migrations` 加上它的 migration 集合。 |
 | `aster_forge_webdav` | 无 | `actix` | transport-neutral 协议内核默认可用；Actix adapter 显式启用。 |
 
-`aster_forge_api::SortOrder` 与 `aster_forge_api::SortOrder` 是同一个类型。API 层解析出的排序方向可以直接传给 DB sort helper。
+`aster_forge_db::sort` 的排序 helper 直接使用 `aster_forge_api::SortOrder`（DB crate 不再重导出）。API 层解析出的排序方向可以直接传给 DB sort helper。
 
 panic hook 只在可执行入口显式安装；CLI 按产品输出合同选择 `PanicOutput::Silent` 或自定义 sink，完整报告只交给私有 writer。默认 UTC、文件权限及首次安装行为见 [panic 合同](/crates/aster_forge_panic/)。
 

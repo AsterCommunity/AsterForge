@@ -114,7 +114,13 @@ pub async fn runtime_cors(
     );
     match decision {
         Err(error) => (config.map_error)(error),
-        Ok(CorsDecision::Pass) => next.run(request).await,
+        Ok(CorsDecision::Pass) => {
+            let mut response = next.run(request).await;
+            match crate::cors::apply_pass_headers(response.headers_mut()) {
+                Ok(()) => response,
+                Err(error) => (config.map_error)(error),
+            }
+        }
         Ok(CorsDecision::Reject(reason)) => {
             let mut response = (config.rejection_response)(reason);
             match crate::cors::apply_rejection_headers(response.headers_mut()) {

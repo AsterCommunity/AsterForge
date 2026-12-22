@@ -583,11 +583,18 @@ fn process_is_running(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn platform_process_is_running(pid: u32) -> bool {
-    std::process::Command::new("/bin/kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .output()
-        .is_ok_and(|output| output.status.success())
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+        return false;
+    };
+    // `kill(pid, 0)` without spawning `/bin/kill`, which distroless images lack (a missing tool
+    // must not look like a dead process). EPERM means the process exists but we may not signal it.
+    match rustix::process::test_kill_process(pid) {
+        Ok(()) | Err(rustix::io::Errno::PERM) => true,
+        Err(_) => false,
+    }
 }
 
 #[cfg(not(unix))]

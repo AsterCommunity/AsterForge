@@ -353,7 +353,6 @@ impl StartupCoordinator {
     pub(crate) async fn run(&mut self, shutdown: &CancellationToken) -> StartupReport {
         let mut reports = Vec::with_capacity(self.phases.len());
         let mut cancelled = false;
-        let mut started = Vec::new();
 
         for phase in &mut self.phases {
             // Cancellation before a phase starts must not run its constructor: construction
@@ -363,8 +362,8 @@ impl StartupCoordinator {
                 cancelled = true;
                 break;
             }
-            if !started.contains(&phase.component) {
-                started.push(phase.component);
+            if !self.started_components.contains(&phase.component) {
+                self.started_components.push(phase.component);
             }
             let span = startup_phase_span(phase.name, phase.failure_policy);
             // A termination signal interrupts a hung phase mid-await: the phase future is
@@ -453,7 +452,6 @@ impl StartupCoordinator {
             }
         }
 
-        self.started_components = started;
         let mut report = StartupReport::new(reports);
         if cancelled {
             report.mark_cancelled();

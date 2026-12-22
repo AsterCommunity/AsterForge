@@ -9,6 +9,9 @@ use sea_orm::DbErr;
 #[cfg(feature = "sqlite")]
 use sea_orm::{ConnectionTrait, TransactionTrait};
 
+#[cfg(feature = "sqlite")]
+mod writer_pragmas;
+
 /// The TLS modes that make TLS mandatory, on both sides of the line, case-insensitively.
 #[test]
 fn urls_that_require_tls_are_recognized() {
@@ -904,6 +907,7 @@ async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         .expect("split sqlite handles should close after reader query");
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn the_busy_timeout_pragma_sets_the_logged_timeout() {
     assert_eq!(

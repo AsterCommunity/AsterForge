@@ -26,9 +26,34 @@ pub async fn setup_with_config(
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
         aster_forge_utils::time::SystemClock,
     ));
-    let state = {{crate_name}}::runtime::assembly::prepare_state(config, clock)
+    let state = {{crate_name}}::runtime::assembly::prepare_state(config, clock, None)
         .await
         .expect("runtime state should prepare");
+    (state, database)
+}
+
+/// Builds state whose logging health reports `health`, as the entrypoint wires its guard.
+pub async fn setup_with_logging_health(
+    health: aster_forge_logging::SinkHealth,
+) -> (
+    {{crate_name}}::runtime::AppState,
+    SqliteTestDatabase,
+) {
+    let database = SqliteTestDatabase::new("service-state-logging");
+    let mut config = {{crate_name}}::config::AppConfig::default();
+    config.database.url = Some(database.url().into());
+    config.cache = CacheConfig::default();
+    config.logging = aster_forge_logging::LoggingConfig::default();
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    let state = {{crate_name}}::runtime::assembly::prepare_state(
+        config,
+        clock,
+        Some(std::sync::Arc::new(move || health)),
+    )
+    .await
+    .expect("runtime state should prepare");
     (state, database)
 }
 

@@ -211,9 +211,9 @@ impl DavMutationCredentials {
     }
 
     fn submitted(&self, token: &str) -> bool {
-        self.submitted_lock_tokens
-            .iter()
-            .any(|submitted| submitted == token)
+        self.submitted_lock_tokens.iter().any(|submitted| {
+            aster_forge_crypto::constant_time_eq(submitted.as_bytes(), token.as_bytes())
+        })
     }
 }
 

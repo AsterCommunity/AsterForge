@@ -334,9 +334,10 @@ fn depth_rules_remain_method_specific() {
         Depth::Zero
     );
     assert_eq!(
-        parse_delete_depth(&headers("Depth", "1")).expect("delete depth"),
-        Depth::One
+        parse_delete_depth(&headers("Depth", "0")).expect("delete depth zero"),
+        Depth::Zero
     );
+    assert!(parse_delete_depth(&headers("Depth", "1")).is_err());
 }
 
 #[test]
@@ -499,6 +500,33 @@ fn if_header_rejects_ambiguous_or_empty_grammar() {
     ] {
         assert!(parse_if_header(&headers("If", value)).is_err());
     }
+}
+
+/// The tagged group count is bounded even when the transport accepts a huge header value.
+#[test]
+fn if_header_bounds_tagged_group_count() {
+    let group = "</webdav/a.txt> (<urn:uuid:a>) ";
+    let mut value = String::new();
+    for _ in 0..1_024 {
+        value.push_str(group);
+    }
+    let mut map = HeaderMap::new();
+    map.insert(
+        HeaderName::from_static("if"),
+        HeaderValue::from_str(&value).expect("ASCII header value"),
+    );
+    let parsed = parse_if_header(&map)
+        .expect("a group count at the cap is accepted")
+        .expect("If header");
+    assert_eq!(parsed.groups.len(), 1_024);
+
+    value.push_str(group);
+    map.insert(
+        HeaderName::from_static("if"),
+        HeaderValue::from_str(&value).expect("ASCII header value"),
+    );
+    let error = parse_if_header(&map).expect_err("one group past the cap is refused");
+    assert_eq!(error.kind(), DavProtocolErrorKind::BadRequest);
 }
 
 #[test]

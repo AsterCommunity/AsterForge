@@ -21,17 +21,29 @@ fn a_tls_endpoint_opens_only_with_a_redis_tls_backend() {
         assert!(compiled, "redis-rustls compiles a Redis TLS backend");
     }
     let result = RedisEventBus::open(&CredentialedUrl::from(endpoint), "events.endpoint", EVENTS);
+    let outside = redis::Client::open(redis::ConnectionAddr::TcpTls {
+        host: "cache.example".into(),
+        port: 6380,
+        insecure: false,
+        tls_params: None,
+    })
+    .expect("redis-rs accepts an explicit TLS address");
+    let from_client = RedisEventBus::from_client(outside, EVENTS);
     if compiled {
         result.expect("a Redis TLS backend is compiled in");
+        from_client.expect("a Redis TLS backend is compiled in for from_client too");
         return;
     }
-    let Err(error) = result else {
-        panic!("rediss:// without a TLS backend must be refused");
-    };
-    let RedisEventBusError::Open(aster_forge_redis::RedisClientError::Tls(missing)) = &error else {
-        panic!("{error:?}");
-    };
-    assert_eq!(missing.krate, "aster_forge_redis");
+    for error in [result, from_client] {
+        let Err(error) = error else {
+            panic!("a TLS client without a Redis TLS backend must be refused");
+        };
+        let RedisEventBusError::Open(aster_forge_redis::RedisClientError::Tls(missing)) = &error
+        else {
+            panic!("{error:?}");
+        };
+        assert_eq!(missing.krate, "aster_forge_redis");
+    }
 }
 
 /// The channel is the topic's segments joined by `:` and the endpoint's database: the same topic

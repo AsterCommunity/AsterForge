@@ -65,7 +65,7 @@ let bus = RedisEventBus::open(&endpoint, "events.endpoint", PRODUCT_NAMESPACE.jo
 
 **Channel 与隔离。** topic 是 `ReverseDns`，不接受字符串。bus 在 `bus.channel()` 返回的 Redis channel 上发布和订阅：topic 的各段用 `:` 连接，再加 endpoint 的逻辑库号 `:db<N>`（`com.astercosm.drive.config_reload` 在 2 号库是 `com:astercosm:drive:config_reload:db2`）。endpoint 选了负数库号（`redis://host/-1`、`?db=-1`）时，构造 bus 就返回 `RedisEventBusError::NegativeDatabase`（`from_client` 因此返回 `Result`）。反向域名不含 `:`，所以最后一段总是库号，映射是单射。原因：Redis Pub/Sub 不按库号隔离（`PUBLISH` 发给服务器上所有订阅了这个 channel 的连接，不管它们 `SELECT` 了哪个库），而 key 是按库隔离的；把库号放进 channel 后，共用一台 Redis、用不同库号的两个部署，事件和缓存一样互不影响，部署的隔离设置只有 endpoint URL 一个。不支持 Redis Cluster：Forge 没有启用 redis-rs 的 cluster 客户端。产品的其他 Pub/Sub topic 也这样命名（例如 `PRODUCT_NAMESPACE.join("storage_events")`），不要自己拼 channel。
 
-`open()` 是唯一的 endpoint 入口（#626 合并了 `from_url()` 和 `from_credentials()`）：base URL 不能含 userinfo，凭据经 `CredentialedUrl::resolve` 编码，transport 内没有第二套 percent-encoding 表；空白 endpoint 返回写出配置键的 `RedisEventBusError::Open`。`from_client()` 继续用于调用方已经创建 client 的场景。
+`open()` 是唯一的 endpoint 入口（#626 合并了 `from_url()` 和 `from_credentials()`）：base URL 不能含 userinfo，凭据经 `CredentialedUrl::resolve` 编码，transport 内没有第二套 percent-encoding 表；空白 endpoint 返回写出配置键的 `RedisEventBusError::Open`。`from_client()` 继续用于调用方已经创建 client 的场景，并在构造时经 `aster_forge_redis::validate_client_tls` 做与 `open()` 相同的 TLS fail-fast：没有 Redis TLS 后端而 client 地址是 TLS 时返回 `Open(RedisClientError::Tls)`，不等到首次连接。
 
 需要接入其他 transport 或 typed notifier 时，实现 `EventSubscriptionSource`，再消费共享 supervisor 发出的顺序 update：
 

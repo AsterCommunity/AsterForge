@@ -599,6 +599,30 @@ fn deep_operations_need_the_locks_of_members() {
     );
 }
 
+/// A refusal says whether the client already sent the token, and its `Display` never quotes the
+/// client-influenced lock root (R1).
+#[test]
+fn a_refusal_display_is_fixed_text() {
+    let root = path("/users/alice/private");
+    let checked = path("/users/alice/private/item");
+    assert_eq!(
+        DavLockRefusal::TokenNotSubmitted {
+            lock_root: root.clone(),
+            checked: checked.clone(),
+        }
+        .to_string(),
+        "the lock token was not submitted"
+    );
+    assert_eq!(
+        DavLockRefusal::NotUsable {
+            lock_root: root,
+            checked,
+        }
+        .to_string(),
+        "the lock cannot be used by this principal"
+    );
+}
+
 /// A refusal says whether the client already sent the token.
 #[test]
 fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {

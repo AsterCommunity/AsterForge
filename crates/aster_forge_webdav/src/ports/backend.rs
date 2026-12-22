@@ -164,7 +164,7 @@ pub enum DavWriteError {
 pub enum DavLockRefusal {
     /// The request did not submit the lock's token. The 423 names the lock root in
     /// `DAV:lock-token-submitted` (§16).
-    #[error("the token of the lock on `{lock_root:?}` was not submitted")]
+    #[error("the lock token was not submitted")]
     TokenNotSubmitted {
         /// Root of the lock.
         lock_root: DavPath,
@@ -175,7 +175,7 @@ pub enum DavLockRefusal {
     },
     /// The request submitted the token, but its principal may not use the lock: another principal
     /// created it, or no `WebDAV` principal did (§6.4). The 423 does not ask for the token again.
-    #[error("the lock on `{lock_root:?}` cannot be used by this principal")]
+    #[error("the lock cannot be used by this principal")]
     NotUsable {
         /// Root of the lock.
         lock_root: DavPath,

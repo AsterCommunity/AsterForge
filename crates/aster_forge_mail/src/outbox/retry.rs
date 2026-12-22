@@ -27,6 +27,10 @@ pub enum MailOutboxRetryPolicyError {
     /// failure on its first transient error, with no retry at all.
     #[error("the mail outbox retry policy must allow at least one delivery attempt")]
     NoAttempts,
+    /// The stored-error cap is zero: every failed delivery would store an empty error, hiding
+    /// the failure from operators.
+    #[error("the mail outbox retry policy must keep at least one character of a delivery error")]
+    NoErrorLength,
 }
 
 /// Decision returned after a mail delivery attempt fails.
@@ -71,13 +75,17 @@ impl MailOutboxRetryPolicy {
     ///
     /// # Errors
     ///
-    /// [`MailOutboxRetryPolicyError::NoAttempts`] when `max_attempts` is zero or negative.
+    /// [`MailOutboxRetryPolicyError::NoAttempts`] when `max_attempts` is zero or negative, and
+    /// [`MailOutboxRetryPolicyError::NoErrorLength`] when `max_error_len` is zero.
     pub const fn new(
         max_attempts: i32,
         max_error_len: usize,
     ) -> Result<Self, MailOutboxRetryPolicyError> {
         if max_attempts < 1 {
             return Err(MailOutboxRetryPolicyError::NoAttempts);
+        }
+        if max_error_len == 0 {
+            return Err(MailOutboxRetryPolicyError::NoErrorLength);
         }
         Ok(Self {
             max_attempts,

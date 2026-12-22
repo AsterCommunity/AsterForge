@@ -102,6 +102,8 @@ impl RedisEventBus {
     ///
     /// # Errors
     ///
+    /// [`RedisEventBusError::Open`] when the client's address requires TLS and this build has no
+    /// Redis TLS backend ([`aster_forge_redis::validate_client_tls`]), and
     /// [`RedisEventBusError::NegativeDatabase`] when the client selects a negative database.
     #[expect(
         clippy::map_err_ignore,
@@ -111,6 +113,7 @@ impl RedisEventBus {
         client: redis::Client,
         topic: ReverseDns,
     ) -> Result<Self, RedisEventBusError> {
+        aster_forge_redis::validate_client_tls(&client).map_err(RedisEventBusError::Open)?;
         let database = u64::try_from(client.get_connection_info().redis_settings().db())
             .map_err(|_| RedisEventBusError::NegativeDatabase)?;
         let channel = redis_channel(&topic, database);

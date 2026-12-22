@@ -319,6 +319,9 @@ impl TransactionObservation {
 
 impl Drop for TransactionObservation {
     fn drop(&mut self) {
+        // A dropped boundary future is a caller bug, one incident per dropped future; unlike a
+        // repeating backend failure this is not a failure run, so each incident logs WARN once
+        // (at most once per future).
         if !self.finished {
             aster_forge_logging::warn!(
                 attempt = self.attempt,

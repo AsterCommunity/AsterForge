@@ -11,6 +11,11 @@
 //! and `reset` go to `SeaORM`'s CLI unchanged (it also reads a `.env` file) and act on this
 //! service's migrations only; `fresh` drops every table, including Forge's, so follow it with
 //! `up`.
+//!
+//! Unlike the service entrypoint, which logs operator errors to stderr, this CLI's stdout is
+//! the operator's status output (`status`); keep `println!` here and do not copy it
+//! into Forge crates, where `print_stdout` is denied. `up` prints nothing on success; its
+//! failures go to `main`'s error return.
 
 use std::sync::Arc;
 

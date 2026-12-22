@@ -29,15 +29,21 @@ pub async fn run() -> io::Result<()> {
     // The template runs no configuration file work before logging (no migration, no generated
     // secret), so it has no notes. Once it does, its loader returns the notes with the config,
     // and they go here instead.
-    let _logging = aster_forge_logging::Logging::from_config(&config.logging)
-        .init(aster_forge_logging::StartupNotes::without_config_file())
-        .map_err(to_io_error)?;
+    let logging = std::sync::Arc::new(
+        aster_forge_logging::Logging::from_config(&config.logging)
+            .init(aster_forge_logging::StartupNotes::without_config_file())
+            .map_err(to_io_error)?,
+    );
+    let logging_health: crate::runtime::LoggingHealth = {
+        let logging = std::sync::Arc::clone(&logging);
+        std::sync::Arc::new(move || logging.sink_health())
+    };
 
     // The process's one clock, built once here and passed down.
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
         aster_forge_utils::time::SystemClock,
     ));
-    let state = crate::runtime::assembly::prepare_state(config, clock)
+    let state = crate::runtime::assembly::prepare_state(config, clock, Some(logging_health))
         .await
         .map_err(to_io_error)?;
     crate::runtime::assembly::run(state).await

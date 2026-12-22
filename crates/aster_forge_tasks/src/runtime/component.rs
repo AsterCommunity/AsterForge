@@ -5,8 +5,6 @@
 //! [`TaskRuntimeStatus`], and stopping and joining every worker exactly once, in the group's place
 //! in the runtime's shutdown graph.
 
-use std::time::Duration;
-
 use aster_forge_logging::Instrument as _;
 use aster_forge_runtime::{
     PhaseError, RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry,
@@ -17,17 +15,14 @@ use tokio_util::sync::CancellationToken;
 use crate::queue::consumer::run_task_consumer;
 use crate::{BackgroundTasks, TaskConsumer, TaskConsumerConfig, TaskCoreError, TaskRuntimeStatus};
 
+use super::shutdown::CONSUMER_JOIN_MARGIN;
+
 /// Stable shutdown phase name for background task workers.
 pub const BACKGROUND_TASKS_SHUTDOWN_PHASE: &str = "background_tasks";
 
 /// Startup phase that refuses to start a runtime with a consumer whose shutdown budget is
 /// invalid. Registered only by a component holding such a consumer.
 const TASK_CONSUMER_CONFIG_STARTUP_PHASE: &str = "task_consumer_config";
-
-/// How long a consumer group's join waits past the consumer's own shutdown budget
-/// (`drain_timeout + cancellation_timeout`): the runner aborts and joins its leftover work at
-/// that budget, so this covers only that final join.
-const CONSUMER_JOIN_MARGIN: Duration = Duration::from_secs(5);
 
 /// One group's workers, made from the stop token when the component is registered.
 ///
@@ -227,6 +222,7 @@ impl RuntimeComponentBundle for SpawnedComponent {
             None,
             groups,
             |groups| async move {
+                aster_forge_db::pause_point!("background_tasks.shutdown.before");
                 futures::future::join_all(groups.into_iter().map(BackgroundTasks::shutdown)).await;
                 Ok(())
             },

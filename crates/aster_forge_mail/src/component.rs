@@ -91,6 +91,7 @@ fn register_drain<H: MailOutboxHandler + 'static>(
             None,
             consumer,
             |consumer| async move {
+                aster_forge_db::pause_point!("mail_outbox_drain.before");
                 consumer.drain().await?;
                 Ok(())
             },

@@ -320,7 +320,8 @@ impl RewriteHooks for NoHooks {}
 
 /// Applies `change` to the configuration at `path` when it is needed, under the rules of the
 /// module documentation. With `backup`, the previous content is first written to
-/// `<file>.bak-<UTC timestamp>` (private, synced, never overwritten), named from that clock.
+/// `<file>.bak-<UTC timestamp>` (private, synced, never overwritten, `-N` suffix on a same-second
+/// collision), named from that clock.
 ///
 /// When `change` is needed on a missing file, the file is created, with its missing directories.
 pub(crate) fn rewrite<R: Rewrite>(
@@ -689,7 +690,9 @@ fn not_a_table(file: &Path, path_in_file: &[&str], depth: usize) -> ConfigFileEr
 }
 
 /// Writes `previous` to `<file>.bak-<UTC timestamp>`: private, synced, and never over an existing
-/// file. The rename that follows syncs the directory, which makes the backup's name durable too.
+/// file. A second write in the same second takes `<file>.bak-<UTC timestamp>-1`, `-2`, ... so
+/// two migrations in one second never collide. The rename that follows syncs the directory,
+/// which makes the backup's name durable too.
 fn write_backup(
     path: &Path,
     previous: &str,
@@ -701,16 +704,42 @@ fn write_backup(
         reason = "exemption 5 of #404: a backup file name, never stored or compared, read before any database exists; config-migrations does not depend on aster_forge_db"
     )]
     let reading = clock.now();
-    let backup = sidecar(path, &format!(".bak-{}", reading.format("%Y%m%dT%H%M%SZ")));
-    let mut file = open_private(&backup, PrivateOpen::CreateNew, "create backup", hooks)?;
-    let written = file
-        .write_all(previous.as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(source) = written {
-        remove_temporary(&backup);
-        return Err(io_error("write backup", &backup, source));
+    let stamp = reading.format("%Y%m%dT%H%M%SZ").to_string();
+    for attempt in 0..1_000_u32 {
+        let suffix = if attempt == 0 {
+            format!(".bak-{stamp}")
+        } else {
+            format!(".bak-{stamp}-{attempt}")
+        };
+        let backup = sidecar(path, &suffix);
+        let mut file = match open_private(&backup, PrivateOpen::CreateNew, "create backup", hooks) {
+            Ok(file) => file,
+            Err(error) => {
+                let already_exists = matches!(
+                    &error,
+                    ConfigFileError::Io { source, .. }
+                        if source.kind() == std::io::ErrorKind::AlreadyExists
+                );
+                if already_exists {
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+        let written = file
+            .write_all(previous.as_bytes())
+            .and_then(|()| file.sync_all());
+        if let Err(source) = written {
+            remove_temporary(&backup);
+            return Err(io_error("write backup", &backup, source));
+        }
+        return Ok(backup);
     }
-    Ok(backup)
+    Err(io_error(
+        "create backup",
+        path,
+        std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+    ))
 }
 
 /// How [`persist`] puts the new file at its path.

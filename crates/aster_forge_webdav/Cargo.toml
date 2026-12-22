@@ -45,6 +45,7 @@ test-support = []
 [dependencies]
 actix-web = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+aster_forge_crypto.workspace = true
 aster_forge_logging.workspace = true
 aster_forge_utils = { workspace = true }
 aster_forge_xml = { workspace = true }

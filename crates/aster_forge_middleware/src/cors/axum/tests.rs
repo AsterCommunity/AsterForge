@@ -436,6 +436,14 @@ async fn same_origin_bypass_is_the_configured_public_origins_only() {
             .headers()
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
     );
+    assert!(
+        response.headers()[header::VARY]
+            .to_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("origin"),
+        "a public-origin Pass response must carry Vary: Origin"
+    );
     // DNS rebinding: the attacker's page sends a matching `Origin` and `Host`, and the
     // client-address middleware resolves that same origin. Neither counts.
     let rebinding = "http://rebind.attacker:8080";

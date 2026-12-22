@@ -20,8 +20,8 @@ use rand::RngExt;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-/// Default grace period used when shutting down background workers.
-pub const BACKGROUND_TASK_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+use super::shutdown::BACKGROUND_TASK_SHUTDOWN_GRACE;
+
 /// Shutdown-aware collection of spawned background workers.
 pub struct BackgroundTasks {
     shutdown_token: CancellationToken,
