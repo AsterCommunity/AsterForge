@@ -13,83 +13,127 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::Semaphore;
 
 const MAX_JWKS_BYTES: usize = 1024 * 1024;
 const MAX_JWKS_KEYS: usize = 64;
-const MAX_CACHED_JWKS_SETS: usize = 256;
-const JWKS_CACHE_TTL: Duration = Duration::from_hours(1);
+const MAX_CACHED_JWKS_SETS: usize = 64;
+const MAX_CONCURRENT_JWKS_FETCHES: usize = 8;
+const DEFAULT_JWKS_CACHE_TTL: Duration = Duration::from_hours(1);
+const MIN_JWKS_CACHE_TTL: Duration = Duration::from_mins(1);
+const MAX_JWKS_CACHE_TTL: Duration = Duration::from_hours(24);
 const JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct JwksCacheKey {
+    configured_issuer: String,
+    advertised_issuer: String,
+    client_id: String,
+    jwks_uri: String,
+}
+
+impl JwksCacheKey {
+    pub(crate) fn new(
+        configured_issuer: &str,
+        advertised_issuer: &str,
+        client_id: &str,
+        jwks_uri: &str,
+    ) -> Self {
+        Self {
+            configured_issuer: configured_issuer.to_owned(),
+            advertised_issuer: advertised_issuer.to_owned(),
+            client_id: client_id.to_owned(),
+            jwks_uri: jwks_uri.to_owned(),
+        }
+    }
+}
+
 pub(crate) struct JwksStore {
-    caches: Mutex<HashMap<String, Arc<JwksCache>>>,
+    caches: Mutex<HashMap<JwksCacheKey, Arc<JwksCache>>>,
+    fetch_permits: Arc<Semaphore>,
 }
 
 impl JwksStore {
     pub(crate) fn new() -> Self {
         Self {
             caches: Mutex::new(HashMap::new()),
+            fetch_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_JWKS_FETCHES)),
         }
     }
 
-    fn cache_for(&self, uri: &str) -> Arc<JwksCache> {
+    fn cache_for(&self, key: &JwksCacheKey) -> Arc<JwksCache> {
         let mut caches = match self.caches.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if !caches.contains_key(uri) && caches.len() >= MAX_CACHED_JWKS_SETS {
-            caches.clear();
+        if !caches.contains_key(key)
+            && caches.len() >= MAX_CACHED_JWKS_SETS
+            && let Some(evicted) = caches.keys().next().cloned()
+        {
+            caches.remove(&evicted);
         }
-        Arc::clone(caches.entry(uri.to_owned()).or_insert_with(|| {
+        Arc::clone(caches.entry(key.clone()).or_insert_with(|| {
             Arc::new(JwksCache {
                 state: AsyncMutex::new(CacheState::empty()),
+                fetch_permits: Arc::clone(&self.fetch_permits),
             })
         }))
     }
 
     pub(crate) async fn verifier(
         &self,
-        uri: &str,
+        key: JwksCacheKey,
         http: &HttpClient,
         algorithm: SignatureAlgorithm,
         key_id: Option<&str>,
     ) -> Result<SignatureVerifier, OidcError> {
-        self.cache_for(uri)
-            .verifier(uri, http, algorithm, key_id)
+        let uri = key.jwks_uri.clone();
+        self.cache_for(&key)
+            .verifier(&uri, http, algorithm, key_id)
             .await
     }
 
-    pub(crate) async fn key_count(&self, uri: &str, http: &HttpClient) -> Result<usize, OidcError> {
-        self.cache_for(uri).key_count(uri, http).await
+    pub(crate) async fn key_count(
+        &self,
+        key: JwksCacheKey,
+        http: &HttpClient,
+    ) -> Result<usize, OidcError> {
+        let uri = key.jwks_uri.clone();
+        self.cache_for(&key).key_count(&uri, http).await
     }
 }
 
 struct JwksCache {
     state: AsyncMutex<CacheState>,
+    fetch_permits: Arc<Semaphore>,
 }
 
 struct CacheState {
     keys: Option<ParsedJwks>,
-    fetched_at: Option<Instant>,
+    expires_at: Option<Instant>,
+    no_store: bool,
     last_attempt: Option<Instant>,
     last_rotation_refresh: Option<Instant>,
+}
+
+struct FetchedJwks {
+    jwks: ParsedJwks,
+    ttl: Option<Duration>,
 }
 
 impl CacheState {
     fn empty() -> Self {
         Self {
             keys: None,
-            fetched_at: None,
+            expires_at: None,
+            no_store: false,
             last_attempt: None,
             last_rotation_refresh: None,
         }
     }
 
     fn fresh(&self, now: Instant) -> bool {
-        self.keys.is_some()
-            && self
-                .fetched_at
-                .and_then(|fetched| now.checked_duration_since(fetched))
-                .is_some_and(|age| age < JWKS_CACHE_TTL)
+        self.keys.is_some() && self.expires_at.is_some_and(|expires_at| now < expires_at)
     }
 
     fn may_fetch(&self, now: Instant) -> bool {
@@ -106,6 +150,15 @@ impl CacheState {
 }
 
 impl JwksCache {
+    async fn fetch(&self, uri: &str, http: &HttpClient) -> Result<FetchedJwks, OidcError> {
+        let _permit = self
+            .fetch_permits
+            .acquire()
+            .await
+            .map_err(|_| OidcError::JwksRequest)?;
+        fetch_jwks(uri, http).await
+    }
+
     async fn verifier(
         &self,
         uri: &str,
@@ -118,13 +171,23 @@ impl JwksCache {
         let mut fetched_for_request = false;
         if !state.fresh(now) {
             state.keys = None;
-            if !state.may_fetch(now) {
+            state.expires_at = None;
+            if !state.no_store && !state.may_fetch(now) {
                 return Err(OidcError::JwksRefreshThrottled);
             }
-            state.last_attempt = Some(now);
-            let parsed = fetch_jwks(uri, http).await?;
-            state.keys = Some(parsed);
-            state.fetched_at = Some(Instant::now());
+            let fetched = self.fetch(uri, http).await;
+            state.last_attempt = Some(Instant::now());
+            let fetched = match fetched {
+                Ok(fetched) => fetched,
+                Err(error) => {
+                    state.no_store = false;
+                    return Err(error);
+                }
+            };
+            let expires_at = fetched.ttl.and_then(|ttl| Instant::now().checked_add(ttl));
+            state.no_store = fetched.ttl.is_none();
+            state.keys = Some(fetched.jwks);
+            state.expires_at = expires_at;
             fetched_for_request = true;
         }
 
@@ -143,10 +206,19 @@ impl JwksCache {
         if !state.may_force_refresh(refresh_now) {
             return Err(OidcError::JwksRefreshThrottled);
         }
-        state.last_rotation_refresh = Some(refresh_now);
-        let parsed = fetch_jwks(uri, http).await?;
-        state.keys = Some(parsed);
-        state.fetched_at = Some(Instant::now());
+        let fetched = self.fetch(uri, http).await;
+        state.last_rotation_refresh = Some(Instant::now());
+        let fetched = match fetched {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                state.no_store = false;
+                return Err(error);
+            }
+        };
+        let expires_at = fetched.ttl.and_then(|ttl| Instant::now().checked_add(ttl));
+        state.no_store = fetched.ttl.is_none();
+        state.keys = Some(fetched.jwks);
+        state.expires_at = expires_at;
         match select(
             state.keys.as_ref().ok_or(OidcError::JwksKeyNotFound)?,
             algorithm,
@@ -162,13 +234,23 @@ impl JwksCache {
         let now = Instant::now();
         if !state.fresh(now) {
             state.keys = None;
-            if !state.may_fetch(now) {
+            state.expires_at = None;
+            if !state.no_store && !state.may_fetch(now) {
                 return Err(OidcError::JwksRefreshThrottled);
             }
-            state.last_attempt = Some(now);
-            let parsed = fetch_jwks(uri, http).await?;
-            state.keys = Some(parsed);
-            state.fetched_at = Some(Instant::now());
+            let fetched = self.fetch(uri, http).await;
+            state.last_attempt = Some(Instant::now());
+            let fetched = match fetched {
+                Ok(fetched) => fetched,
+                Err(error) => {
+                    state.no_store = false;
+                    return Err(error);
+                }
+            };
+            let expires_at = fetched.ttl.and_then(|ttl| Instant::now().checked_add(ttl));
+            state.no_store = fetched.ttl.is_none();
+            state.keys = Some(fetched.jwks);
+            state.expires_at = expires_at;
         }
         state
             .keys
@@ -245,7 +327,7 @@ fn select(
     Ok(Selection::Verifier(verifier))
 }
 
-async fn fetch_jwks(uri: &str, http: &HttpClient) -> Result<ParsedJwks, OidcError> {
+async fn fetch_jwks(uri: &str, http: &HttpClient) -> Result<FetchedJwks, OidcError> {
     let response = http
         .get(uri)
         .header("accept", "application/jwk-set+json, application/json")
@@ -262,13 +344,45 @@ async fn fetch_jwks(uri: &str, http: &HttpClient) -> Result<ParsedJwks, OidcErro
     if !has_json_content_type(content_type) {
         return Err(OidcError::InvalidJwks);
     }
+    let cache_control = response
+        .headers()
+        .get_all("cache-control")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let ttl = jwks_cache_ttl(cache_control.iter().map(String::as_str));
     let body = read_reqwest_body_limited(response, MAX_JWKS_BYTES)
         .await
         .map_err(|error| match error {
             ResponseBodyError::TooLarge { .. } => OidcError::JwksTooLarge,
             ResponseBodyError::Read(_) => OidcError::JwksRequest,
         })?;
-    parse_jwks(&body)
+    Ok(FetchedJwks {
+        jwks: parse_jwks(&body)?,
+        ttl,
+    })
+}
+
+fn jwks_cache_ttl<'a>(values: impl IntoIterator<Item = &'a str>) -> Option<Duration> {
+    let mut max_age = None;
+    for header in values {
+        for directive in header.split(',') {
+            let directive = directive.trim();
+            let (name, value) = directive.split_once('=').unwrap_or((directive, ""));
+            let name = name.trim();
+            if name.eq_ignore_ascii_case("no-store") || name.eq_ignore_ascii_case("no-cache") {
+                return None;
+            }
+            if name.eq_ignore_ascii_case("max-age")
+                && let Ok(seconds) = value.trim().trim_matches('"').parse::<u64>()
+            {
+                max_age = Some(Duration::from_secs(seconds));
+            }
+        }
+    }
+    let ttl = max_age.unwrap_or(DEFAULT_JWKS_CACHE_TTL);
+    Some(ttl.clamp(MIN_JWKS_CACHE_TTL, MAX_JWKS_CACHE_TTL))
 }
 
 fn has_json_content_type(value: Option<&str>) -> bool {
@@ -303,12 +417,12 @@ fn parse_jwks(body: &[u8]) -> Result<ParsedJwks, OidcError> {
     })
 }
 
-#[cfg(feature = "testing")]
+#[cfg(feature = "test-support")]
 pub(crate) fn fuzz_parse_jwks(body: &[u8]) -> bool {
     parse_jwks(body).is_ok()
 }
 
-#[cfg(feature = "testing")]
+#[cfg(feature = "test-support")]
 pub(crate) fn fuzz_parse_jwk(body: &[u8]) -> bool {
     crate::json::parse(body, 32).is_some_and(|value| parse_jwk(&value).is_ok())
 }
@@ -345,12 +459,15 @@ fn parse_jwk(value: &serde_json::Value) -> Result<Option<Jwk>, OidcError> {
     match object.get("key_ops") {
         None => {}
         Some(serde_json::Value::Array(operations)) => {
-            let mut verifies = false;
+            if operations.len() > 16 {
+                return Err(OidcError::InvalidJwks);
+            }
+            let mut verify_only = operations.len() == 1;
             for operation in operations {
                 let operation = operation.as_str().ok_or(OidcError::InvalidJwks)?;
-                verifies |= operation == "verify";
+                verify_only &= operation == "verify";
             }
-            if !verifies {
+            if !verify_only {
                 return Ok(None);
             }
         }
@@ -550,6 +667,84 @@ mod tests {
                 .keys
                 .is_empty()
         );
+        for key_ops in [
+            serde_json::json!(["verify", "sign"]),
+            serde_json::json!(["verify", "encrypt"]),
+            serde_json::json!(["verify", "verify"]),
+            serde_json::json!(["sign"]),
+        ] {
+            let key = serde_json::json!({
+                "keys": [{
+                    "kty": "OKP", "crv": "Ed25519", "x": integer(&[1; 32]), "key_ops": key_ops
+                }]
+            });
+            assert!(
+                parse_jwks(key.to_string().as_bytes())
+                    .unwrap()
+                    .keys
+                    .is_empty()
+            );
+        }
+        let verify_only = serde_json::json!({
+            "keys": [{
+                "kty": "OKP", "crv": "Ed25519", "x": integer(&[1; 32]), "key_ops": ["verify"]
+            }]
+        });
+        assert_eq!(
+            parse_jwks(verify_only.to_string().as_bytes())
+                .unwrap()
+                .keys
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn jwks_cache_ttl_obeys_cache_control_and_bounds() {
+        assert_eq!(jwks_cache_ttl([]), Some(DEFAULT_JWKS_CACHE_TTL));
+        assert_eq!(
+            jwks_cache_ttl(["public, max-age=10"]),
+            Some(MIN_JWKS_CACHE_TTL)
+        );
+        assert_eq!(jwks_cache_ttl(["max-age=60"]), Some(Duration::from_mins(1)));
+        assert_eq!(
+            jwks_cache_ttl(["max-age=86400"]),
+            Some(Duration::from_hours(24))
+        );
+        assert_eq!(
+            jwks_cache_ttl(["max-age=999999999"]),
+            Some(MAX_JWKS_CACHE_TTL)
+        );
+        assert_eq!(jwks_cache_ttl(["no-store, max-age=3600"]), None);
+        assert_eq!(jwks_cache_ttl(["private, no-cache"]), None);
+    }
+
+    #[test]
+    fn cache_key_is_scoped_and_capacity_evicts_only_one_entry() {
+        let first = JwksCacheKey::new("issuer-a", "issuer-a", "client-a", "https://issuer/jwks");
+        let other_client =
+            JwksCacheKey::new("issuer-a", "issuer-a", "client-b", "https://issuer/jwks");
+        let other_uri = JwksCacheKey::new(
+            "issuer-a",
+            "issuer-a",
+            "client-a",
+            "https://issuer/jwks?tenant=b",
+        );
+        assert_ne!(first, other_client);
+        assert_ne!(first, other_uri);
+
+        let store = JwksStore::new();
+        for index in 0..=MAX_CACHED_JWKS_SETS {
+            let key = JwksCacheKey::new(
+                &format!("issuer-{index}"),
+                &format!("issuer-{index}"),
+                "client",
+                &format!("https://issuer-{index}/jwks"),
+            );
+            let _ = store.cache_for(&key);
+        }
+        let caches = store.caches.lock().unwrap();
+        assert_eq!(caches.len(), MAX_CACHED_JWKS_SETS);
     }
 
     #[test]

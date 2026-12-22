@@ -15,8 +15,11 @@ use aster_forge_utils::time::{ManualClock, TimeSource};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 const NOW: i64 = 1_700_000_000;
 const ISSUER_PATH: &str = "";
@@ -26,6 +29,7 @@ const CLIENT_ID: &str = "client-id";
 struct ProviderServer {
     issuer: String,
     task: tokio::task::JoinHandle<()>,
+    jwks_requests: Arc<AtomicUsize>,
 }
 
 impl Drop for ProviderServer {
@@ -39,6 +43,12 @@ struct Fixture {
     client: OidcClient,
     metadata: ProviderMetadata,
     clock: ManualClock,
+}
+
+#[derive(Clone, Copy)]
+struct ServerPolicy {
+    jwks_delay: Duration,
+    cache_control: Option<&'static str>,
 }
 
 fn encode(bytes: &[u8]) -> String {
@@ -111,6 +121,17 @@ fn base_claims(issuer: &str, now: i64) -> Value {
 }
 
 async fn start_server(jwks_versions: Vec<Value>) -> ProviderServer {
+    start_server_with(
+        jwks_versions,
+        ServerPolicy {
+            jwks_delay: Duration::ZERO,
+            cache_control: None,
+        },
+    )
+    .await
+}
+
+async fn start_server_with(jwks_versions: Vec<Value>, policy: ServerPolicy) -> ProviderServer {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -133,54 +154,85 @@ async fn start_server(jwks_versions: Vec<Value>) -> ProviderServer {
         "token_endpoint": format!("{origin}/token"),
         "userinfo_endpoint": format!("{origin}/userinfo"),
         "jwks_uri": format!("{origin}/jwks"),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": supported,
     });
+    let jwks_requests = Arc::new(AtomicUsize::new(0));
+    let jwks_counter = Arc::clone(&jwks_requests);
     let task = tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
+            let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 4096];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let Ok(read) = stream.read(&mut buffer).await else {
-                    break;
-                };
-                if read == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buffer[..read]);
-            }
-            let first = String::from_utf8_lossy(&request)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            let path = first.split_whitespace().nth(1).unwrap_or("/");
-            let body = if path == "/.well-known/openid-configuration" {
-                discovery.to_string()
-            } else if path == "/jwks" {
-                let mut versions = match versions.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                if versions.len() > 1 {
-                    versions.pop_front().unwrap_or(Value::Null)
-                } else {
-                    versions.front().cloned().unwrap_or_else(|| jwks(&[]))
-                }
-                .to_string()
-            } else {
-                String::new()
-            };
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            drop(stream.write_all(response.as_bytes()).await);
+            let discovery = discovery.clone();
+            let versions = Arc::clone(&versions);
+            let jwks_counter = Arc::clone(&jwks_counter);
+            tokio::spawn(async move {
+                serve_connection(stream, discovery, versions, jwks_counter, policy).await;
+            });
         }
     });
-    ProviderServer { issuer, task }
+    ProviderServer {
+        issuer,
+        task,
+        jwks_requests,
+    }
+}
+
+async fn serve_connection(
+    mut stream: TcpStream,
+    discovery: Value,
+    versions: Arc<Mutex<VecDeque<Value>>>,
+    jwks_requests: Arc<AtomicUsize>,
+    policy: ServerPolicy,
+) {
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        let Ok(read) = stream.read(&mut buffer).await else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&buffer[..read]);
+    }
+    let first = String::from_utf8_lossy(&request)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let path = first.split_whitespace().nth(1).unwrap_or("/");
+    let (body, cache_control) = if path == "/.well-known/openid-configuration" {
+        (discovery.to_string(), None)
+    } else if path == "/jwks" {
+        jwks_requests.fetch_add(1, Ordering::SeqCst);
+        if !policy.jwks_delay.is_zero() {
+            tokio::time::sleep(policy.jwks_delay).await;
+        }
+        let mut versions = match versions.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let body = if versions.len() > 1 {
+            versions.pop_front().unwrap_or(Value::Null)
+        } else {
+            versions.front().cloned().unwrap_or_else(|| jwks(&[]))
+        }
+        .to_string();
+        (body, policy.cache_control)
+    } else {
+        (String::new(), None)
+    };
+    let cache_control = cache_control
+        .map(|value| format!("Cache-Control: {value}\r\n"))
+        .unwrap_or_default();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cache_control}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    drop(stream.write_all(response.as_bytes()).await);
 }
 
 async fn fixture_with(_algorithm: SignatureAlgorithm, versions: Vec<Value>, now: i64) -> Fixture {
@@ -331,6 +383,158 @@ async fn a_refresh_that_still_lacks_the_key_fails_closed() {
             .unwrap_err(),
         OidcError::JwksKeyNotFound
     );
+}
+
+#[tokio::test]
+async fn jwks_cache_is_scoped_by_client_id() {
+    let key = SignatureTestKey::generate(SignatureAlgorithm::Es256).unwrap();
+    let server = start_server(vec![jwks(&[jwk(&key, "key")])]).await;
+    let http = HttpClient::builder().no_proxy().build().unwrap();
+    let clock = ManualClock::new(chrono::DateTime::from_timestamp(NOW, 0).unwrap());
+    let runtime = Arc::new(OidcRuntime::new(Arc::new(clock)));
+    let client = |client_id: &str| {
+        OidcClient::exact(
+            OidcClientSettings {
+                issuer: server.issuer.clone(),
+                client_id: client_id.to_owned(),
+                client_secret: None,
+                authentication_method: ClientAuthenticationMethod::PublicClient,
+                scopes: "openid".to_owned(),
+            },
+            http.clone(),
+            Arc::clone(&runtime),
+        )
+        .unwrap()
+    };
+    let first = client("client-a");
+    let second = client("client-b");
+    let first_metadata = first.discover().await.unwrap();
+    let second_metadata = second.discover().await.unwrap();
+
+    assert_eq!(first.jwks_key_count(&first_metadata).await.unwrap(), 1);
+    assert_eq!(second.jwks_key_count(&second_metadata).await.unwrap(), 1);
+    assert_eq!(server.jwks_requests.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn concurrent_jwks_reads_share_one_fetch() {
+    let key = SignatureTestKey::generate(SignatureAlgorithm::Es256).unwrap();
+    let server = start_server_with(
+        vec![jwks(&[jwk(&key, "key")])],
+        ServerPolicy {
+            jwks_delay: Duration::from_millis(100),
+            cache_control: Some("max-age=60"),
+        },
+    )
+    .await;
+    let http = HttpClient::builder().no_proxy().build().unwrap();
+    let clock = ManualClock::new(chrono::DateTime::from_timestamp(NOW, 0).unwrap());
+    let runtime = Arc::new(OidcRuntime::new(Arc::new(clock)));
+    let client = OidcClient::exact(
+        OidcClientSettings {
+            issuer: server.issuer.clone(),
+            client_id: CLIENT_ID.to_owned(),
+            client_secret: None,
+            authentication_method: ClientAuthenticationMethod::PublicClient,
+            scopes: "openid".to_owned(),
+        },
+        http,
+        runtime,
+    )
+    .unwrap();
+    let metadata = client.discover().await.unwrap();
+
+    let (first, second) = tokio::join!(
+        client.jwks_key_count(&metadata),
+        client.jwks_key_count(&metadata)
+    );
+    assert_eq!(first.unwrap(), 1);
+    assert_eq!(second.unwrap(), 1);
+    assert_eq!(server.jwks_requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cancelled_jwks_fetch_does_not_poison_the_next_request() {
+    let key = SignatureTestKey::generate(SignatureAlgorithm::Es256).unwrap();
+    let server = start_server_with(
+        vec![jwks(&[jwk(&key, "key")])],
+        ServerPolicy {
+            jwks_delay: Duration::from_millis(150),
+            cache_control: None,
+        },
+    )
+    .await;
+    let http = HttpClient::builder().no_proxy().build().unwrap();
+    let clock = ManualClock::new(chrono::DateTime::from_timestamp(NOW, 0).unwrap());
+    let runtime = Arc::new(OidcRuntime::new(Arc::new(clock)));
+    let client = Arc::new(
+        OidcClient::exact(
+            OidcClientSettings {
+                issuer: server.issuer.clone(),
+                client_id: CLIENT_ID.to_owned(),
+                client_secret: None,
+                authentication_method: ClientAuthenticationMethod::PublicClient,
+                scopes: "openid".to_owned(),
+            },
+            http,
+            runtime,
+        )
+        .unwrap(),
+    );
+    let metadata = client.discover().await.unwrap();
+    let first_client = Arc::clone(&client);
+    let first_metadata = metadata.clone();
+    let first = tokio::spawn(async move { first_client.jwks_key_count(&first_metadata).await });
+    for _ in 0..100 {
+        if server.jwks_requests.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(server.jwks_requests.load(Ordering::SeqCst), 1);
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+
+    assert_eq!(client.jwks_key_count(&metadata).await.unwrap(), 1);
+    assert_eq!(server.jwks_requests.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cache_control_controls_jwks_reuse() {
+    for (cache_control, expected_requests) in [("max-age=60", 1), ("no-store", 2)] {
+        let key = SignatureTestKey::generate(SignatureAlgorithm::Es256).unwrap();
+        let server = start_server_with(
+            vec![jwks(&[jwk(&key, "key")])],
+            ServerPolicy {
+                jwks_delay: Duration::ZERO,
+                cache_control: Some(cache_control),
+            },
+        )
+        .await;
+        let http = HttpClient::builder().no_proxy().build().unwrap();
+        let clock = ManualClock::new(chrono::DateTime::from_timestamp(NOW, 0).unwrap());
+        let runtime = Arc::new(OidcRuntime::new(Arc::new(clock)));
+        let client = OidcClient::exact(
+            OidcClientSettings {
+                issuer: server.issuer.clone(),
+                client_id: CLIENT_ID.to_owned(),
+                client_secret: None,
+                authentication_method: ClientAuthenticationMethod::PublicClient,
+                scopes: "openid".to_owned(),
+            },
+            http,
+            runtime,
+        )
+        .unwrap();
+        let metadata = client.discover().await.unwrap();
+        assert_eq!(client.jwks_key_count(&metadata).await.unwrap(), 1);
+        assert_eq!(client.jwks_key_count(&metadata).await.unwrap(), 1);
+        assert_eq!(
+            server.jwks_requests.load(Ordering::SeqCst),
+            expected_requests,
+            "{cache_control}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -582,6 +786,99 @@ async fn at_hash_is_bound_to_access_token_and_algorithm() {
             .await
             .unwrap_err(),
         OidcError::AccessTokenHashUnsupported
+    );
+}
+
+#[tokio::test]
+async fn sha256_at_hash_is_bound_to_access_token_and_digest() {
+    const ACCESS_TOKEN: &str = "access-token";
+
+    for algorithm in [
+        SignatureAlgorithm::Rs256,
+        SignatureAlgorithm::Ps256,
+        SignatureAlgorithm::Es256,
+    ] {
+        let key = SignatureTestKey::generate(algorithm).unwrap();
+        let fixture = fixture_with(algorithm, vec![jwks(&[jwk(&key, "key")])], NOW).await;
+        let issuer = fixture.server.issuer.clone();
+
+        let mut hasher = Sha256Hasher::new();
+        hasher.update(ACCESS_TOKEN.as_bytes());
+        let digest = hasher.finalize();
+        let mut claims = base_claims(&issuer, NOW);
+        claims["at_hash"] = json!(encode(&digest[..16]));
+        let good = token(&key, "key", claims);
+        validated(&fixture, &good, ACCESS_TOKEN, NONCE)
+            .await
+            .unwrap_or_else(|error| panic!("{algorithm:?}: {error:?}"));
+
+        assert_eq!(
+            validated(&fixture, &good, "replaced-access-token", NONCE)
+                .await
+                .unwrap_err(),
+            OidcError::AccessTokenHashMismatch,
+            "{algorithm:?}: a replaced access token must be rejected"
+        );
+
+        let mut tampered = digest;
+        tampered[0] ^= 1;
+        let mut claims = base_claims(&issuer, NOW);
+        claims["at_hash"] = json!(encode(&tampered[..16]));
+        let wrong_digest = token(&key, "key", claims);
+        assert_eq!(
+            validated(&fixture, &wrong_digest, ACCESS_TOKEN, NONCE)
+                .await
+                .unwrap_err(),
+            OidcError::AccessTokenHashMismatch,
+            "{algorithm:?}: a tampered digest must be rejected"
+        );
+
+        let mut sha384 = Sha384Hasher::new();
+        sha384.update(ACCESS_TOKEN.as_bytes());
+        let sha384 = sha384.finalize();
+        let mut claims = base_claims(&issuer, NOW);
+        claims["at_hash"] = json!(encode(&sha384[..16]));
+        let wrong_algorithm = token(&key, "key", claims);
+        assert_eq!(
+            validated(&fixture, &wrong_algorithm, ACCESS_TOKEN, NONCE)
+                .await
+                .unwrap_err(),
+            OidcError::AccessTokenHashMismatch,
+            "{algorithm:?}: a SHA-384 digest cannot stand in for SHA-256"
+        );
+    }
+}
+
+#[test]
+fn compact_jws_and_header_bounds_are_enforced() {
+    let oversized_token = format!("e30.{}.AA", "a".repeat(64 * 1024));
+    assert_eq!(
+        UnverifiedIdToken::parse(&oversized_token).unwrap_err(),
+        OidcError::IdTokenTooLarge
+    );
+
+    let oversized_header = format!(r#"{{"alg":"RS256","typ":"{}"}}"#, "a".repeat(8 * 1024));
+    let token = format!("{}.e30.AA", encode(oversized_header.as_bytes()));
+    assert!(token.len() < 64 * 1024);
+    assert_eq!(
+        UnverifiedIdToken::parse(&token).unwrap_err(),
+        OidcError::InvalidJoseHeader
+    );
+}
+
+#[tokio::test]
+async fn jwks_rejects_more_than_64_keys() {
+    let key = SignatureTestKey::generate(SignatureAlgorithm::Rs256).unwrap();
+    let keys = vec![jwk(&key, "key"); 65];
+    let fixture = fixture_with(SignatureAlgorithm::Rs256, vec![jwks(&keys)], NOW).await;
+
+    assert_eq!(
+        fixture
+            .client
+            .jwks_key_count(&fixture.metadata)
+            .await
+            .unwrap_err(),
+        OidcError::InvalidJwks
     );
 }
 

@@ -6,8 +6,9 @@
 
 - `aster_forge_oauth` now owns the shared OAuth 2.0 Authorization Code mechanics and the OpenID
   Connect client: explicit Basic/post/public client authentication, PKCE S256, Discovery, bounded
-  JWKS caching and rotation, strict JOSE parsing, typed `VerifiedIdToken`, and UserInfo subject
-  binding (#465).
+  JWKS caching with scoped cache keys and `Cache-Control`, strict JOSE parsing, typed
+  `VerifiedIdToken`, opt-in `fetch_userinfo`/`VerifiedUserInfo` subject binding, and parser fuzz
+  harnesses behind `test-support` (#465).
 - `aster_forge_crypto` adds SHA-384, OS-backed random bytes and an opaque AWS-LC signature
   verification facade for RS256, PS256, ES256, ES384 and Ed25519 EdDSA (#465).
 

@@ -8,7 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-aster_forge_oauth = { path = "..", default-features = false, features = ["testing"] }
+aster_forge_oauth = { path = "..", default-features = false, features = ["test-support"] }
 libfuzzer-sys = "0.4.13"
 
 [[bin]]

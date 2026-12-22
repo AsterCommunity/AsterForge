@@ -60,7 +60,7 @@ oidc = [
     "dep:aster_forge_utils",
     "dep:tokio",
 ]
-testing = ["oauth2", "oidc"]
+test-support = ["oauth2", "oidc"]
 
 [dependencies]
 aster_forge_crypto = { workspace = true, optional = true }

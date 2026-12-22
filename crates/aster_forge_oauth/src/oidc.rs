@@ -10,7 +10,7 @@ mod token;
 use crate::oauth2::OAuth2Error;
 pub use client::{AuthorizationStart, OidcClient, OidcClientSettings, OidcRuntime};
 pub use discovery::ProviderMetadata;
-pub use token::{UnverifiedIdToken, VerifiedIdToken};
+pub use token::{UnverifiedIdToken, VerifiedIdToken, VerifiedUserInfo};
 
 /// The accepted clock skew used by the built-in validation policy.
 pub const DEFAULT_CLOCK_SKEW_SECONDS: i64 = 60;
@@ -162,6 +162,24 @@ pub enum OidcError {
     /// `UserInfo`'s subject differed from the already verified ID token subject.
     #[error("the UserInfo subject does not match the verified ID token")]
     UserInfoSubjectMismatch,
+    /// Discovery metadata did not provide a `UserInfo` endpoint.
+    #[error("OIDC metadata has no UserInfo endpoint")]
+    MissingUserInfoEndpoint,
+    /// The `UserInfo` request did not complete.
+    #[error("the UserInfo request failed")]
+    UserInfoRequest,
+    /// The `UserInfo` endpoint returned a status other than HTTP 200.
+    #[error("the UserInfo endpoint returned HTTP {0}")]
+    UserInfoStatus(u16),
+    /// The `UserInfo` response exceeded its protocol size bound.
+    #[error("the UserInfo response is too large")]
+    UserInfoTooLarge,
+    /// The `UserInfo` response was not a strict bounded JSON object.
+    #[error("the UserInfo response is malformed")]
+    InvalidUserInfo,
+    /// A `UserInfo` claim had the wrong type, syntax or bound.
+    #[error("the UserInfo {0} claim is invalid")]
+    InvalidUserInfoClaim(&'static str),
 }
 
 impl From<OAuth2Error> for OidcError {
@@ -172,6 +190,9 @@ impl From<OAuth2Error> for OidcError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod userinfo_tests;
 
 pub(crate) struct Clock<'a> {
     source: &'a dyn aster_forge_utils::time::TimeSource,

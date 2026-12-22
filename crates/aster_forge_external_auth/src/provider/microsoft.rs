@@ -6,7 +6,7 @@
 
 use crate::flow::EmailVerification;
 use aster_forge_oauth::oidc::{IssuerPolicy, OidcRuntime, VerifiedIdToken};
-use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::time::TimeSource;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -22,7 +22,9 @@ use crate::{
 use aster_forge_utils::net::is_loopback_host;
 
 use super::endpoint::{ErrorReply, rfc_problem};
-use super::oidc::{exchange_verified, oidc_client, profile_from_id_token, protocol_error};
+use super::oidc::{
+    default_runtime, exchange_verified, oidc_client, profile_from_id_token, protocol_error,
+};
 
 const MICROSOFT_DEFAULT_TENANT: &str = "common";
 const MICROSOFT_LOGIN_HOST: &str = "login.microsoftonline.com";
@@ -33,9 +35,7 @@ const MICROSOFT_TENANT_ID_LEN: usize = 36;
 const MICROSOFT_TENANT_ID_HYPHEN_POSITIONS: [usize; 4] = [8, 13, 18, 23];
 
 /// Dedicated Microsoft sign-in provider backed by the generic OIDC engine.
-pub struct MicrosoftProviderDriver {
-    runtime: Arc<OidcRuntime>,
-}
+pub struct MicrosoftProviderDriver;
 
 impl Default for MicrosoftProviderDriver {
     fn default() -> Self {
@@ -46,27 +46,77 @@ impl Default for MicrosoftProviderDriver {
 impl MicrosoftProviderDriver {
     /// Creates a Microsoft provider driver with fixed Microsoft OIDC defaults.
     #[must_use]
-    pub fn new() -> Self {
-        Self::new_with_time_source(Arc::new(SystemClock))
+    pub const fn new() -> Self {
+        Self
     }
 
     /// Creates a Microsoft driver over the product's shared time source.
     #[must_use]
-    pub fn new_with_time_source(time_source: Arc<dyn TimeSource>) -> Self {
-        Self {
-            runtime: Arc::new(OidcRuntime::new(time_source)),
-        }
+    pub fn new_with_time_source(
+        time_source: Arc<dyn TimeSource>,
+    ) -> impl ExternalAuthProviderDriver + 'static {
+        ConfiguredMicrosoftProviderDriver::new(Arc::new(OidcRuntime::new(time_source)))
     }
 
     /// Creates a Microsoft driver sharing protocol runtime state.
     #[must_use]
-    pub fn with_runtime(runtime: Arc<OidcRuntime>) -> Self {
+    pub(crate) fn with_runtime(runtime: Arc<OidcRuntime>) -> ConfiguredMicrosoftProviderDriver {
+        ConfiguredMicrosoftProviderDriver::new(runtime)
+    }
+}
+
+pub(crate) struct ConfiguredMicrosoftProviderDriver {
+    runtime: Arc<OidcRuntime>,
+}
+
+impl ConfiguredMicrosoftProviderDriver {
+    fn new(runtime: Arc<OidcRuntime>) -> Self {
         Self { runtime }
     }
 }
 
 #[async_trait]
 impl ExternalAuthProviderDriver for MicrosoftProviderDriver {
+    fn kind(&self) -> ExternalAuthProviderKind {
+        ConfiguredMicrosoftProviderDriver::new(default_runtime()).kind()
+    }
+
+    fn descriptor(&self) -> ExternalAuthProviderDescriptor {
+        ConfiguredMicrosoftProviderDriver::new(default_runtime()).descriptor()
+    }
+
+    async fn start_authorization(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        redirect_uri: &str,
+    ) -> Result<ExternalAuthAuthorizationStart> {
+        ConfiguredMicrosoftProviderDriver::new(default_runtime())
+            .start_authorization(provider, redirect_uri)
+            .await
+    }
+
+    async fn exchange_callback(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        callback: ExternalAuthCallback,
+    ) -> Result<ExternalAuthProfile> {
+        ConfiguredMicrosoftProviderDriver::new(default_runtime())
+            .exchange_callback(provider, callback)
+            .await
+    }
+
+    async fn test_provider(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+    ) -> Result<ExternalAuthProviderTestResult> {
+        ConfiguredMicrosoftProviderDriver::new(default_runtime())
+            .test_provider(provider)
+            .await
+    }
+}
+
+#[async_trait]
+impl ExternalAuthProviderDriver for ConfiguredMicrosoftProviderDriver {
     fn kind(&self) -> ExternalAuthProviderKind {
         ExternalAuthProviderKind::Microsoft
     }

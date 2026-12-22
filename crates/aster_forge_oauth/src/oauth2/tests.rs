@@ -216,6 +216,28 @@ fn token_responses_are_strict_about_types_values_and_duplicates() {
 }
 
 #[test]
+fn token_response_body_limit_is_exact() {
+    const LIMIT: usize = 64 * 1024;
+    let prefix = "{\"access_token\":\"";
+    let suffix = "\",\"token_type\":\"Bearer\"}";
+    let padding = LIMIT - prefix.len() - suffix.len();
+
+    let mut body = String::with_capacity(LIMIT);
+    body.push_str(prefix);
+    body.push_str(&"a".repeat(padding));
+    body.push_str(suffix);
+    assert_eq!(body.len(), LIMIT);
+    assert!(TokenResponse::parse(body.as_bytes()).is_ok());
+
+    let oversized = format!("{prefix}{}{suffix}", "a".repeat(padding + 1));
+    assert_eq!(oversized.len(), LIMIT + 1);
+    assert_eq!(
+        TokenResponse::parse(oversized.as_bytes()).unwrap_err(),
+        OAuth2Error::TokenResponseTooLarge
+    );
+}
+
+#[test]
 fn debug_never_exposes_credentials_tokens_or_the_form() {
     let request = client(ClientAuthenticationMethod::ClientSecretBasic)
         .token_request(

@@ -47,9 +47,7 @@ struct OAuth2TokenRequest<'a> {
 }
 
 /// Generic `OAuth2` provider driver with manually configured endpoints.
-pub struct OAuth2ProviderDriver {
-    authentication: Option<ClientAuthenticationMethod>,
-}
+pub struct OAuth2ProviderDriver;
 
 impl Default for OAuth2ProviderDriver {
     fn default() -> Self {
@@ -60,25 +58,74 @@ impl Default for OAuth2ProviderDriver {
 impl OAuth2ProviderDriver {
     /// Creates a generic `OAuth2` provider driver.
     #[must_use]
-    pub fn new() -> Self {
-        Self {
-            authentication: None,
-        }
+    pub const fn new() -> Self {
+        Self
     }
 
     /// Creates a driver that uses exactly `method` for every token exchange. The default
     /// constructor preserves `client_secret_post` for confidential clients and the public-client
     /// form when no secret is configured.
     #[must_use]
-    pub const fn with_client_authentication(method: ClientAuthenticationMethod) -> Self {
-        Self {
-            authentication: Some(method),
-        }
+    pub const fn with_client_authentication(
+        method: ClientAuthenticationMethod,
+    ) -> ConfiguredOAuth2ProviderDriver {
+        ConfiguredOAuth2ProviderDriver::new(Some(method))
+    }
+}
+
+/// `OAuth2` driver bound to an explicit token-endpoint authentication method.
+pub struct ConfiguredOAuth2ProviderDriver {
+    authentication: Option<ClientAuthenticationMethod>,
+}
+
+impl ConfiguredOAuth2ProviderDriver {
+    const fn new(authentication: Option<ClientAuthenticationMethod>) -> Self {
+        Self { authentication }
     }
 }
 
 #[async_trait]
 impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
+    fn kind(&self) -> ExternalAuthProviderKind {
+        ConfiguredOAuth2ProviderDriver::new(None).kind()
+    }
+
+    fn descriptor(&self) -> ExternalAuthProviderDescriptor {
+        ConfiguredOAuth2ProviderDriver::new(None).descriptor()
+    }
+
+    async fn start_authorization(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        redirect_uri: &str,
+    ) -> Result<ExternalAuthAuthorizationStart> {
+        ConfiguredOAuth2ProviderDriver::new(None)
+            .start_authorization(provider, redirect_uri)
+            .await
+    }
+
+    async fn exchange_callback(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        callback: ExternalAuthCallback,
+    ) -> Result<ExternalAuthProfile> {
+        ConfiguredOAuth2ProviderDriver::new(None)
+            .exchange_callback(provider, callback)
+            .await
+    }
+
+    async fn test_provider(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+    ) -> Result<ExternalAuthProviderTestResult> {
+        ConfiguredOAuth2ProviderDriver::new(None)
+            .test_provider(provider)
+            .await
+    }
+}
+
+#[async_trait]
+impl ExternalAuthProviderDriver for ConfiguredOAuth2ProviderDriver {
     fn kind(&self) -> ExternalAuthProviderKind {
         ExternalAuthProviderKind::GenericOAuth2
     }

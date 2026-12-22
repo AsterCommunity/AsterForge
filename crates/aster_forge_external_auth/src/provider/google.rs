@@ -4,7 +4,7 @@
 //! wrapper prevents manual endpoint drift; mock servers exercise the generic OIDC driver.
 
 use aster_forge_oauth::oidc::{ExactIssuer, IssuerPolicy, OidcRuntime};
-use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::time::TimeSource;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::endpoint::{ErrorReply, rfc_problem};
-use super::oidc::{OidcProviderDriver, exchange_profile};
+use super::oidc::{OidcProviderDriver, default_runtime, exchange_profile};
 
 /// Google Accounts OIDC issuer advertised by the discovery document.
 const GOOGLE_ISSUER_URL: &str = "https://accounts.google.com";
@@ -28,9 +28,7 @@ const GOOGLE_ISSUER_URL: &str = "https://accounts.google.com";
 const GOOGLE_DEFAULT_SCOPES: &str = "openid profile email";
 
 /// Dedicated Google sign-in provider backed by the generic OIDC driver.
-pub struct GoogleProviderDriver {
-    runtime: Arc<OidcRuntime>,
-}
+pub struct GoogleProviderDriver;
 
 impl Default for GoogleProviderDriver {
     fn default() -> Self {
@@ -41,27 +39,77 @@ impl Default for GoogleProviderDriver {
 impl GoogleProviderDriver {
     /// Creates a Google provider driver with the fixed Google Accounts issuer.
     #[must_use]
-    pub fn new() -> Self {
-        Self::new_with_time_source(Arc::new(SystemClock))
+    pub const fn new() -> Self {
+        Self
     }
 
     /// Creates a Google driver over the product's shared time source.
     #[must_use]
-    pub fn new_with_time_source(time_source: Arc<dyn TimeSource>) -> Self {
-        Self {
-            runtime: Arc::new(OidcRuntime::new(time_source)),
-        }
+    pub fn new_with_time_source(
+        time_source: Arc<dyn TimeSource>,
+    ) -> impl ExternalAuthProviderDriver + 'static {
+        ConfiguredGoogleProviderDriver::new(Arc::new(OidcRuntime::new(time_source)))
     }
 
     /// Creates a Google driver sharing protocol runtime state.
     #[must_use]
-    pub fn with_runtime(runtime: Arc<OidcRuntime>) -> Self {
+    pub(crate) fn with_runtime(runtime: Arc<OidcRuntime>) -> ConfiguredGoogleProviderDriver {
+        ConfiguredGoogleProviderDriver::new(runtime)
+    }
+}
+
+pub(crate) struct ConfiguredGoogleProviderDriver {
+    runtime: Arc<OidcRuntime>,
+}
+
+impl ConfiguredGoogleProviderDriver {
+    fn new(runtime: Arc<OidcRuntime>) -> Self {
         Self { runtime }
     }
 }
 
 #[async_trait]
 impl ExternalAuthProviderDriver for GoogleProviderDriver {
+    fn kind(&self) -> ExternalAuthProviderKind {
+        ConfiguredGoogleProviderDriver::new(default_runtime()).kind()
+    }
+
+    fn descriptor(&self) -> ExternalAuthProviderDescriptor {
+        ConfiguredGoogleProviderDriver::new(default_runtime()).descriptor()
+    }
+
+    async fn start_authorization(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        redirect_uri: &str,
+    ) -> Result<ExternalAuthAuthorizationStart> {
+        ConfiguredGoogleProviderDriver::new(default_runtime())
+            .start_authorization(provider, redirect_uri)
+            .await
+    }
+
+    async fn exchange_callback(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        callback: ExternalAuthCallback,
+    ) -> Result<ExternalAuthProfile> {
+        ConfiguredGoogleProviderDriver::new(default_runtime())
+            .exchange_callback(provider, callback)
+            .await
+    }
+
+    async fn test_provider(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+    ) -> Result<ExternalAuthProviderTestResult> {
+        ConfiguredGoogleProviderDriver::new(default_runtime())
+            .test_provider(provider)
+            .await
+    }
+}
+
+#[async_trait]
+impl ExternalAuthProviderDriver for ConfiguredGoogleProviderDriver {
     fn kind(&self) -> ExternalAuthProviderKind {
         ExternalAuthProviderKind::Google
     }

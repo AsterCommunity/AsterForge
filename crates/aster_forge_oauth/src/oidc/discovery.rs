@@ -143,6 +143,18 @@ fn parse_metadata(
         )?),
     };
 
+    let response_types = required_string_array(object, "response_types_supported", 32, 128)?;
+    if !response_types.contains(&"code") {
+        return Err(OidcError::InvalidMetadata);
+    }
+    let subject_types = required_string_array(object, "subject_types_supported", 16, 64)?;
+    if !subject_types
+        .iter()
+        .any(|value| matches!(*value, "public" | "pairwise"))
+    {
+        return Err(OidcError::InvalidMetadata);
+    }
+
     let algorithms = object
         .get("id_token_signing_alg_values_supported")
         .and_then(serde_json::Value::as_array)
@@ -174,7 +186,7 @@ fn parse_metadata(
     })
 }
 
-#[cfg(feature = "testing")]
+#[cfg(feature = "test-support")]
 pub(crate) fn fuzz_parse(body: &[u8]) -> bool {
     let Some(value) = crate::json::parse(body, 16) else {
         return false;
@@ -200,6 +212,32 @@ fn required_string<'a>(
         .ok_or(OidcError::InvalidMetadata)
 }
 
+fn required_string_array<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    field: &'static str,
+    max_items: usize,
+    max_item_bytes: usize,
+) -> Result<Vec<&'a str>, OidcError> {
+    let values = object
+        .get(field)
+        .and_then(serde_json::Value::as_array)
+        .filter(|values| !values.is_empty() && values.len() <= max_items)
+        .ok_or(OidcError::InvalidMetadata)?;
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| {
+                    !text.is_empty()
+                        && text.len() <= max_item_bytes
+                        && !text.chars().any(char::is_control)
+                })
+                .ok_or(OidcError::InvalidMetadata)
+        })
+        .collect()
+}
+
 fn validated_endpoint(
     object: &serde_json::Map<String, serde_json::Value>,
     field: &'static str,
@@ -219,7 +257,8 @@ fn validate_transport_url(
     let host = parsed.host_str().ok_or(OidcError::InvalidMetadata)?;
     let local_host = is_local_host(host);
     let allow_local = local_endpoints == LocalEndpoints::Allowed;
-    let loopback_http = parsed.scheme() == "http" && allow_local && is_loopback_host(host);
+    let loopback_http =
+        parsed.scheme() == "http" && allow_local && is_loopback_host(host.trim_end_matches('.'));
     if parsed.scheme() != "https" && !loopback_http {
         return Err(OidcError::InvalidMetadata);
     }
@@ -236,37 +275,61 @@ fn validate_transport_url(
 }
 
 fn is_local_host(host: &str) -> bool {
-    if is_loopback_host(host)
-        || host
-            .to_ascii_lowercase()
-            .strip_suffix(".localhost")
-            .is_some()
-    {
-        return true;
-    }
     let host = host
         .strip_prefix('[')
         .and_then(|value| value.strip_suffix(']'))
-        .unwrap_or(host);
+        .unwrap_or(host)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if is_loopback_host(&host) || host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
     match host.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(address)) => is_non_public_ipv4(address),
         Ok(std::net::IpAddr::V6(address)) => {
-            address.to_ipv4_mapped().is_some_and(is_non_public_ipv4)
+            ipv6_embeds_non_public_ipv4(address)
+                || address.is_loopback()
                 || address.is_unique_local()
                 || address.is_unicast_link_local()
                 || address.is_unspecified()
+                || address.is_multicast()
         }
         Err(_) => false,
     }
 }
 
 fn is_non_public_ipv4(address: std::net::Ipv4Addr) -> bool {
-    let [first, second, _, _] = address.octets();
-    address.is_private()
+    let [first, second, third, _] = address.octets();
+    first == 0
+        || address.is_private()
         || address.is_loopback()
         || address.is_link_local()
         || address.is_unspecified()
         || first == 100 && (64..=127).contains(&second)
+        || first == 192 && second == 0 && matches!(third, 0 | 2)
+        || first == 192 && second == 88 && third == 99
+        || first == 198 && matches!(second, 18 | 19)
+        || first == 198 && second == 51 && third == 100
+        || first == 203 && second == 0 && third == 113
+        || first >= 224
+}
+
+fn ipv6_embeds_non_public_ipv4(address: std::net::Ipv6Addr) -> bool {
+    if address
+        .to_ipv4_mapped()
+        .or_else(|| address.to_ipv4())
+        .is_some_and(is_non_public_ipv4)
+    {
+        return true;
+    }
+    let octets = address.octets();
+    let nat64_well_known = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
+    if octets[..12] == nat64_well_known {
+        let ipv4 = std::net::Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+        return is_non_public_ipv4(ipv4);
+    }
+    let nat64_local_use = [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01];
+    octets[..6] == nat64_local_use
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -301,6 +364,8 @@ mod tests {
             "token_endpoint": "https://issuer.example/token",
             "userinfo_endpoint": "https://issuer.example/userinfo",
             "jwks_uri": "https://issuer.example/jwks",
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256", "ES384"]
         })
     }
@@ -346,6 +411,8 @@ mod tests {
             "authorization_endpoint",
             "token_endpoint",
             "jwks_uri",
+            "response_types_supported",
+            "subject_types_supported",
         ] {
             let mut missing = valid();
             missing.as_object_mut().unwrap().remove(field);
@@ -358,6 +425,12 @@ mod tests {
         let mut non_string = valid();
         non_string["id_token_signing_alg_values_supported"] = serde_json::json!([256]);
         assert_eq!(rejects(&non_string), OidcError::InvalidMetadata);
+        let mut implicit_only = valid();
+        implicit_only["response_types_supported"] = serde_json::json!(["id_token"]);
+        assert_eq!(rejects(&implicit_only), OidcError::InvalidMetadata);
+        let mut unknown_subject = valid();
+        unknown_subject["subject_types_supported"] = serde_json::json!(["opaque"]);
+        assert_eq!(rejects(&unknown_subject), OidcError::InvalidMetadata);
         let duplicate =
             br#"{"issuer":"https://issuer.example/path","issuer":"https://issuer.example/path"}"#;
         assert_eq!(
@@ -380,7 +453,13 @@ mod tests {
             "https://10.0.0.8/token",
             "https://[::1]/token",
             "https://[::ffff:127.0.0.1]/token",
+            "https://[::127.0.0.1]/token",
+            "https://[64:ff9b::127.0.0.1]/token",
             "https://100.64.0.1/token",
+            "https://0.1.2.3/token",
+            "https://192.0.2.1/token",
+            "https://localhost./token",
+            "https://tenant.localhost./token",
         ] {
             let host = Url::parse(endpoint).unwrap();
             assert!(
@@ -399,6 +478,8 @@ mod tests {
             "authorization_endpoint": "http://127.0.0.1:8080/authorize",
             "token_endpoint": "http://127.0.0.1:8080/token",
             "jwks_uri": "http://127.0.0.1:8080/jwks",
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256"]
         });
         parse_metadata(

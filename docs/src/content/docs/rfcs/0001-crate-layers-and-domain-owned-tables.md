@@ -139,7 +139,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_metrics` | 指标 recorder 与注册；`DbClientMetrics`（feature `db`）；缓存降级指标（feature `cache`，#205） | `alloc?`、`cache?`、`config`、`crypto?`、`db?`、`http?`、`logging`、`runtime?`、`tls`、`utils` | — | `cache`（#205）、`config`、`runtime` |
 | `aster_forge_observability` | HTTP 可观测端点 | `metrics?` | — | `metrics` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | 云文件平台适配：只是 core 的平台适配，没有领域语义 | `cloud_files_core` | — | — |
-| `aster_forge_oauth` | 产品无关的 OAuth 2.0 / OpenID Connect 客户端协议；Discovery、JWKS、缓存和类型化 ID Token 验证（#465） | `crypto`、`http?`、`logging`、`utils` | — | — |
+| `aster_forge_oauth` | 产品无关的 OAuth 2.0 / OpenID Connect 客户端协议；Discovery、JWKS、缓存和类型化 ID Token 验证（#465） | `crypto?`、`http?`、`utils?` | — | — |
 | `aster_forge_external_auth` | 外部认证 provider 驱动：Provider 策略、Descriptor、Profile 与 Protocol 错误分类（#230、#465） | `http?`、`logging`、`oauth?`、`tls`、`utils`、`validation?` | — | `oauth`（#465） |
 
 2026-12-22（#465）新增 L1 `aster_forge_oauth`，由 `aster_forge_external_auth → aster_forge_oauth` 这一条新同层依赖连接。`oauth2` 复用既有 Authorization Code/PKCE/Token Exchange 机制并补齐 `client_secret_basic`；`oidc` 在同一个引擎上拥有 Discovery、JWKS、轮换刷新和完整 Claim 验证。协议 crate 不依赖外部认证、数据库或产品类型；`external_auth` 继续拥有 Provider Kind、固定端点、Google/Microsoft 特殊语义、Profile 信任声明和 #462 错误分类。

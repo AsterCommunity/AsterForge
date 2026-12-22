@@ -39,10 +39,7 @@ pub(super) struct OidcHttpClient {
 }
 
 /// Generic `OpenID` Connect provider driver.
-pub struct OidcProviderDriver {
-    runtime: Arc<OidcRuntime>,
-    authentication: Option<ClientAuthenticationMethod>,
-}
+pub struct OidcProviderDriver;
 
 impl Default for OidcProviderDriver {
     fn default() -> Self {
@@ -56,25 +53,48 @@ impl OidcProviderDriver {
     /// Products with deterministic clock requirements should construct the registry with
     /// [`crate::provider::ExternalAuthProviderRegistry::new_with_time_source`] instead.
     #[must_use]
-    pub fn new() -> Self {
-        Self::new_with_time_source(Arc::new(SystemClock))
+    pub const fn new() -> Self {
+        Self
     }
 
     /// Creates a generic OIDC driver over `time_source`.
     #[must_use]
-    pub fn new_with_time_source(time_source: Arc<dyn TimeSource>) -> Self {
-        Self {
-            runtime: Arc::new(OidcRuntime::new(time_source)),
-            authentication: None,
-        }
+    pub fn new_with_time_source(time_source: Arc<dyn TimeSource>) -> ConfiguredOidcProviderDriver {
+        ConfiguredOidcProviderDriver::new(Arc::new(OidcRuntime::new(time_source)), None)
     }
 
     /// Creates a driver sharing protocol runtime state with other drivers.
     #[must_use]
-    pub fn with_runtime(runtime: Arc<OidcRuntime>) -> Self {
+    pub fn with_runtime(runtime: Arc<OidcRuntime>) -> ConfiguredOidcProviderDriver {
+        ConfiguredOidcProviderDriver::new(runtime, None)
+    }
+
+    /// Overrides the token-endpoint authentication method for this driver.
+    ///
+    /// The default remains `client_secret_basic` when a secret is configured and Public Client
+    /// otherwise. No method is retried after a failed exchange.
+    #[must_use]
+    pub fn with_client_authentication(
+        method: ClientAuthenticationMethod,
+    ) -> ConfiguredOidcProviderDriver {
+        ConfiguredOidcProviderDriver::new(default_runtime(), Some(method))
+    }
+}
+
+/// OIDC driver bound to an explicit protocol runtime and client-authentication choice.
+pub struct ConfiguredOidcProviderDriver {
+    runtime: Arc<OidcRuntime>,
+    authentication: Option<ClientAuthenticationMethod>,
+}
+
+impl ConfiguredOidcProviderDriver {
+    pub(crate) fn new(
+        runtime: Arc<OidcRuntime>,
+        authentication: Option<ClientAuthenticationMethod>,
+    ) -> Self {
         Self {
             runtime,
-            authentication: None,
+            authentication,
         }
     }
 
@@ -89,8 +109,52 @@ impl OidcProviderDriver {
     }
 }
 
+pub(super) fn default_runtime() -> Arc<OidcRuntime> {
+    Arc::new(OidcRuntime::new(Arc::new(SystemClock)))
+}
+
 #[async_trait]
 impl ExternalAuthProviderDriver for OidcProviderDriver {
+    fn kind(&self) -> ExternalAuthProviderKind {
+        ConfiguredOidcProviderDriver::new(default_runtime(), None).kind()
+    }
+
+    fn descriptor(&self) -> ExternalAuthProviderDescriptor {
+        ConfiguredOidcProviderDriver::new(default_runtime(), None).descriptor()
+    }
+
+    async fn start_authorization(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        redirect_uri: &str,
+    ) -> Result<ExternalAuthAuthorizationStart> {
+        ConfiguredOidcProviderDriver::new(default_runtime(), None)
+            .start_authorization(provider, redirect_uri)
+            .await
+    }
+
+    async fn exchange_callback(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        callback: ExternalAuthCallback,
+    ) -> Result<ExternalAuthProfile> {
+        ConfiguredOidcProviderDriver::new(default_runtime(), None)
+            .exchange_callback(provider, callback)
+            .await
+    }
+
+    async fn test_provider(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+    ) -> Result<ExternalAuthProviderTestResult> {
+        ConfiguredOidcProviderDriver::new(default_runtime(), None)
+            .test_provider(provider)
+            .await
+    }
+}
+
+#[async_trait]
+impl ExternalAuthProviderDriver for ConfiguredOidcProviderDriver {
     fn kind(&self) -> ExternalAuthProviderKind {
         ExternalAuthProviderKind::Oidc
     }
@@ -274,7 +338,8 @@ async fn exchange_verified_inner(
         ))?;
     validate_stored_redirect_uri(&callback.redirect_uri)?;
 
-    let client = oidc_client(provider, runtime, policy, authentication)?;
+    let http = oidc_http_client(provider)?.client;
+    let client = oidc_client_with_http(provider, http.clone(), runtime, policy, authentication)?;
     let metadata = client.discover().await.map_err(protocol_error)?;
     let request = client
         .token_request(
@@ -284,7 +349,6 @@ async fn exchange_verified_inner(
             pkce_verifier,
         )
         .map_err(protocol_error)?;
-    let http = oidc_http_client(provider)?.client;
     let response = send_token_request(&http, &request).await?;
     if response.status().is_success() {
         let content_type = response
@@ -354,6 +418,16 @@ pub(super) fn oidc_client(
     explicit_authentication: Option<ClientAuthenticationMethod>,
 ) -> Result<OidcClient> {
     let http = oidc_http_client(provider)?.client;
+    oidc_client_with_http(provider, http, runtime, policy, explicit_authentication)
+}
+
+fn oidc_client_with_http(
+    provider: &ExternalAuthProviderConfig,
+    http: aster_forge_http::HttpClient,
+    runtime: Arc<OidcRuntime>,
+    policy: Arc<dyn IssuerPolicy>,
+    explicit_authentication: Option<ClientAuthenticationMethod>,
+) -> Result<OidcClient> {
     let secret = provider
         .client_secret
         .as_deref()
@@ -490,6 +564,10 @@ pub(super) fn profile_from_id_token(claims: &VerifiedIdToken) -> Result<External
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive mapping keeps every OIDC failure classification auditable"
+)]
 pub(super) fn protocol_error(error: OidcError) -> ExternalAuthError {
     let (step, problem) = match error {
         OidcError::OAuth(error) => return oauth_error(error),
@@ -518,10 +596,41 @@ pub(super) fn protocol_error(error: OidcError) -> ExternalAuthError {
                 error_code: None,
             },
         ),
-        OidcError::JwksTooLarge | OidcError::InvalidJwks | OidcError::JwksRefreshThrottled => {
-            (ProviderStep::Jwks, ProviderProblem::InvalidResponse)
-        }
+        OidcError::JwksTooLarge
+        | OidcError::InvalidJwks
+        | OidcError::JwksRefreshThrottled
+        | OidcError::JwksKeyNotFound
+        | OidcError::JwksAmbiguousKey
+        | OidcError::JwksInvalidKey => (ProviderStep::Jwks, ProviderProblem::InvalidResponse),
         OidcError::IssuerMismatch => (ProviderStep::IdToken, ProviderProblem::IssuerMismatch),
+        OidcError::AudienceMismatch => (
+            ProviderStep::IdToken,
+            ProviderProblem::InvalidClaim { claim: "aud" },
+        ),
+        OidcError::AuthorizedPartyMismatch => (
+            ProviderStep::IdToken,
+            ProviderProblem::InvalidClaim { claim: "azp" },
+        ),
+        OidcError::Expired => (
+            ProviderStep::IdToken,
+            ProviderProblem::InvalidClaim { claim: "exp" },
+        ),
+        OidcError::IssuedInFuture | OidcError::IssuedTooLongAgo => (
+            ProviderStep::IdToken,
+            ProviderProblem::InvalidClaim { claim: "iat" },
+        ),
+        OidcError::NotYetValid => (
+            ProviderStep::IdToken,
+            ProviderProblem::InvalidClaim { claim: "nbf" },
+        ),
+        OidcError::NonceMismatch => (
+            ProviderStep::IdToken,
+            ProviderProblem::InvalidClaim { claim: "nonce" },
+        ),
+        OidcError::AccessTokenHashMismatch | OidcError::AccessTokenHashUnsupported => (
+            ProviderStep::IdToken,
+            ProviderProblem::InvalidClaim { claim: "at_hash" },
+        ),
         OidcError::InvalidClaim(claim) => (
             ProviderStep::IdToken,
             ProviderProblem::InvalidClaim { claim },
@@ -534,29 +643,36 @@ pub(super) fn protocol_error(error: OidcError) -> ExternalAuthError {
             ProviderStep::Userinfo,
             ProviderProblem::InvalidClaim { claim: "subject" },
         ),
+        OidcError::MissingUserInfoEndpoint => (
+            ProviderStep::Userinfo,
+            ProviderProblem::MissingField {
+                field: "userinfo_endpoint",
+            },
+        ),
+        OidcError::UserInfoRequest => (ProviderStep::Userinfo, ProviderProblem::Request),
+        OidcError::UserInfoStatus(status) => (
+            ProviderStep::Userinfo,
+            ProviderProblem::Status {
+                status,
+                error_code: None,
+            },
+        ),
+        OidcError::UserInfoTooLarge | OidcError::InvalidUserInfo => {
+            (ProviderStep::Userinfo, ProviderProblem::InvalidResponse)
+        }
+        OidcError::InvalidUserInfoClaim(claim) => (
+            ProviderStep::Userinfo,
+            ProviderProblem::InvalidClaim { claim },
+        ),
         OidcError::ClockBeforeUnixEpoch => (ProviderStep::IdToken, ProviderProblem::Request),
-        OidcError::JwksKeyNotFound
-        | OidcError::JwksAmbiguousKey
-        | OidcError::JwksInvalidKey
-        | OidcError::MalformedIdToken
+        OidcError::MalformedIdToken
         | OidcError::IdTokenTooLarge
         | OidcError::InvalidJoseHeader
         | OidcError::UnsupportedAlgorithm
         | OidcError::AlgorithmNotAllowed
         | OidcError::InvalidSignatureEncoding
         | OidcError::InvalidSignature
-        | OidcError::MalformedClaims
-        | OidcError::AudienceMismatch
-        | OidcError::AuthorizedPartyMismatch
-        | OidcError::Expired
-        | OidcError::IssuedInFuture
-        | OidcError::IssuedTooLongAgo
-        | OidcError::NotYetValid
-        | OidcError::NonceMismatch
-        | OidcError::AccessTokenHashMismatch
-        | OidcError::AccessTokenHashUnsupported => {
-            (ProviderStep::IdToken, ProviderProblem::IdTokenRejected)
-        }
+        | OidcError::MalformedClaims => (ProviderStep::IdToken, ProviderProblem::IdTokenRejected),
     };
     ProviderFailure::new(step, problem).with_raw(error).into()
 }
@@ -623,5 +739,60 @@ fn token_response_error(error: OAuth2Error) -> ExternalAuthError {
             ProviderStep::TokenExchange,
             ProviderProblem::InvalidResponse,
         ),
+    }
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+    use crate::ProviderFailureClass;
+
+    fn problem(error: OidcError) -> (ProviderStep, ProviderProblem, ProviderFailureClass) {
+        let ExternalAuthError::Provider(failure) = protocol_error(error) else {
+            panic!("expected a provider failure");
+        };
+        (failure.step(), failure.problem(), failure.class())
+    }
+
+    #[test]
+    fn jwks_configuration_failures_are_invalid_responses() {
+        for error in [
+            OidcError::JwksKeyNotFound,
+            OidcError::JwksAmbiguousKey,
+            OidcError::JwksInvalidKey,
+            OidcError::JwksRefreshThrottled,
+        ] {
+            assert_eq!(
+                problem(error),
+                (
+                    ProviderStep::Jwks,
+                    ProviderProblem::InvalidResponse,
+                    ProviderFailureClass::Invalid
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_claims_keep_the_specific_claim_name() {
+        for (error, claim) in [
+            (OidcError::AudienceMismatch, "aud"),
+            (OidcError::AuthorizedPartyMismatch, "azp"),
+            (OidcError::Expired, "exp"),
+            (OidcError::IssuedInFuture, "iat"),
+            (OidcError::IssuedTooLongAgo, "iat"),
+            (OidcError::NotYetValid, "nbf"),
+            (OidcError::NonceMismatch, "nonce"),
+            (OidcError::AccessTokenHashMismatch, "at_hash"),
+        ] {
+            assert_eq!(
+                problem(error),
+                (
+                    ProviderStep::IdToken,
+                    ProviderProblem::InvalidClaim { claim },
+                    ProviderFailureClass::Refused
+                )
+            );
+        }
     }
 }

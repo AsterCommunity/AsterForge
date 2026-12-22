@@ -390,7 +390,12 @@ async fn oidc_accepts_only_a_200_json_reply_with_a_verified_id_token() {
         (200, "tokens-as-html", invalid, Invalid),
         (200, "no-id-token", missing, Invalid),
         (200, "forged", rejected, Refused),
-        (200, "replayed", rejected, Refused),
+        (
+            200,
+            "replayed",
+            ProviderProblem::InvalidClaim { claim: "nonce" },
+            Refused,
+        ),
     ] {
         let provider = provider(&origin, &client, status, body);
         let failure = provider_failure(exchange(&driver, &provider).await);

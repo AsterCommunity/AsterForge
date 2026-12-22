@@ -127,7 +127,8 @@
 - `VerifiedIdToken` 只能由同一 crate 完成“受信 issuer 元数据 → JWK 选择 → 签名验证 → 全部必需 Claim 和时间/at_hash 校验”后创建。字段私有；没有 `From<Value>`、反序列化、公开结构字面量或 setter。
 - `VerifiedIdToken` 的 `issuer`、`subject` 返回原文；不 trim、不 Unicode 归一化、不转小写、不从邮箱推导。扩展 Claim 通过只读访问器交给 external_auth，Microsoft 不再持有或重新解析 Token 文本。
 - Token 响应中的 Access Token 是不透明值，`Debug`/错误不显示内容。`at_hash` 需要同一次 Token 响应中的 Access Token，验证调用不能只看一个孤立 ID Token 就跳过它。
-- UserInfo 响应不是第二个身份来源。OIDC 只有在 ID Token 已完成验证后，才允许把 UserInfo 作为 Profile 补充；返回的 `sub` 必须存在且与已验证的 subject 精确相等。
+- `VerifiedUserInfo` 只能由 `OidcClient::fetch_userinfo` 在 ID Token 已完成验证且 UserInfo `sub` 精确匹配后创建；没有公开构造器或反序列化入口。它只提供补充 Claim，不能改变 `VerifiedIdToken` 的身份。
+- 内置 OIDC/Google/Microsoft Driver 继续只从 ID Token 生成 Profile，不新增隐式 UserInfo 网络请求；需要 UserInfo 补充 Claim 的调用方必须显式调用 `fetch_userinfo`。
 
 ## 5. 验证管线
 
@@ -141,7 +142,7 @@ ID Token 按以下固定顺序处理，失败立即返回结构化错误：
 6. 在 `aster_forge_crypto` 构造与“算法 + 公钥”绑定的验证器，对原始 ASCII `header.payload` 字节验证签名。失败时不解码、不信任 Payload。
 7. 验签通过后才解码 Payload，严格解析 JSON 和数值日期，再检查 issuer、audience/azp、exp、iat/nbf、nonce 和 Provider issuer 策略。
 8. Token 响应提供 Access Token 时，若 `at_hash` 存在就按 JWS `alg` 的固定哈希映射验证，比较解码后的摘要字节；不允许“不支持映射所以跳过”。
-9. 全部通过才生成 `VerifiedIdToken`。随后 external_auth 才能读取 Claims、调用 UserInfo 并比较 `sub`、映射 Profile。
+9. 全部通过才生成 `VerifiedIdToken`。随后 external_auth 才能读取 Claims、映射 Profile；显式调用 UserInfo 的路径只能经 `fetch_userinfo` 并比较 `sub`，不能覆盖已验证身份。
 
 错误保留协议层原因，例如不支持算法、算法与密钥不匹配、非法签名编码、签名无效、无唯一 JWK、issuer/audience/nonce/time/at_hash 不匹配、刷新受限。对外 `ExternalAuthError` 仍按现有 `ProviderFailureClass` 汇总；原因可进安全日志字段，不能进 Token/密钥/底层 crypto source。
 
@@ -168,9 +169,9 @@ ID Token 按以下固定顺序处理，失败立即返回结构化错误：
 | Discovery 来源 | OIDC Discovery §4.1；RFC 8414 §3、§5 | OIDC Provider 只请求 OIDC Discovery 指定的 `/.well-known/openid-configuration` URL；有 path 的 issuer 按 OIDC Discovery 拼路径。共享 RFC 8414 的元数据类型、issuer 精确比较和验证语义，但不在失败时改试 RFC 8414 的 OAuth Authorization Server Metadata。Generic OAuth2 当前没有 discovery 配置，本 Issue 不暗中增加它 |
 | Discovery 必需字段 | OIDC Discovery §4.2 | Code Flow 要求 `issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`、`response_types_supported`、`subject_types_supported`、`id_token_signing_alg_values_supported`；`userinfo_endpoint` 可缺省 |
 | Issuer 精确性 | OIDC Discovery §4.3、§5；Core §3.1.3.7 | 通用 OIDC 逐 Unicode code point 精确比较，不去尾斜线、不做 URL 规范化。Microsoft 策略另行处理模板 |
-| HTTPS | OIDC Discovery §3、§7.1 | Discovery 的 issuer、授权/Token/UserInfo/JWKS URL 必须符合 HTTPS 要求。测试不能通过生产配置关闭；真实本地测试使用受控 HTTPS，或只经 `test-support` 的显式测试入口 |
+| HTTPS | OIDC Discovery §3、§7.1 | 非本地 Provider 的 issuer 与 Endpoint 必须使用 HTTPS。configured issuer 本身是本地地址时，允许回环 HTTP Endpoint用于受控本地测试；HTTP 永远不扩展到非回环主机。其他本地、私网、CGNAT 与非公网地址只在 configured issuer 本身为本地时允许。 |
 | 禁止重定向 | 客户端安全策略，严于一般 HTTP 行为 | 复用 `aster_forge_http` 的“不跟随重定向”不变量；3xx 是失败，不是抓取下一地址 |
-| 请求和体限制 | 资源边界 | 沿用当前有界读取；初始建议 Discovery、JWKS、Token、UserInfo 各 1 MiB，JWT 16 KiB、Header 4 KiB。最终常量由安全审查确定并以“恰好等于/多一字节”测试 |
+| 请求和体限制 | 资源边界 | Discovery、JWKS 与 UserInfo 各 1 MiB；Token 响应、ID Token 与严格 Claims 各 64 KiB；JOSE Header 8 KiB、签名字节 2 KiB。超过上限按协议类别失败，不以截断后的内容继续验证。 |
 | ID Token 签名 | OIDC Core §3.1.3.7 | 始终验签。即使 Token 来自直连 Token Endpoint，也不采用“只靠 TLS 代替签名”的规范允许项 |
 | 静态算法白名单 | OIDC Core §3.1.3.7；JWA | 初始只允许 RS256、PS256、ES256、ES384、EdDSA(Ed25519)。Discovery 声明、JWK `alg` 与 Provider 策略只能继续缩小；永不接受 `none`、HMAC 或未知算法 |
 | Header 类型与扩展 | JWS RFC 7515 §4；OIDC Core §3.1.3.7 | `typ` 可缺省；存在时只接受明确等价的 JWT 类型，不接受与 ID Token 冲突的类型。任何未支持的 `crit` 扩展、`b64=false`、`jku`、`x5u` 或内嵌 `jwk` 都拒绝；密钥只能来自受信 `jwks_uri` |
@@ -181,7 +182,7 @@ ID Token 按以下固定顺序处理，失败立即返回结构化错误：
 | `iat`、可选 `nbf` | OIDC Core §3.1.3.7；JWT RFC 7519 §4.1.6 | `iat` 必需且不能在未来；同时限制过旧 Token，建议默认最多 24 小时。`nbf` 存在时一并校验。策略按 Provider 只能收紧 |
 | `nonce` | OIDC Core §3.1.3.7 | 授权请求发了 nonce，Token 必须带完全相同的字符串；缺失或不匹配都拒绝 |
 | `at_hash` | OIDC Core §3.1.3.6、§3.1.3.8 | Code Flow 不要求发 `at_hash`，缺省可接受；存在就必须验证。RS256/PS256/ES256 用 SHA-256，ES384 用 SHA-384；取摘要左半部并用常量时间比较解码字节。EdDSA 目前没有本设计接受的 at_hash 映射，出现即拒绝 |
-| UserInfo `sub` | OIDC Core §5.3.2 | 使用 UserInfo 时必须存在且与已验证 ID Token 的 subject 精确一致；不能覆盖身份 |
+| UserInfo 与 `sub` | OIDC Core §5.3.2 | `OidcClient::fetch_userinfo` 显式取得 UserInfo，要求 HTTP 200、JSON Content-Type、严格 JSON、最多 1 MiB，且 `sub` 与已验证 ID Token 精确一致；只有该完整检查能创建 `VerifiedUserInfo`。内置 OIDC/Google/Microsoft Driver 不隐式调用 UserInfo，也不能据此改写身份。 |
 | 加密与响应类型 | OIDC Core §1、§3 | 只接受 JWS compact 的 ID Token 和 `code` 流程；拒绝 JWE、Implicit、Hybrid 及未知响应类型 |
 
 时间校验采用精确整数或有小数 NumericDate 的有界十进制转换，不用浮点估算。Clock Skew 推荐默认 60 秒，只作为命名配置值出现；不同 Provider 可以收紧，不能无界放宽。
@@ -190,7 +191,7 @@ ID Token 按以下固定顺序处理，失败立即返回结构化错误：
 
 每次授权开始、callback 和 Provider 测试都从显式注入的 HTTP client 获取并约束 Discovery；不把跨流程的 Discovery 长期缓存作为默认行为。OIDC 的 well-known 路径按 OIDC Discovery 生成，RFC 8414 的路径插入规则用于共享元数据校验的理解，不拿来做隐式 fallback。Generic OAuth2 的 Discovery 是独立能力，不在 #465 中增加。
 
-JWKS 可在同一 Provider runtime 内跨 callback 缓存，但 cache key 至少包含 provider 标识、受信 issuer、`jwks_uri` 和 client 配置作用域。Discovery 的 `jwks_uri` 改变时旧条目不能继续服务新 URI。
+JWKS 可在同一 Provider runtime 内跨 callback 缓存。实际 cache key 由 configured issuer、Discovery advertised issuer、client ID 和 `jwks_uri` 组成；Discovery 的 `jwks_uri` 或 client 作用域改变时旧条目不能继续服务新请求。
 
 Discovery 和普通 JWKS 获取失败直接返回分类错误，不递归发现、不自动重试其他地址。唯一的额外获取是本节对未知 `kid` 定义的一次受控 JWKS 刷新。
 
@@ -198,13 +199,13 @@ JWKS 规则：
 
 - 解析整个有限文档，根对象、`keys`、成员类型和资源上限明确；重复关键成员、过大 RSA 分量、非法 Base64URL、对称 `oct`/`k`、私钥分量或不在曲线上的点都拒绝。
 - `kty` 必须与算法匹配。RSA 只接受受支持位数范围，初始建议 2048–8192 bit；P-256/P-384 的 `x`/`y` 长度固定；Ed25519 只接受 `crv=Ed25519`，不接受 Ed448。
-- `use` 存在时必须是 `sig`。`key_ops` 存在时必须明确支持 `verify`，建议只接受唯一的验证用途，不能同时描述签名或加密用途。二者同时出现时必须一致。
+- `use` 存在时必须是 `sig`。`key_ops` 存在时只接受唯一的 `["verify"]`，不同时描述签名或加密用途；`use` 与 `key_ops` 冲突时该密钥被跳过。
 - JWK `alg` 存在时必须与 Token Header 的算法完全相等；缺省时只能由 `kty` 和曲线映射到唯一兼容算法。RSA 相同公钥可以分别构造 RS256/PS256 verifier，不能因一个匹配就尝试另一个。
 - 有 `kid` 时要求精确匹配。无 `kid` 时，在所有 `use`/`key_ops`/`alg`/`kty`/曲线筛选后必须只剩一把候选；多把即拒绝，不取第一把。
 - 未知 `kid` 最多触发一次刷新。并发请求按同一 cache key 合并等待这一次刷新；刷新后重新选择，仍无唯一密钥就拒绝。
-- 使用每个 key 的刷新间隔限制未知 `kid` 引发的刷新风暴。建议缓存默认 1 小时，响应 `max-age` 只能在 60 秒到 24 小时之间缩短或延长，`no-store`/`no-cache` 不缓存；建议强制刷新冷却 30 秒。数值需人工签收。
+- 缓存默认 1 小时；响应 `Cache-Control: max-age` 只能落在 60 秒到 24 小时之间，`no-store`/`no-cache` 不跨请求复用；强制刷新冷却 30 秒。取消的抓取不写入冷却时间，后续请求可重试。
 - 缓存过期且刷新失败时，不把旧密钥当新密钥继续接受；没有 stale-if-error。未过期的已知密钥不需要刷新。刷新失败、限流或并发生成都不能退化为盲目重试。
-- Cache 有最大条目和总字节数；它是 Provider runtime 的所有权，不是全局静态注册表。刷新用带有代际号的并发协调，旧刷新结果不能覆盖更新代际。
+- Cache 属于 `OidcRuntime`，最多 64 个作用域条目；满容时只淘汰一个条目，不清空全部 hot cache。每个条目最多 64 个 JWK，RSA 分量上限 8192 bit，因此解析后键材料总量有可计算的硬上限。每个 cache key 由异步锁合并并发刷新，另有全局 8 个在途 JWKS 抓取许可，避免异常 Provider 放大刷新。
 
 JWKS 正文、密钥数和单密钥字段都设有上限，防止解析器或 RSA 验证成为无界 CPU/内存入口。
 
@@ -241,15 +242,15 @@ Claims 使用可注入墙钟。协议验证器在唯一构造函数接收产品�
 
 协议 crate 不依赖 `aster_forge_db`，也不自行创建 `SystemClock`。为了不把 `TimeSource::now()` 散落到每个校验规则，只设一个私有读取点：读取并验证一次墙钟，再把显式 Unix 时间传给纯 Claim 校验函数。这需要把该点登记为 #404 的第六处受审查读取；理由与现有允许项相同：验证前没有数据库锁，协议 crate 不应为了一个时钟依赖整个数据库 crate。实施前必须更新根 `AGENTS.md`、#404 的记录和相关文档。
 
-JWKS 缓存 TTL 是耗时测量，使用单调计时器而不是墙钟；测试用暂停的 Tokio 时间。墙钟回拨不能延长 TTL，Token 校验则按注入墙钟的当前值执行，并受有限偏差约束。
+JWKS 缓存 TTL 是耗时测量，使用 `std::time::Instant` 而不是墙钟；墙钟回拨不能延长 TTL。测试覆盖 `max-age`/`no-store` 策略、并发合并、取消恢复和容量淘汰；不依赖等待一小时的慢测试。Token 校验按注入墙钟的当前值执行，并受有限偏差约束。
 
-当前 `ExternalAuthProviderDriver` 与 `ExternalAuthProviderRegistry::new()` 没有时钟输入。推荐新增带 `TimeSource` 的 registry/runtime 构造路径，让内置 OIDC Driver 持有同一个共享时钟；产品在启动处接线一次。旧的默认路径不能让 OIDC 暗中创建系统时钟；它可以保留给不依赖时间的 Provider，或对 OIDC 返回结构化 `ClockRequired`。哪种源码兼容取舍需人工决定，见 §12。
+`ExternalAuthProviderRegistry::new_with_time_source` 与 Driver 的显式时钟构造路径让产品接线一次，内置 OIDC Driver 共享同一个 `TimeSource`。为保持现有产品源码兼容，`ExternalAuthProviderRegistry::new()`、`default_registry()` 和 Driver 的无参 `new()` 保留进程 `SystemClock`；这是对 #443 的显式兼容例外，不是确定性验证路径。使用 `ManualClock` 或统一产品 `Clock` 的调用方必须选择显式注入入口，见 §12 与 §16。
 
 ## 10. Client Authentication 与错误边界
 
-协议引擎接收显式的 `ClientAuthentication`，不在请求失败后猜测或重试另一种。已有 Generic OAuth2 Driver 的已确认行为是“有秘密用 post，无秘密是 public”；迁移前后的特征测试必须固定这一行为。OIDC 当前由 `openidconnect` 执行的认证选择也要先用真实发出的请求测试固定，再决定兼容默认；不能从产品没有配置字段推断其当前请求方式。
+协议引擎接收显式的 `ClientAuthentication`，不在请求失败后猜测或重试另一种，也不根据 Discovery 自动切换。Generic OAuth2 的兼容默认仍是“有秘密用 `client_secret_post`，无秘密用 Public Client”；内置 OIDC 的兼容默认是“有秘密用 `client_secret_basic`，无秘密用 Public Client”。
 
-为了让 Generic OAuth2 / OIDC 能显式选择 Basic，同时不向两个产品直接构造的 `ExternalAuthProviderConfig` 加字段，建议在新 runtime 或独立请求策略类型中传入认证方式。它包装现有配置，不改变现有 Driver/Profile 值类型。未显式配置时沿用各 Provider 的已特征化默认；Discovery 只能在明确策略允许时选择 advertised method，不能失败回退。
+`OAuth2ProviderDriver`、`OidcProviderDriver`、`GoogleProviderDriver` 与 `MicrosoftProviderDriver` 保持公开 unit struct，保留 `new()`/`Default`。`OAuth2ProviderDriver::with_client_authentication(..)` 返回 `ConfiguredOAuth2ProviderDriver`，`OidcProviderDriver::with_client_authentication(..)` 返回 `ConfiguredOidcProviderDriver`；认证方式在一次 Driver 实例内固定，不修改 `ExternalAuthProviderConfig`、`ExternalAuthProfile` 或 `ExternalAuthProviderDriver` 的值形状。Discovery 的认证方式协商不是隐式行为，调用方必须显式选择。
 
 协议错误先形成结构化类别，再由 external_auth 映射到当前 `ProviderFailure`：
 
@@ -259,6 +260,8 @@ JWKS 缓存 TTL 是耗时测量，使用单调计时器而不是墙钟；测试�
 - `ExternalAuthError` 的现有变体、`ProviderFailureClass` 和产品只按 `class()` 映射的契约不变。协议细节不替代这一个公共分类。
 
 ## 11. Provider 迁移
+
+四个公开 Entry Driver 保持 unit struct 源码兼容；带 runtime、时钟或客户端认证配置的实例由 crate 内的配置包装承载。Google 与 Microsoft 的配置包装不在公开签名暴露，registry 通过 crate 内构造入口共享同一个 `OidcRuntime`。
 
 ### Generic OIDC 与 Google
 
@@ -285,11 +288,10 @@ GitHub/QQ 继续作为 OAuth2 派生 Driver。GitHub 的 emails 和 QQ 的 openi
 | --- | --- | --- |
 | 方案 B 与 L1 同层依赖 | 接受 `external_auth → aster_forge_oauth` | 改变 RFC 0001、依赖图和发布 crate 数 |
 | 算法集合与密钥下限 | 五种算法；RSA 2048–8192；EdDSA 仅 Ed25519 | 决定互操作面和密码学审查范围 |
-| 时钟接线 | 新 runtime 注入共享 `TimeSource`；为 OIDC 增加 #404 的单一读取点 | 会新增公开构造路径并修订“恰好五处”规则；无时钟 OIDC 不能安全运行 |
-| 审计失败时的兼容入口 | 旧 OIDC 入口 fail closed，产品迁移到带时钟入口 | “保留 API”无法同时保证源码不变、确定性验证和不偷建系统时钟 |
-| Client Authentication 选择 | 新请求策略显式选择；旧默认先特征化再保持 | 两个产品当前没有该字段，新增配置字段会破坏字面量；失败重试被规范和安全策略禁止 |
+| 时钟接线 | 已实现显式 `TimeSource`/`OidcRuntime` 注入，并登记 #404 的单一读取点；无参兼容入口保留 `SystemClock` | 这是源码兼容与 #443 确定性要求的显式权衡，必须由最终安全签收确认 |
+| Client Authentication 选择 | 已实现 `ConfiguredOAuth2ProviderDriver` / `ConfiguredOidcProviderDriver` 显式固定方法；旧默认保持不变 | 不向产品直接构造的配置 struct 加字段；Discovery 静默切换和失败重试均被禁止 |
 | 严格 audience 策略 | 多 audience 缺少或错误 `azp` 即拒绝 | 比 OIDC 的 SHOULD 检查更严格，可能拒绝少数现有 Provider |
-| HTTPS 与测试例外 | 生产只接受 HTTPS；HTTP 只给测试入口 | 会改变本地明文 Keycloak 配置，但规范要求 Discovery/JWKS 使用 HTTPS |
+| HTTPS 与测试例外 | 非本地 Provider 只接受 HTTPS；configured issuer 本身为本地时允许回环 HTTP | 保留受控本地 Keycloak/模拟测试，同时不允许外部 Provider 借本地 HTTP 访问主机 |
 | 时间与缓存数值 | skew 60 秒、iat 最大龄 24 小时、JWKS 1 小时、强制刷新冷却 30 秒、各类体上限 | 是安全与可用性的产品边界，应作为审查过的常量 |
 | QQ 查询串 Secret | 优先验证并迁移到不含 URL Secret 的官方形式；否则明确单列例外 | 当前行为与 #465 的无条件禁令冲突 |
 | EdDSA + `at_hash` | 出现即拒绝，直到规范映射有定论 | 不能把内部 SHA-512 直接当作 OIDC 的哈希算法映射 |
@@ -361,7 +363,7 @@ rand 0.8.8
 | RFC 0001 | L1 表新增无表 `aster_forge_oauth`；记录其节点依赖；`external_auth` 依赖列表增加 `oauth?` 并登记 `same-layer-deps = ["aster_forge_oauth"]`；保留密码学原语只能由 crypto 直接依赖的规则，并把 AWS-LC 纳入检查；分层脚本不得加 `EXCEPTIONS` |
 | RFC 0002 | 新 crate 声明默认/单 feature/组合的测试计划，解析正确性和签名失败的测试集，fuzz 构建脚本，规范向量及可选的 conformance/interop 脚本；新 test target 不能落入 `UNCOVERED`；`external_auth` 与新 crypto feature 的隔离消费测试同步 |
 | RFC 0003 | 写明 AWS-LC 作为独立非对称库只由 crypto 直接依赖，不由 `aster_forge_tls` 重新导出，也不改变 rustls/native-tls 选择；OIDC 在 native-tls 产品中仍用 AWS-LC |
-| RFC 0004 | 新 crate 是多领域形态：只有 `oauth2`、`oidc` 是公开模块，根不 re-export 其项；私有模块由父模块选择公开面；无 `mod.rs`、无 `#[path]`；测试支持只在 `testing`/`test-support` |
+| RFC 0004 | 新 crate 是多领域形态：只有 `oauth2`、`oidc` 是公开模块，根不 re-export 其项；私有模块由父模块选择公开面；无 `mod.rs`、无 `#[path]`；测试支持只在公开 `testing` 模块后、由 `test-support` feature 控制 |
 
 同时需要更新 crate 文档、中英文页面、README、crate AGENTS、`docs/src/lib/crates.ts`、CHANGELOG 和依赖检查脚本。实现完成后才能标记这些变化完成。
 
@@ -391,4 +393,6 @@ rand 0.8.8
 
 QQ 的旧式查询串 `client_secret` 没有被通用 OAuth2 引擎复制，也没有在缺少真实 QQ 互操作验证时静默改写；它仍是合并前的人工决定。规范向量、mutation、OIDF、真实 Keycloak/Google/Entra 互操作及独立安全审查不能由代码存在代替，缺少环境或未执行的项目必须继续保持未完成。
 
-独立复查后的遗留 Medium 是 DNS 解析型私网 SSRF：协议层现在拒绝字面回环、私网、link-local、CGNAT 与 IPv4-mapped IPv6 Endpoint，但客户端注入的 `HttpClient` 拥有 DNS 解析与连接策略，协议层无法在解析后锁定地址。完全封堵需要产品出站层做解析后校验和地址固定，或显式配置受信私网 Endpoint；上线前必须接受或补齐该边界。
+独立复查后的遗留 Medium 是 DNS 解析型私网 SSRF：协议层拒绝字面 loopback、private、link-local、CGNAT、`0/8`、documentation、benchmark、reserved、IPv4-compatible、mapped IPv6 与 NAT64 形式 Endpoint，但客户端注入的 `HttpClient` 拥有 DNS 解析与连接策略，协议层无法在解析后锁定地址。完全封堵需要产品出站层做解析后校验和地址固定，或显式配置受信私网 Endpoint；上线前必须接受或补齐该边界。
+
+以下项目仍不能文档化为通过：外部 OIDF Conformance，真实 Keycloak/Google/Microsoft Entra 互操作，AsterDrive/AsterYggdrasil 产品回归，持续 Fuzz 运行，以及最终独立安全签收。另有五个已知人工决定/兼容项必须在合并记录中签收：QQ 查询串 Client Secret；Generic OAuth2 允许非回环明文 HTTP；无参构造的 `SystemClock` 兼容例外（#443 与确定性注入的权衡）；DNS 解析型 SSRF；`token_type` 缺省时按现有 Provider 兼容策略处理。它们都不是已通过测试的安全保证。

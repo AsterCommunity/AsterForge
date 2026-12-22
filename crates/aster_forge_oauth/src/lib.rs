@@ -20,5 +20,5 @@ mod json;
 pub mod oauth2;
 #[cfg(feature = "oidc")]
 pub mod oidc;
-#[cfg(feature = "testing")]
+#[cfg(feature = "test-support")]
 pub mod testing;

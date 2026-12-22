@@ -1,11 +1,14 @@
 //! Stateful OIDC client facade with injectable wall-clock and bounded JWKS state.
 
 use super::discovery::{self, ProviderMetadata};
-use super::jwks::JwksStore;
-use super::token::{UnverifiedIdToken, VerifiedIdToken};
+use super::jwks::{JwksCacheKey, JwksStore};
+use super::token::{
+    USERINFO_MAX_BYTES, UnverifiedIdToken, VerifiedIdToken, VerifiedUserInfo,
+    validate_userinfo_subject,
+};
 use super::{Clock, ExactIssuer, IssuerPolicy, OidcError};
 use crate::oauth2::{self, ClientAuthenticationMethod, OAuth2Client, TokenRequest};
-use aster_forge_http::HttpClient;
+use aster_forge_http::{HttpClient, ResponseBodyError, read_reqwest_body_limited};
 use aster_forge_utils::time::TimeSource;
 use std::fmt;
 use std::sync::Arc;
@@ -208,7 +211,17 @@ impl OidcClient {
         let verifier = self
             .runtime
             .jwks
-            .verifier(metadata.jwks_uri(), &self.http, algorithm, token.key_id())
+            .verifier(
+                JwksCacheKey::new(
+                    &self.expected_issuer,
+                    metadata.issuer(),
+                    self.oauth2_client_id(),
+                    metadata.jwks_uri(),
+                ),
+                &self.http,
+                algorithm,
+                token.key_id(),
+            )
             .await?;
         let verified_payload = token.verify(&verifier)?;
         let now = self.runtime.clock().unix_seconds()?;
@@ -224,6 +237,53 @@ impl OidcClient {
         )
     }
 
+    /// Fetches `UserInfo` with `access_token` and accepts it only after its subject matches `verified`.
+    ///
+    /// Redirects are disabled by the injected [`HttpClient`]. The response has a strict status,
+    /// media-type, size, JSON and claim shape before a [`VerifiedUserInfo`] is created.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured metadata, transport, status, size, JSON, subject or claim failure. No
+    /// error carries the access token or response body.
+    pub async fn fetch_userinfo(
+        &self,
+        metadata: &ProviderMetadata,
+        verified: &VerifiedIdToken,
+        access_token: &str,
+    ) -> Result<VerifiedUserInfo, OidcError> {
+        self.require_bound_metadata(metadata)?;
+        let endpoint = metadata
+            .userinfo_endpoint()
+            .ok_or(OidcError::MissingUserInfoEndpoint)?;
+        let response = self
+            .http
+            .get(endpoint)
+            .bearer_auth(access_token)
+            .header("accept", "application/json")
+            .send()
+            .await
+            .map_err(|_error| OidcError::UserInfoRequest)?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(OidcError::UserInfoStatus(status));
+        }
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok());
+        if !is_json_content_type(content_type) {
+            return Err(OidcError::InvalidUserInfo);
+        }
+        let body = read_reqwest_body_limited(response, USERINFO_MAX_BYTES)
+            .await
+            .map_err(|error| match error {
+                ResponseBodyError::TooLarge { .. } => OidcError::UserInfoTooLarge,
+                ResponseBodyError::Read(_) => OidcError::UserInfoRequest,
+            })?;
+        VerifiedUserInfo::from_payload(&body, verified)
+    }
+
     /// Checks that a non-empty `UserInfo` `sub` exactly equals the signed ID-token subject.
     ///
     /// # Errors
@@ -234,17 +294,7 @@ impl OidcClient {
         verified: &VerifiedIdToken,
         userinfo_subject: Option<&str>,
     ) -> Result<(), OidcError> {
-        let subject = userinfo_subject
-            .filter(|subject| {
-                !subject.is_empty()
-                    && subject.len() <= 255
-                    && !subject.chars().any(char::is_control)
-            })
-            .ok_or(OidcError::InvalidUserInfoSubject)?;
-        if subject != verified.subject() {
-            return Err(OidcError::UserInfoSubjectMismatch);
-        }
-        Ok(())
+        validate_userinfo_subject(verified, userinfo_subject).map(|_| ())
     }
 
     /// Ensures JWKS metadata is loadable and returns the number of raw keys advertised.
@@ -256,7 +306,15 @@ impl OidcClient {
         self.require_bound_metadata(metadata)?;
         self.runtime
             .jwks
-            .key_count(metadata.jwks_uri(), &self.http)
+            .key_count(
+                JwksCacheKey::new(
+                    &self.expected_issuer,
+                    metadata.issuer(),
+                    self.oauth2_client_id(),
+                    metadata.jwks_uri(),
+                ),
+                &self.http,
+            )
             .await
     }
 
@@ -271,6 +329,13 @@ impl OidcClient {
             Err(OidcError::DiscoveryIssuerMismatch)
         }
     }
+}
+
+fn is_json_content_type(value: Option<&str>) -> bool {
+    value
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .is_some_and(|value| value.eq_ignore_ascii_case("application/json"))
 }
 
 /// Fresh values that the product stores and binds to one callback.

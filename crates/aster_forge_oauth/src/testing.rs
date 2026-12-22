@@ -1,4 +1,4 @@
-//! Bounded parser entry points for fuzz harnesses (`testing` feature).
+//! Bounded parser entry points for fuzz harnesses (`test-support` feature).
 //!
 //! The functions return only whether the production strict parser accepted the bytes. They do
 //! not expose signing, verification bypasses, unverified claims or network access.
