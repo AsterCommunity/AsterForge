@@ -16,7 +16,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Change Constraints
 
 - Public types must not depend on a specific web framework or ORM.
-- Cursor helpers validate generic structure only; they must not guess product indexes or sorting semantics.
+- Cursor helpers validate generic structure only; they must not guess product indexes or sorting semantics. A cursor is a client-supplied position tuple, not an access-control token: every page's authorization and tenant filtering must run in the store query itself, and this rule is documented on `CursorPage` and every `parse_*` helper.
 - Handle limit, offset, length, and integer-conversion boundaries explicitly. Never truncate or lose sign silently.
 - Keep OpenAPI derives consistent with the existing debug-plus-feature pattern so release builds do not absorb documentation-generation overhead.
 - Serde wire shapes are compatibility contracts. Changes to field names, defaults, or three-state behavior require serialization tests and documentation updates.

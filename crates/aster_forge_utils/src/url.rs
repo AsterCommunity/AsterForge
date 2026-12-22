@@ -493,10 +493,17 @@ impl RequestOrigin {
         Self { scheme, origin }
     }
 
-    /// Whether `origin` (normalized, as an `Origin` header normalizes) is this request's own:
-    /// default ports compare equal to none. A request with no origin is nobody's. A comparison
-    /// only, so the request's origin never becomes part of a URL: `aster_forge_auth`'s source
-    /// check on a fresh install, its one reader.
+    /// Whether `origin` is this request's own: default ports compare equal to none. A request
+    /// with no origin is nobody's.
+    ///
+    /// `origin` must already be in the normalized `Origin`-header form (`scheme://authority`,
+    /// lowercase scheme and host, no path), as produced by [`normalize_origin`]. This method only
+    /// strips a default port and compares; it does not parse, lowercase or otherwise normalize
+    /// its input, so a raw or differently-cased string does not match. Pass header or user text
+    /// through [`normalize_origin`] first.
+    ///
+    /// A comparison only, so the request's origin never becomes part of a URL:
+    /// `aster_forge_auth`'s source check on a fresh install, its one reader.
     #[must_use]
     pub fn is(&self, origin: &str) -> bool {
         self.origin.as_deref() == Some(without_default_port(origin))
@@ -560,9 +567,17 @@ impl PublicSiteOrigins {
         self.0
     }
 
-    /// Whether `origin` (normalized, as an `Origin` header normalizes) is one of these; default
-    /// ports compare equal to none. `aster_forge_auth`'s source check trusts exactly these once
-    /// any is configured, and they are the CORS same-origin pass (`aster_forge_middleware`).
+    /// Whether `origin` is one of these; default ports compare equal to none.
+    ///
+    /// `origin` must already be in the normalized `Origin`-header form (`scheme://authority`,
+    /// lowercase scheme and host, no path), as produced by [`normalize_origin`]. This method only
+    /// strips a default port and compares; it does not parse, lowercase or otherwise normalize
+    /// its input, so a raw string with different case or a trailing slash does not match.
+    /// `aster_forge_auth`'s source check and `aster_forge_middleware`'s CORS engine normalize the
+    /// header first; any other caller must do the same.
+    ///
+    /// `aster_forge_auth`'s source check trusts exactly these once any is configured, and they
+    /// are the CORS same-origin pass (`aster_forge_middleware`).
     #[must_use]
     pub fn contains(&self, origin: &str) -> bool {
         let origin = without_default_port(origin);

@@ -1,4 +1,9 @@
 //! Cursor queries, response shapes, completeness checks and overfetch trimming.
+//!
+//! A cursor is a client-supplied, unsigned position tuple (`after_id`, `after_created_at`, ...),
+//! not an access-control token. Forge checks its structure only; every page's authorization and
+//! tenant filtering must run in the store query itself, on every page, never only on the first
+//! page or at the handler entry.
 use crate::{ApiError, CursorProblem, PageLimit, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -30,9 +35,11 @@ pub struct UpdatedAtCursorQuery {
     pub after_id: Option<i64>,
 }
 
-/// One page of a cursor listing.
-// This doc comment is the OpenAPI description of every `CursorPage_*` schema, so it stays one
-// API-facing sentence; the store-side contract is on `from_overfetch`.
+/// One page of a cursor listing. Cursor positions are client-supplied and are not an
+/// authorization boundary: apply tenant and permission filtering in the store query on every
+/// page.
+// This doc comment is the OpenAPI description of every `CursorPage_*` schema, so it stays
+// API-facing; the store-side contract is on `from_overfetch`.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
 pub struct CursorPage<T, C> {
@@ -73,6 +80,10 @@ impl<T, C> CursorPage<T, C> {
     /// A [`PageLimit`] is at least 1 because the next position is the last item kept: a page of
     /// nothing could not say where the next one starts. Total by type: an item count beyond
     /// `u64::MAX` compares as `u64::MAX`, and a `limit` beyond `usize::MAX` cuts nothing.
+    ///
+    /// `next_cursor` is a client-supplied position, not an access-control token: the next
+    /// request's authorization and tenant filtering must run in the store query again, on every
+    /// page.
     #[must_use]
     pub fn from_overfetch(
         mut items: Vec<T>,
@@ -170,6 +181,9 @@ const fn incomplete(cursor: &'static str, components: &'static str) -> ApiError 
 
 /// Validates a timestamp plus numeric id cursor pair.
 ///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation.
+///
 /// # Errors
 ///
 /// Returns an error when only one cursor component is present or the id is not positive.
@@ -187,6 +201,9 @@ pub fn parse_datetime_id_cursor(
 }
 
 /// Validates a timestamp plus string id cursor pair.
+///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation.
 ///
 /// # Errors
 ///
@@ -206,6 +223,9 @@ pub fn parse_datetime_string_cursor(
 
 /// Validates an optional positive numeric id cursor.
 ///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation.
+///
 /// # Errors
 ///
 /// Returns an error when the supplied id is zero or negative.
@@ -218,6 +238,9 @@ pub fn parse_id_cursor(id: Option<i64>, cursor: &'static str) -> Result<Option<i
 }
 
 /// Validates a string value plus numeric id cursor pair.
+///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation.
 ///
 /// # Errors
 ///
@@ -238,6 +261,9 @@ pub fn parse_string_id_cursor(
 }
 
 /// Validates a sort-order, name, and numeric id cursor tuple.
+///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation.
 ///
 /// # Errors
 ///
@@ -264,6 +290,9 @@ pub fn parse_sort_order_name_id_cursor(
 }
 
 /// Validates an enabled flag, priority, and numeric id cursor tuple.
+///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation.
 ///
 /// # Errors
 ///
@@ -344,6 +373,24 @@ mod tests {
         assert_eq!(
             parse_string_id_cursor(Some(value.clone()), Some(1), "resource").unwrap(),
             Some((value, 1))
+        );
+    }
+
+    /// Cursor parsing checks structure only: any positive position is accepted as given, because
+    /// authorization and tenant filtering belong in the store query on every page.
+    #[test]
+    fn cursor_parsing_accepts_forged_positions_because_authorization_is_the_stores_job() {
+        let forged = DateTime::parse_from_rfc3339("2999-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            parse_datetime_id_cursor(Some(forged), Some(i64::MAX), "resource").unwrap(),
+            Some((forged, i64::MAX))
+        );
+        assert_eq!(
+            parse_string_id_cursor(Some("other-tenant".into()), Some(i64::MAX), "resource")
+                .unwrap(),
+            Some(("other-tenant".to_string(), i64::MAX))
         );
     }
 

@@ -135,7 +135,7 @@ let document = ApiDoc::openapi();
 
 `PageLimit` 是游标页的页大小（#818）：至少 1、至多这个端点的上限，夹取只在这一个类型里做。唯一的构造是 `PageLimit::new(requested, max)`（`max` 为 0 时按 1 算）；请求里的 `?limit=` 由 `LimitQuery` 反序列化（`limit: Option<u64>`，OpenAPI 里仍是整数参数），`LimitQuery::limit_or(default, max)` 给出 `PageLimit`（默认值也会被夹）。store 用 `at_most(store 的上限)` 收紧到自己的上限，用 `overfetch()`（页大小加一）取行，再交给 `from_overfetch`。产品不再写 `NonZeroU64::new(limit.clamp(1, MAX)).unwrap_or(NonZeroU64::MIN)`。
 
-`CursorPage<T, C>` 是唯一的游标页类型：Forge 的 store（审计日志 `find_with_filters_cursor`、配置 `list_page`）返回它，产品映射 `items`（和需要时的 cursor）后直接序列化。`limit` 是 store 夹过的实际页大小，产品不用再夹一次。
+`CursorPage<T, C>` 是唯一的游标页类型：Forge 的 store（审计日志 `find_with_filters_cursor`、配置 `list_page`）返回它，产品映射 `items`（和需要时的 cursor）后直接序列化。`limit` 是 store 夹过的实际页大小，产品不用再夹一次。**cursor 不是鉴权边界**：它是客户端可伪造的定位元组（`after_id`、`after_created_at` 等），Forge 不签名、不检查归属；每一页的租户/权限过滤都必须在 store 查询内生效，不能只放在第一页入口或 handler 里。
 
 一个 store 的写法（#728）：在一个只读快照里先 count、再多取一条，然后交给 `from_overfetch`：
 
@@ -173,6 +173,7 @@ aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
 这些函数只做参数完整性校验。例如传了 `after_id` 却没传配套 timestamp，会返回
 `ApiError::InvalidCursor { cursor, problem: CursorProblem }`：`cursor` 是调用方给的 `&'static str` 标签（如 `"audit log"`），
 `problem` 是 `Incomplete { components }`、`IdNotPositive` 或 `Empty { component }`，`Display` 不含 cursor 的值。
+这些函数只检查结构，任意正数/任意字符串位置都会原样通过：**cursor 是客户端可伪造的定位元组，不是鉴权边界**，每页的授权与租户过滤必须在 store 查询内生效。
 产品侧应在 handler/service 边界把 `ApiError` 映射为自己的 bad request 错误。
 
 

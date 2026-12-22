@@ -74,14 +74,17 @@ local / S3-style adapter 做具体对象操作时优先用更明确的 helper：
 - `normalize_s3_endpoint_and_bucket(endpoint, bucket)`
 - `NormalizedS3Config`
 - `S3ConfigError`
+- `S3BucketProblem`
 
 这个 helper 处理 S3 服务的基础连接字段：
 
 - endpoint 为空时允许使用 provider 默认端点，但 bucket 仍然必填。
 - endpoint 必须是 `http://` 或 `https://`，并且必须包含 host。
 - endpoint 会去掉尾部 `/`，并拒绝 query string / fragment。
-- bucket 会 trim，空值返回 `S3ConfigError::MissingBucket`。
-- endpoint 不合法返回 `S3ConfigError::InvalidEndpoint(S3EndpointProblem)`（`HasFragment`、`NotUri`、`MissingScheme`、`NotHttpScheme`、`MissingHost`、`HasQuery`）。`S3ConfigError` 实现 `std::error::Error`，`Display` 不含 endpoint 本身（#307）。
+- bucket 会 trim，空值返回 `S3ConfigError::MissingBucket`；非空 bucket 必须符合 S3 命名规则：3–63 个小写 ASCII 字母、数字、`.`、`-`，以字母或数字开头和结尾，不能有连续两个点。违反时返回 `S3ConfigError::InvalidBucket(S3BucketProblem)`（`TooShort`、`TooLong`、`InvalidCharacter`、`InvalidStartOrEnd`、`AdjacentPeriods`）。合法 bucket 因此不可能包含 `/`、空白或非 ASCII 字符，不会改写它被拼入的请求路径或主机名。
+- endpoint 不合法返回 `S3ConfigError::InvalidEndpoint(S3EndpointProblem)`（`HasFragment`、`NotUri`、`MissingScheme`、`NotHttpScheme`、`MissingHost`、`HasQuery`）。`S3ConfigError` 实现 `std::error::Error`，`Display` 不含 endpoint 或 bucket 本身（#307）。
+
+**Endpoint 的 SSRF / 信任边界**：endpoint 可以指向任意地址，包括 loopback、私网和链路本地/元数据地址（`169.254.169.254` 等）。这是运维配置，不是请求输入；内网 MinIO 或私有化部署是合法场景，所以本 crate 有意不拒绝这些地址。但能改写这个配置的人就能让存储流量打到进程可访问的任意地址：承载 endpoint 的配置面（配置文件、环境变量、管理 API）必须可信并经过鉴权。合法配置不需要这些地址时，产品层可以在自己的配置策略里额外限制。
 
 S3 adapter 仍然负责：
 
@@ -100,6 +103,7 @@ S3 adapter 仍然负责：
 - key 正常化和逃逸拒绝。
 - prefix join/strip 在空 prefix、有尾斜杠时稳定。
 - S3 endpoint + bucket 的 path-style / virtual-host-style 场景。
+- bucket 命名的长度（3/63 与两侧越界）、字符集、首尾字符和连续点边界，以及错误不回显 bucket。
 - 产品驱动接入时覆盖真实配置样例，例如 MinIO、R2、COS。
 
 ## 参考项目

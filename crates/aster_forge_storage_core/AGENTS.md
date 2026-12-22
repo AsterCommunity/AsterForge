@@ -18,6 +18,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Keys must reject absolute paths, dot-segment escapes, platform-separator ambiguity, and storage-root escape. Preserve the distinction between empty-prefix and empty-object-key semantics.
 - Join and strip helpers must not bypass normalization through raw string concatenation.
 - Endpoints accept explicit absolute HTTP(S) URLs only and reject query strings and fragments. Missing buckets remain structured errors.
+- Bucket names follow the S3 naming rules: 3–63 lowercase ASCII letters, digits, `.` and `-`, beginning and ending with a letter or digit, with no two adjacent periods. Reject invalid names with `S3ConfigError::InvalidBucket(S3BucketProblem)` without echoing the value.
+- Endpoints are operator configuration and may name any host (loopback, private network, link-local); never filter addresses in this crate, and document that any configuration surface exposing the endpoint must be trusted and authenticated (SSRF is an operator/config trust boundary).
 - Do not hard-code provider-specific credentials, regions, or host-style policies in core.
 - Keep errors product-neutral so product services can map API and configuration presentation.
 

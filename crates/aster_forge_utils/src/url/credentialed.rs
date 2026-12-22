@@ -20,10 +20,15 @@ use crate::Result;
 ///
 /// Serialization (feature `serde`) writes the configuration back as the operator wrote it, with
 /// one exception: the `Credentials` form writes its `base_url` and never its `username` or
-/// `password`. The `Url` form writes the string as given, **including any `user:pass@`**: it is
-/// the operator's text, and redacting it would make a round trip silently drop the password. So
-/// a loaded configuration must never be serialized into output (logs, health details, API
-/// responses); Forge's configuration writers edit the file text and never serialize a section.
+/// `password`.
+///
+/// **The `Url` form writes the string as given, including any `user:pass@`.** It is the
+/// operator's text, and redacting it would make a round trip silently drop the password. The type
+/// therefore cannot stop a loaded configuration from leaking credentials through serialization:
+/// **never serialize a loaded configuration section** into logs, health details, API responses or
+/// any other output. Forge's configuration writers edit the file text and never serialize a
+/// section. `Debug` is redacted and there is no `Display`, but [`Self::as_url`] and
+/// [`Self::resolve`] return the URL with credentials for the connection itself only.
 ///
 /// Deserialization takes a string (`Url`) or a table with `base_url` and optionally `username`
 /// and `password` (`Credentials`). Any other key is refused, naming the key and never a value,
@@ -49,7 +54,8 @@ pub enum CredentialedUrl {
 }
 
 impl CredentialedUrl {
-    /// The complete URL, when this is one.
+    /// The complete URL, when this is one. It may carry credentials: never log, serialize or
+    /// return it; pass it only to a driver or other connection consumer.
     #[must_use]
     pub fn as_url(&self) -> Option<&str> {
         match self {
@@ -73,7 +79,7 @@ impl CredentialedUrl {
     /// trimmed.
     ///
     /// The result carries the credentials: pass it to the driver and nowhere else (not to logs,
-    /// errors or health details).
+    /// errors, health details, serialized configuration or API responses).
     ///
     /// # Errors
     ///

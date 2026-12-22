@@ -92,6 +92,14 @@ fn as_url_is_the_complete_url_only() {
         CredentialedUrl::from("sqlite::memory:").as_url(),
         Some("sqlite::memory:")
     );
+    // The complete URL may carry credentials: `as_url` is documented as connection-only, and
+    // `Debug` still hides it.
+    let complete = CredentialedUrl::from(format!("postgres://{USER}:{PASSWORD}@db/app"));
+    assert_eq!(
+        complete.as_url(),
+        Some(format!("postgres://{USER}:{PASSWORD}@db/app").as_str())
+    );
+    assert_eq!(format!("{complete:?}"), "CredentialedUrl::Url(<redacted>)");
     assert_eq!(credentials().as_url(), None);
 }
 

@@ -15,7 +15,14 @@
 //!
 //! S3-compatible providers often encode the bucket either in configuration or in the endpoint URL.
 //! [`normalize_s3_endpoint_and_bucket`] extracts a consistent bucket and endpoint pair while
-//! rejecting ambiguous or malformed values before a storage driver attempts to connect.
+//! rejecting ambiguous or malformed values before a storage driver attempts to connect. Bucket
+//! names must follow the S3 naming rules (3–63 lowercase ASCII letters, digits, `.` and `-`,
+//! beginning and ending with a letter or digit, no two adjacent periods).
+//!
+//! The endpoint may point at any host, including loopback, private-network and link-local
+//! addresses: that is operator configuration, not request input, and internal MinIO or
+//! on-premises deployments are legitimate. The configuration surface that supplies it must be
+//! trusted and authenticated; this crate deliberately does not filter addresses.
 #![cfg_attr(
     not(test),
     deny(
@@ -36,7 +43,8 @@ pub use object_key::{
     strip_key_prefix,
 };
 pub use s3_config::{
-    NormalizedS3Config, S3ConfigError, S3EndpointProblem, normalize_s3_endpoint_and_bucket,
+    NormalizedS3Config, S3BucketProblem, S3ConfigError, S3EndpointProblem,
+    normalize_s3_endpoint_and_bucket,
 };
 
 /// Result type returned by storage core helpers.
