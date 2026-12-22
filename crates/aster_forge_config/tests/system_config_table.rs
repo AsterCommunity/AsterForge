@@ -282,6 +282,7 @@ async fn postgres_system_config_table() {
     revalidation::concurrent_dependency_writes_are_serialized(Backend::Postgres).await;
     revalidation::concurrent_first_dependency_writes_create_the_lock_row_once(Backend::Postgres)
         .await;
+    revalidation::lock_key_in_takes_the_dependency_lock_for_validated_keys(Backend::Postgres).await;
     inserted_rows::inserted_rows(Backend::Postgres).await;
 }
 
