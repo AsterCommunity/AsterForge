@@ -412,9 +412,9 @@ registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `Co
 **写入只收 registry 造的值**（#522）：`normalize_value` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`storage_value` 和 `value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。`upsert` / `upsert_in` 只收 `StorageValue`（`SystemConfigUpsert.value` 持有它，测试 helper 可以直接返回一个 upsert）。`ensure_system_value_if_missing(key, value)` 和 `rewrite_value_in` 的闭包给的是存储字符串，但由 store 用自己的 registry 在自己的事务里检查（#613），拒绝时返回 `SystemConfigStoreError::RefusedValue`，什么都不写。任何一条写入路径上超过 65 535 字节的值在三个后端上都返回 `SystemConfigStoreError::ValueTooLarge`，什么都不写（见下文“值的上限”）。所以已注册设置不经写入检查的保存编译不过，设置类型拒绝的值进不了表，下次启动也不会因为写入路径存下的值而拒绝启动。
 
 - **秘密**：以密封形式存的设置用 `SealedSecret` 类型（`SettingValue::SEALED`）：要么未设置（空文本），要么是格式正确的 secret envelope（`aster_forge_crypto::SecretEnvelope`），明文会被写入检查拒绝（`InvalidTypedValue`）。这样的定义自动是 sensitive，请求路径（`value_to_storage_for_key`）直接拒绝它（`ConfigCoreError::SealedSetting`）。产品先按自己的规则检查明文、密封（`SecretSealer::seal`），再把信封交给 `normalize_value`。
-- **lookup**：在写入的那个事务里读 lookup 再检查：dependency validator 当下就读它，留着以后再写的 `CheckedValue` 带的是旧数据上的判断。请求路径用运行时快照（`SyncRuntimeConfig`）。启动播种（`ensure_system_value_if_missing`）和修复（`rewrite_value_in`）由 store 自己在事务里检查：设置有 dependency validator 时读同一事务里的已存行，没有时什么都不读，所以产品不用为了一个种子值先 `list_all()` 全表。修复时其他还没修复的行读出来仍是旧格式：被别的设置的 validator 依赖的设置先修。
+- **lookup**：`normalize_value` 的 dependency validator 只是对调用方 lookup 的提前检查：请求路径用运行时快照（`SyncRuntimeConfig`），别的写者可能已经改了 validator 读过的行。所以 `upsert` / `upsert_in` 在锁住目标行之后（插入路径与已存在行路径都算），对带 dependency validator 的已注册 key 由 store 用同一 registry 对写入事务里的行重验一次（`SystemConfigStoreError::RefusedValue`，拒绝时调用方回滚事务），陈旧快照上的通过结论不能把非法组合落库。启动播种（`ensure_system_value_if_missing`）和修复（`rewrite_value_in`）同样在 store 自己的事务里检查：设置有 dependency validator 时读同一事务里的已存行，没有时什么都不读，所以产品不用为了一个种子值先 `list_all()` 全表。修复时其他还没修复的行读出来仍是旧格式：被别的设置的 validator 依赖的设置先修。
 
-校验和转换不执行数据库写入、审计、快照更新或通知。以密封形式存的配置由产品先检查明文、密封，再把信封交给 `normalize_value` 检查；不要把明文交给只接受信封的设置类型。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
+校验和转换不执行数据库写入、审计、快照更新或通知。以密封形式存的配置由产品先检查明文、密封，再把信封交给 `normalize_value` 检查；不要把明文交给只接受信封的设置类型。跨字段规则读取秘密时，产品提供能按规则解码的 lookup。
 
 ## 默认值 seed
 
@@ -961,7 +961,7 @@ Forge 不感知产品环境变量名。两种写法都经 `RedisConfigChangeNoti
 2. transport 流报错或结束（例如 Redis 连接被重置）。
 3. 本地广播通道 lag：接收方处理跟不上、堆积事件超过通道容量被丢弃。
 
-退避参数：250ms 起始、30s 上限、50%-100% 抖动；订阅稳定运行 30s 后失败计数重置。supervisor 只在 shutdown cancellation 时退出——单次 reload 失败、reconcile 失败、广播 lag、Redis 抖动都不会杀死 worker，避免一次故障让跨进程配置同步永久瘫痪。
+退避参数：250ms 起始、30s 上限、50%-100% 抖动；订阅稳定运行 30s 后失败计数重置。events 订阅 supervisor 只在 shutdown cancellation 时退出——单次 reload 失败、reconcile 失败、广播 lag、Redis 抖动都不会杀死 worker，避免一次故障让跨进程配置同步永久瘫痪。如果这个 supervisor 在 shutdown 前意外结束，或它发 update 的通道提前关闭，`ConfigReloadSubscription::run` 记一条 WARN（重复 DEBUG，恢复 INFO），按同一套有界抖动退避用同一个 notifier source 重启监督任务，reload 与周期检查在重启前后继续运行，不会静默停在旧配置上（#506）。
 
 订阅在每次订阅成功后调用一次 `reconcile`，因此启动竞态和 Pub/Sub 断线期间丢失的通知（包括 lag 丢弃的事件）都由权威数据库全量加载补齐。Redis Pub/Sub 不重放历史消息；reconcile 是最终状态修复机制。
 
