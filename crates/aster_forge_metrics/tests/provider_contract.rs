@@ -290,10 +290,11 @@ async fn prometheus_text_escapes_newlines_and_quotes_in_label_values() {
         .filter(|line| line.starts_with("test_escaped_total{"))
         .collect();
     assert_eq!(samples.len(), 1, "{raw}");
+    let sample = samples.first().expect("one escaped sample");
     assert!(
-        samples[0].contains(r#"label="first\nsecond\"quote\\slash""#),
+        sample.contains(r#"label="first\nsecond\"quote\\slash""#),
         "{raw}"
     );
-    assert!(samples[0].ends_with(" 1"), "{raw}");
+    assert!(sample.ends_with(" 1"), "{raw}");
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
 }
