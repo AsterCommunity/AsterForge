@@ -238,7 +238,14 @@ async fn one_second_ttl_expires_on_the_server() {
     cache.set_bytes(&key, b"short".to_vec(), Some(1)).await;
     assert_eq!(cache.get_bytes(&key).await, Some(b"short".to_vec()));
 
-    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    // Poll for the server-side expiry instead of sleeping a guessed duration.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while cache.get_bytes(&key).await.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the one-second TTL key did not expire before the deadline");
     assert_eq!(cache.get_bytes(&key).await, None);
 }
 

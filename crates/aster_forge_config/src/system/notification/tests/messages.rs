@@ -50,6 +50,53 @@ fn reload_message_round_trips_json() {
     assert_eq!(decoded, message);
 }
 
+/// Decode bounds the payload before parsing: exactly at the bound parses, one byte over is
+/// refused as its own typed error without quoting the payload, and a trailing space that JSON
+/// would otherwise accept cannot slip past the bound.
+#[test]
+fn reload_message_decode_bounds_the_payload_before_parsing() {
+    const CANARY: &str = "SECRET-reload-payload-canary";
+    let base = ConfigReloadMessage::new(TEST_NAMESPACE, rid("runtime-a"), ["k"]);
+    let encoded = base.encode().unwrap();
+    let padding = MAX_RELOAD_MESSAGE_BYTES
+        .saturating_sub(encoded.len())
+        .saturating_add(1);
+    let key = "a".repeat(padding);
+    let at_limit = ConfigReloadMessage::new(TEST_NAMESPACE, rid("runtime-a"), [&key])
+        .encode()
+        .unwrap();
+    assert_eq!(at_limit.len(), MAX_RELOAD_MESSAGE_BYTES);
+    assert_eq!(ConfigReloadMessage::decode(&at_limit).unwrap().keys, [key]);
+
+    let over = format!("{at_limit} ");
+    assert_eq!(over.len(), MAX_RELOAD_MESSAGE_BYTES.saturating_add(1));
+    let error = ConfigReloadMessage::decode(&over).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ConfigCoreError::ReloadMessageTooLarge { max_bytes }
+                if max_bytes == MAX_RELOAD_MESSAGE_BYTES
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("config reload message is longer than {MAX_RELOAD_MESSAGE_BYTES} bytes")
+    );
+    let hostile = format!(
+        "{{\"keys\":\"{CANARY}\"{}}}",
+        " ".repeat(MAX_RELOAD_MESSAGE_BYTES)
+    );
+    let error = ConfigReloadMessage::decode(&hostile).unwrap_err();
+    let chain = std::iter::successors(Some(&error as &dyn std::error::Error), |error| {
+        error.source()
+    })
+    .map(|link| format!("{link:?} {link}"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(!chain.contains(CANARY), "{chain}");
+}
+
 #[test]
 fn transport_payload_decode_surfaces_malformed_messages() {
     let message = ConfigReloadMessage::new(TEST_NAMESPACE, rid("runtime-a"), ["feature_enabled"]);

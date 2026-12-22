@@ -48,6 +48,9 @@ struct FakeRedisClient {
     /// Runs after a write lands in the fake, before the fake answers: a test's interleaving
     /// point for a delete recorded while a write is in flight.
     write_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Runs when `SET NX` finds an existing value, before the fake answers `None`: a test's
+    /// interleaving point for a replay landing while the claim misses.
+    set_nx_miss_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     get_calls: AtomicUsize,
     take_calls: AtomicUsize,
     set_calls: AtomicUsize,
@@ -116,6 +119,14 @@ impl FakeRedisClient {
             .contains_key(key)
     }
 
+    fn stored_value(&self, key: &str) -> Option<Vec<u8>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+
     fn get_call_count(&self) -> usize {
         self.get_calls.load(Ordering::SeqCst)
     }
@@ -166,6 +177,17 @@ impl FakeRedisClient {
 
     fn ping_call_count(&self) -> usize {
         self.ping_calls.load(Ordering::SeqCst)
+    }
+
+    fn run_set_nx_miss_hook(&self) {
+        if let Some(hook) = self
+            .set_nx_miss_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            hook();
+        }
     }
 
     fn run_write_hook(&self) {
@@ -250,6 +272,8 @@ impl RedisClient for Arc<FakeRedisClient> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if entries.contains_key(key) {
+            drop(entries);
+            self.run_set_nx_miss_hook();
             Ok(None)
         } else {
             entries.insert(key.to_string(), value);

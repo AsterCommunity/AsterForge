@@ -81,6 +81,7 @@ aster_forge_runtime::run_runtime_lease_supervisor(
 - `try_acquire` 每次成功都返回并持久化严格递增的 `generation`（`RuntimeLeaseAcquire::Acquired { generation }`），包括同一 owner 重新获得；generation 在 release 后保留，不能因删除 row 归零。
 - `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation；返回 `FencedWrite::Applied`（仍持有）或 `FencedWrite::Fenced`（已失去，#687）。
 - `release(&fence, now)` 同样按 fence 匹配，让 lease 不依赖获取方时钟立即可被获取，但保留 generation。对同一 fence 的 release 成功之后，任何 `renew`（包括释放前已发出、释放后才到达 store 的）都返回 `Ok(FencedWrite::Fenced)`。
+- 直连 store 时 TTL 由调用方负责：`try_acquire` 和 `renew` 收到零 TTL 会把 `expires_at` 存成 store 读到的 `now`（`runtime_lease_expires_at(now, 0) == now`），租约立刻可被其他 owner 在同一读数上接管；`renew` 当时仍返回 `FencedWrite::Applied`。supervisor 把配置里的零 TTL 归一为 `DEFAULT_RUNTIME_LEASE_TTL`（30 秒），直连调用要传正的 TTL。
 - acquire 在 deadline 之后才返回时，supervisor 用本次 fence 做有界的尽力 release，再按 standby 间隔退避，不会让一个持续偏慢的实例一直占着 lease。
 
 ### 保证与边界
@@ -94,6 +95,8 @@ lease 本身只是建议性的：续约卡住（数据库慢或被锁、进程�
    - deadline 取消 token 并停止 workload，但只有**在开始每项新工作前检查 token** 的 workload 才会因此不再开始新工作；不检查 token 的通用 workload 在 `stop_workload` 返回前仍可能开始下一项操作（`BackgroundTasks` 在 shutdown grace 后 abort）。Forge 的 scheduled runner 在 claim 前后都检查 token。已经发出的写入无法被 deadline 撤回，由下面的 fence 独立保护。
    - tokio 定时器精度为 1 毫秒。
 2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `lease_store.check_fence_in(txn, &fence)`（`RuntimeLeaseDbStore` 的方法），并在写入之前检查、用 `.await?`（或等效方式）传播错误让事务回滚：只要另一次获得已经发生，检查就返回 `Superseded`。方法本身不回滚事务，忽略这个错误继续写入就失去保护。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
+
+产品传给 `run_runtime_lease_supervisor` 的 `start_workload` 与 `stop_workload` 闭包在 panic 隔离下运行：闭包 panic 不再从 supervisor 向外传播，记一条固定文案的 ERROR（不记 panic payload），panic 后不信任闭包内部状态。start 闭包 panic 时没有返回的 workload 可交给 `stop_workload`，但闭包可能在 panic 前已派生持有 token 克隆的工作：supervisor 会取消本次 workload token（部分启动的工作必须观察该 token，或在受保护的写前检查 fence），再用 renew interval 作上限尽力释放刚获得的 lease，并按 standby 间隔退避重试，直到 shutdown。stop 闭包 panic 时仍按上面的规则执行释放（shutdown 或已请求 shutdown 时释放，Lost 与本地 deadline 过后不释放）。正常路径、Lost/DeadlinePassed 与续约重试语义不变（#506）。`catch_unwind` 不抑制进程级 panic hook：Forge 自己的日志只记固定文案，但 stderr 上的 panic 报告仍由产品安装的 `aster_forge_panic` hook 决定。
 
 lease **不**保证：任意时刻至多一个进程在执行代码；未经 fence 检查的写入只发生一次；滚动升级期间与旧版本实例之间的 fencing（旧版本不递增 generation，release 时还会删除 row 让 generation 归零，见下文“Runtime lease 表”的启用条件）。
 
@@ -146,7 +149,7 @@ acquire 先用一条普通 `SELECT` 读 row（#449），备节点每次重试只
 
 lease id 是 `aster_forge_utils::reverse_dns::ReverseDns`：`RuntimeLeaseConfig::new` 只收它，`RuntimeLeaseClaim.lease_id`、`RuntimeLeaseFence.lease_id` 和 `current_holder(&lease_id)` 都是这个类型，取产品命名空间下的名字（`com.astercosm.drive.background-tasks`）。改名会让新旧版本的实例争用不同的行，各自都可能成为 leader，所以所有实例必须跑同一个版本（包括产品运行时拼出来的 lease，例如 AsterDrive 每个 follower 的 remote-tunnel owner lease）；lease 行很短命，旧名字的行不需要迁移。owner id 是 `aster_forge_utils::id::RuntimeId`（`RuntimeLeaseConfig`、`RuntimeLeaseClaim`、`RuntimeLeaseFence` 都只收它），由进程启动时 `RuntimeId::generate()` 生成一次；`RuntimeLeaseOwner::owner_id` 报告表里存的原文（从旧表导入的行可能是别的格式），所以仍是 `String`。`lease_id` 和 `owner_id` 都按字节比较（MySQL 上是 `utf8mb4_0900_bin`），只差大小写的两个 owner id 是两个 owner。
 
-**时间**（#273）：调用方不传时间。`RuntimeLeaseClaim { lease_id, owner_id, ttl }`、`renew(&fence, ttl)`、`release(&fence)`；store 在每次调用的那条写语句之前读一次自己的时钟（`ForgeReady` 带来的 `Clock`，`now_unlocked(WaitBound::RowLocksOf(..))`：写入是一条自动提交语句，之前不持锁，可能等的只有 `check_fence_in` 的受保护事务持有的行锁），用这个 `now` 判断接管（`expires_at <= now`），并写 `last_renewed_at`/`updated_at` 与 `expires_at = runtime_lease_expires_at(now, ttl)`（`now + ttl`，TTL 向上取整到微秒，正的 TTL 不会在读数当刻就过期；超过 `LATEST_STORABLE` 时停在它上面，荒谬的 TTL 不会 panic，也不会写出存不下的时间）。读数被等待拖旧只会偏保守：接管把持有者的 lease 看得更久，获得和续约存下的 expiry 更早；读数仍在请求发出之后，所以不会早于 supervisor 按单调时钟算的本地 deadline 所假设的时间。读数不可存（早于 Unix epoch、超出可存范围）时任何方法都返回 `RuntimeLeaseStoreError::Clock`，什么都没写。supervisor 本身不读墙钟。
+**时间**（#273）：调用方不传时间。`RuntimeLeaseClaim { lease_id, owner_id, ttl }`、`renew(&fence, ttl)`、`release(&fence)`；store 在每次调用的那条写语句之前读一次自己的时钟（`ForgeReady` 带来的 `Clock`，`now_unlocked(WaitBound::RowLocksOf(..))`：写入是一条自动提交语句，之前不持锁，可能等的只有 `check_fence_in` 的受保护事务持有的行锁），用这个 `now` 判断接管（`expires_at <= now`），并写 `last_renewed_at`/`updated_at` 与 `expires_at = runtime_lease_expires_at(now, ttl)`（`now + ttl`，TTL 向上取整到微秒，正的 TTL 不会在读数当刻就过期；零 TTL 存下读数本身、立刻过期，直连调用应传正的 TTL；超过 `LATEST_STORABLE` 时停在它上面，荒谬的 TTL 不会 panic，也不会写出存不下的时间）。读数被等待拖旧只会偏保守：接管把持有者的 lease 看得更久，获得和续约存下的 expiry 更早；读数仍在请求发出之后，所以不会早于 supervisor 按单调时钟算的本地 deadline 所假设的时间。读数不可存（早于 Unix epoch、超出可存范围）时任何方法都返回 `RuntimeLeaseStoreError::Clock`，什么都没写。supervisor 本身不读墙钟。
 
 store 写入和比较的所有时间都是微秒精度（时钟读数本身就是微秒，`runtime_lease_expires_at` 把 TTL 向上取整到微秒），这是三种数据库都能存的最细精度，所以三种后端存下、比较和读回的值相同（`SQLite` 原本会保留纳秒）。
 

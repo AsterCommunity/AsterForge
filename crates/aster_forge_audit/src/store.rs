@@ -365,8 +365,9 @@ impl AuditLogStore {
     /// A retry of a replay, or of its unconfirmed records, after a failure or a lost response is
     /// safe: entries already stored are found, and only missing ones are created, as long as
     /// their rows still exist (an entry whose row retention removed is created again). Concurrent
-    /// batches sharing keys can deadlock on `MySQL` (`InnoDB`'s duplicate-key locks); the error is
-    /// a retryable `Database` error, and retrying is safe for the same reason.
+    /// batches sharing keys can deadlock on `MySQL` (`InnoDB`'s duplicate-key locks) and on
+    /// `PostgreSQL` (`ON CONFLICT DO NOTHING` waits for an uncommitted conflicting insert); the
+    /// error is a retryable `Database` error, and retrying is safe for the same reason.
     ///
     /// # Errors
     ///
@@ -401,7 +402,8 @@ impl AuditLogStore {
     /// for a key repeated inside the batch, are refused before any write. On any other error,
     /// a conflict with a stored row included, roll the product's transaction back (a key reused
     /// for two entries is a product bug, and a `Database` error may have ended the transaction
-    /// already, as a `MySQL` deadlock does), and rerun it if the error was retryable.
+    /// already, as a `MySQL` or `PostgreSQL` deadlock does), and rerun it if the error was
+    /// retryable.
     ///
     /// # Errors
     ///

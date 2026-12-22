@@ -76,6 +76,13 @@ pub enum SealedWith {
     Current,
     /// Only the key that was current before a rotation: seal the secret again with the current
     /// key and store it, to finish the rotation.
+    ///
+    /// Until every such secret is resealed, the previous key stays configured (and in process
+    /// memory), and every [`SecretSealer::open`] that fails authentication with the current key
+    /// pays a second HKDF derivation and AES-GCM attempt against the previous key. The rotation
+    /// window and how unmigrated secrets are found are the product's policy; Forge keeps no
+    /// time bound or count (A08-3). Retiring the previous key before all its envelopes are
+    /// resealed makes those envelopes unreadable.
     Previous,
 }
 
@@ -122,6 +129,11 @@ impl SecretSealer {
 
     /// Adds the key that was current before a rotation; [`open`](Self::open)
     /// falls back to it and reports [`SealedWith::Previous`].
+    ///
+    /// Keep it only for the product's rotation window: while it is configured it stays in memory,
+    /// and every open that misses with the current key tries it too. Reseal every
+    /// [`SealedWith::Previous`] secret with `seal` and persist it before removing this key;
+    /// removing it earlier makes unresealed envelopes unreadable (A08-3).
     #[must_use]
     pub fn with_previous(mut self, previous: MasterKey) -> Self {
         self.previous = Some(previous);

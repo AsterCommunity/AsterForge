@@ -254,9 +254,18 @@ async fn legacy_adoption(backend: Backend) {
     database.cleanup().await;
 }
 
+async fn revalidation(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, revalidation::REVALIDATION_CONFIG).await;
+    revalidation::revalidation(&db, &store).await;
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 async fn every_scenario(backend: Backend) {
     contract(backend).await;
     write_boundary(backend).await;
+    revalidation(backend).await;
     legacy_adoption(backend).await;
 }
 
@@ -270,6 +279,10 @@ async fn sqlite_system_config_table() {
 async fn postgres_system_config_table() {
     every_scenario(Backend::Postgres).await;
     interleavings::interleavings(Backend::Postgres).await;
+    revalidation::concurrent_dependency_writes_are_serialized(Backend::Postgres).await;
+    revalidation::concurrent_first_dependency_writes_create_the_lock_row_once(Backend::Postgres)
+        .await;
+    revalidation::lock_key_in_takes_the_dependency_lock_for_validated_keys(Backend::Postgres).await;
     inserted_rows::inserted_rows(Backend::Postgres).await;
 }
 
@@ -278,6 +291,9 @@ async fn postgres_system_config_table() {
 async fn mysql_system_config_table() {
     every_scenario(Backend::MySql).await;
     interleavings::interleavings(Backend::MySql).await;
+    revalidation::concurrent_dependency_writes_are_serialized(Backend::MySql).await;
+    revalidation::concurrent_first_dependency_writes_create_the_lock_row_once(Backend::MySql).await;
+    revalidation::lock_key_in_takes_the_dependency_lock_for_validated_keys(Backend::MySql).await;
     inserted_rows::inserted_rows(Backend::MySql).await;
 }
 
@@ -333,6 +349,8 @@ mod facade;
 mod locking;
 #[path = "system_config_table/reads.rs"]
 mod reads;
+#[path = "system_config_table/revalidation.rs"]
+mod revalidation;
 #[path = "system_config_table/store.rs"]
 mod store;
 

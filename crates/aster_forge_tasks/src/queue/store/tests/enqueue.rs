@@ -12,6 +12,7 @@ use crate::queue::store::claim::LaneClaim;
 use crate::queue::store::query::TaskListFilter;
 use crate::queue::store::{TaskField, TaskFieldProblem, TaskStoreError};
 use crate::{EnsuredTask, LeaseTtl, TaskPhase, TaskRetryClass, TaskState};
+use aster_forge_db::ExecuteSql as _;
 
 pub(super) async fn contract(backend: Backend) {
     a_task_is_pending_and_due_when_queued(backend).await;
@@ -19,6 +20,117 @@ pub(super) async fn contract(backend: Backend) {
     requests_are_checked_before_the_database(backend).await;
     an_enqueue_rolled_back_leaves_nothing(backend).await;
     ensure_follows_the_state_contract(backend).await;
+    a_corrupt_latest_row_or_dedupe_holder_fails_until_repaired(backend).await;
+}
+
+/// Accepted limit: an ensure reading a corrupt newest task, and an enqueue reading a corrupt
+/// dedupe holder, return `CorruptRow` naming the row and never quarantine it; repairing the row
+/// makes the next call recover. Claims and purges are the only quarantine writers.
+async fn a_corrupt_latest_row_or_dedupe_holder_fails_until_repaired(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let target = NewTaskRow {
+        target: Some("file:1"),
+        ..task("render")
+    };
+    let created = tasks.at(at(0)).ensure(&NAMESPACE, target.clone()).await;
+    let EnsuredTask::Enqueued(created) = created.expect("ensure") else {
+        panic!("first ensure queues")
+    };
+    let id = created.row.id;
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET attempt_count = -1 WHERE id = {id}"
+        ))
+        .await
+        .expect("corrupt the latest row");
+    let ensured = tasks
+        .at(at(1))
+        .ensure(&NAMESPACE, target)
+        .await
+        .expect_err("a corrupt latest row fails the ensure");
+    assert!(
+        matches!(
+            ensured,
+            TaskStoreError::CorruptRow {
+                id: found,
+                column: Some("attempt_count")
+            } if found == id
+        ),
+        "{ensured:?}"
+    );
+    assert!(
+        !tasks.quarantined(id).await,
+        "ensure does not quarantine the row"
+    );
+    let keyed = || NewTaskRow {
+        dedupe_key: Some("render:corrupt"),
+        ..task("render")
+    };
+    let held = tasks.enqueue(at(0), keyed()).await;
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET attempt_count = -1 WHERE id = {}",
+            held.row.id
+        ))
+        .await
+        .expect("corrupt the dedupe holder");
+    let holder_id = held.row.id;
+    let enqueued = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
+        tasks.at(at(2)).enqueue_in(txn, &NAMESPACE, keyed()).await
+    })
+    .await
+    .expect_err("a corrupt holder fails the enqueue");
+    assert!(
+        matches!(
+            enqueued,
+            TaskStoreError::CorruptRow {
+                id: found,
+                column: Some("attempt_count")
+            } if found == holder_id
+        ),
+        "{enqueued:?}"
+    );
+    assert!(
+        !tasks.quarantined(holder_id).await,
+        "the dedupe read does not quarantine the holder"
+    );
+
+    for id in [id, holder_id] {
+        tasks
+            .db
+            .execute_sql(&format!(
+                "UPDATE aster_forge_tasks SET attempt_count = 0 WHERE id = {id}"
+            ))
+            .await
+            .expect("repair the row");
+    }
+    let recovered = tasks
+        .at(at(3))
+        .ensure(
+            &NAMESPACE,
+            NewTaskRow {
+                target: Some("file:1"),
+                ..task("render")
+            },
+        )
+        .await
+        .expect("the repaired latest row decides the ensure");
+    assert!(
+        matches!(recovered, EnsuredTask::AlreadyActive(ref task) if task.row.id == id),
+        "{recovered:?}"
+    );
+    let recovered = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
+        tasks.at(at(3)).enqueue_in(txn, &NAMESPACE, keyed()).await
+    })
+    .await
+    .expect("the repaired holder is returned");
+    assert!(
+        matches!(recovered, TaskEnqueueOutcome::Deduplicated(ref task) if task.row.id == holder_id),
+        "{recovered:?}"
+    );
+    tasks.close().await;
 }
 
 /// The returned task is the stored row: pending, token 0, no attempts, due at the stamp, every

@@ -358,9 +358,9 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
 }
 
 /// Concurrent batches of one set of requests, each on its own connection: each entry is stored
-/// exactly once, and every call succeeds, at the latest when it retries. `MySQL` may resolve the
-/// duplicate-key locks of overlapping batches with a deadlock; that error is retryable and a
-/// retry of the batch is safe, which is what the writers here do.
+/// exactly once, and every call succeeds, at the latest when it retries. `MySQL` and `PostgreSQL`
+/// may resolve the overlapping batches' conflicting inserts with a deadlock; that error is
+/// retryable and a retry of the batch is safe, which is what the writers here do.
 pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     const WRITERS: usize = 4;
     let (database, db) = backend.open().await;

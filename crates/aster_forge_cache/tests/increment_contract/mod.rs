@@ -145,17 +145,29 @@ pub async fn zero_ttl_retains_nothing_on_create(cache: Arc<dyn CacheBackend>, pr
     assert_eq!(cache.get_bytes(&existing).await, Some(b"2".to_vec()));
 }
 
+/// Polls until `key` is gone, within a bounded deadline. TTL expiry is observed on the backend's
+/// own clock (moka's real-time expiry timer, or the Redis server clock), so a test waits for the
+/// observable transition instead of sleeping a guessed duration and asserting on a real clock.
+async fn wait_until_expired(cache: &dyn CacheBackend, key: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cache.get_bytes(key).await.is_some() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("key {key} did not expire before the deadline"));
+}
+
 /// The TTL is set when the key is created and later increments, even with a longer TTL, do not
 /// extend it; once the key expires the next increment starts a fresh counter.
 pub async fn ttl_is_set_on_create_and_never_refreshed(cache: Arc<dyn CacheBackend>, prefix: &str) {
     let key = format!("{prefix}:short");
     assert_eq!(cache.increment(&key, 1, Some(1)).await, Some(1));
-    // moka's expiration clock and Redis's server clock are both real time, and this contract
-    // runs against both: the wait must be real (see `backend/memory/tests.rs`).
-    sleep(Duration::from_millis(400)).await;
+    // Immediate increments still see the live counter (returning 1 after expiry would mean the
+    // first TTL already elapsed); they pass LONG_TTL and must not extend the first expiry.
     assert_eq!(cache.increment(&key, 1, LONG_TTL).await, Some(2));
     assert_eq!(cache.increment(&key, 1, LONG_TTL).await, Some(3));
-    sleep(Duration::from_secs(1)).await;
+    wait_until_expired(cache.as_ref(), &key).await;
     assert_eq!(
         cache.get_bytes(&key).await,
         None,
@@ -176,8 +188,7 @@ pub async fn missing_ttl_uses_the_backend_default(
     let key = format!("{prefix}:default");
     assert_eq!(default_ttl_cache.increment(&key, 1, None).await, Some(1));
     assert_eq!(default_ttl_cache.get_bytes(&key).await, Some(b"1".to_vec()));
-    // Real-time expiry on both backends, as above: the default TTL is one second.
-    sleep(Duration::from_millis(1_300)).await;
+    wait_until_expired(default_ttl_cache.as_ref(), &key).await;
     assert_eq!(default_ttl_cache.get_bytes(&key).await, None);
     assert_eq!(default_ttl_cache.increment(&key, 1, None).await, Some(1));
 }

@@ -1,8 +1,9 @@
 use aster_forge_logging::FailureEdge;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use async_trait::async_trait;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -209,6 +210,13 @@ impl RedisEventBus {
     /// `event_subscription` log span ([`supervise_event_subscription`]). Malformed Redis
     /// payloads are logged and skipped. The callback is responsible for decoding the product
     /// payload and deciding whether an event belongs to the current runtime.
+    ///
+    /// A panic in `on_payload` does not end the subscription: the handler runs under panic
+    /// isolation (the same rule as the connection observer, #903), the first panic of a failure
+    /// run logs a fixed WARN, repeats log DEBUG, and the first delivery that completes after a
+    /// panic logs the recovery at INFO. Later payloads keep being delivered. The panic payload
+    /// is product text and is never logged by Forge; the process panic hook still reports the
+    /// panic to stderr unless the product configured it (`aster_forge_panic`).
     pub async fn run_subscription<F, Fut>(
         &self,
         subscription: &'static str,
@@ -228,6 +236,7 @@ impl RedisEventBus {
             updates_tx,
         );
         tokio::pin!(supervisor);
+        let handler_panics = FailureEdge::new();
 
         loop {
             let update = tokio::select! {
@@ -241,8 +250,45 @@ impl RedisEventBus {
                         observer.observe_event_connection(observation);
                     }
                 }
-                Some(EventSubscriptionUpdate::Item(payload)) => on_payload(payload).await,
+                Some(EventSubscriptionUpdate::Item(payload)) => {
+                    dispatch_payload(&mut on_payload, payload, &handler_panics).await;
+                }
                 None => return,
+            }
+        }
+    }
+}
+
+/// Runs `on_payload` under panic isolation: a panicking product handler must not end the
+/// subscription. The closure call itself and the returned future both run inside the boundary,
+/// so a panic raised while building the future is caught too. The panic payload is not logged.
+async fn dispatch_payload<F, Fut>(on_payload: &mut F, payload: String, panics: &FailureEdge)
+where
+    F: FnMut(String) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    match AssertUnwindSafe(async { on_payload(payload).await })
+        .catch_unwind()
+        .await
+    {
+        Ok(()) => {
+            if panics.recovered() == aster_forge_logging::Recovery::RunEnded {
+                aster_forge_logging::info!("event payload handler completed again after a panic");
+            }
+        }
+        Err(_) => {
+            if panics.failed() == aster_forge_logging::FailureRun::Started {
+                aster_forge_logging::warn!(
+                    stage = "event_bus",
+                    reason = "payload_handler_panicked",
+                    "event payload handler panicked; the subscription continues"
+                );
+            } else {
+                aster_forge_logging::debug!(
+                    stage = "event_bus",
+                    reason = "payload_handler_panicked",
+                    "event payload handler panicked again"
+                );
             }
         }
     }

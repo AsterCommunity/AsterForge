@@ -59,8 +59,10 @@ pub enum ForgeMigrationsError {
     /// Reading the Forge migration history failed.
     #[error("reading the Forge migration history failed")]
     History(#[source] DriverError),
-    /// Taking or releasing the migration lock, or committing the migrations, failed;
-    /// [`MigrationLockError::Timeout`] when another instance held the lock for the whole wait.
+    /// Taking or releasing the migration lock, beginning or committing the migration
+    /// transaction failed; [`MigrationLockError::Timeout`] when another instance held the lock
+    /// for the whole wait, and [`MigrationLockError::CommitOutcomeUnknown`] when a failed
+    /// `COMMIT` may have applied the migration.
     #[error("the migration lock or its transaction failed")]
     Lock(#[source] MigrationLockError),
     /// The product's preflight

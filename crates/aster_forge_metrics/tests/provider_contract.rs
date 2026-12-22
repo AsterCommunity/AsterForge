@@ -257,3 +257,44 @@ fn node_mode_identity_is_bounded_and_rejects_control_characters() {
             .unwrap();
     }
 }
+
+/// Label values are arbitrary UTF-8 up to `max_label_bytes`; the Prometheus text encoder must
+/// escape newlines, quotes and backslashes in them, or one value could inject another sample or
+/// break the exposition format. The `\n` value stays on one sample line with the escaped spelling.
+#[cfg(feature = "backend-prometheus")]
+#[tokio::test]
+async fn prometheus_text_escapes_newlines_and_quotes_in_label_values() {
+    let provider = MetricsProvider::builder()
+        .with_prometheus()
+        .unwrap()
+        .build()
+        .unwrap();
+    let handle = provider
+        .register_batch(&[
+            MetricDescriptor::counter("test", "escaped", "Escaped.", &["label"])
+                .with_unit("{event}"),
+        ])
+        .unwrap()
+        .remove(0);
+    let value = "first\nsecond\"quote\\slash";
+    ProductCounter::from_handle(handle)
+        .unwrap()
+        .bind(&[value])
+        .inc(1);
+    let raw = provider
+        .export_prometheus(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let samples: Vec<&str> = raw
+        .lines()
+        .filter(|line| line.starts_with("test_escaped_total{"))
+        .collect();
+    assert_eq!(samples.len(), 1, "{raw}");
+    let sample = samples.first().expect("one escaped sample");
+    assert!(
+        sample.contains(r#"label="first\nsecond\"quote\\slash""#),
+        "{raw}"
+    );
+    assert!(sample.ends_with(" 1"), "{raw}");
+    provider.shutdown(Duration::from_secs(1)).await.unwrap();
+}

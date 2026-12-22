@@ -17,7 +17,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - A new module must explain why no domain crate is a better owner and why multiple subsystems can reuse its API naturally.
 - Helpers for untrusted input limit length, count, or depth before parsing or allocation, and return structured `UtilsError` values.
 - Numeric conversions remain checked. Never use `as` to hide truncation or sign loss.
-- URL and origin handling, trusted proxies, and HTTP conditional/range logic are security contracts. Test ambiguity, case handling, proxy chains, and RFC precedence.
+- URL and origin handling, trusted proxies, and HTTP conditional/range logic are security contracts. Test ambiguity, case handling, proxy chains, and RFC precedence. `PublicSiteOrigins::contains` and `RequestOrigin::is` accept only normalized origins (`normalize_origin`'s `scheme://authority` output) and only strip default ports; callers normalize first. `CredentialedUrl`'s `Url` variant serializes credentials verbatim and `as_url`/`resolve` return them: never serialize a loaded configuration section or log these values.
 - RAII cleanup never panics in `Drop`; explicit cleanup may return errors and remains idempotent.
 - Path helpers account for Unix, Windows, and configuration-relative paths rather than pretending string replacement is cross-platform support.
 

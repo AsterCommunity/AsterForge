@@ -317,6 +317,9 @@ pub struct AuditWriter {
     store: AuditLogStore,
     connection: Arc<WriterConnection>,
     counters: Arc<Counters>,
+    /// Edge-triggered log of admission refusals while the writer is not running: the usual
+    /// cause is a producer registered before the audit component, or a record after it stopped.
+    not_running: aster_forge_logging::FailureEdge,
     #[cfg(feature = "test-support")]
     faults: Arc<FaultState>,
 }
@@ -394,6 +397,7 @@ impl AuditWriter {
             store,
             connection,
             counters,
+            not_running: aster_forge_logging::FailureEdge::new(),
             #[cfg(feature = "test-support")]
             faults,
         }
@@ -434,6 +438,11 @@ impl AuditWriter {
     /// since the store finds the entry instead of storing it twice. Callers that need such a retry
     /// clone the request before calling.
     ///
+    /// A refusal because the writer is not running is logged at WARN once per failure run,
+    /// repeats at DEBUG, and recovery at INFO. Startup phases run in registration order, so the
+    /// usual cause is a producer component registered before the audit component; a record after
+    /// the writer stopped is the other cause.
+    ///
     /// # Errors
     /// [`AuditRecordError`] when the record is invalid, the store's clock reads an unstorable
     /// time, the writer is not running or full, or an accepted direct write failed or had not
@@ -461,6 +470,7 @@ impl AuditWriter {
         let record = AuditRecord::accepted(request, created_at);
         let truncated = !record.truncated().is_empty();
         let result = self.writer.record(record).await;
+        self.log_not_running(&result);
         // Full and NotRunning refuse the record before the writer takes it: nothing truncated
         // was stored or retained, so counting them would report truncations that never happened.
         if truncated
@@ -472,6 +482,36 @@ impl AuditWriter {
             self.counters.truncated.fetch_add(1, Ordering::Relaxed);
         }
         result.map_err(AuditRecordError::from_rejection)
+    }
+
+    /// Makes admission refusals while the writer is not running visible: the first is a WARN,
+    /// repeats are DEBUG, and the first record accepted afterwards ends the run at INFO.
+    fn log_not_running(
+        &self,
+        result: &Result<RecordAdmission, RecordError<AuditRecord, AuditLogStoreError>>,
+    ) {
+        if matches!(result, Err(RecordError::NotRunning(_))) {
+            match self.not_running.failed() {
+                aster_forge_logging::FailureRun::Started => {
+                    aster_forge_logging::warn!(
+                        "audit writer refused a record because it is not running; register the \
+                         audit component before components that record audit entries at startup, \
+                         and record nothing after the writer stops"
+                    );
+                }
+                aster_forge_logging::FailureRun::Continued => {
+                    aster_forge_logging::debug!(
+                        "audit writer refused another record because it is not running"
+                    );
+                }
+            }
+        } else if result.is_ok()
+            && self.not_running.recovered() == aster_forge_logging::Recovery::RunEnded
+        {
+            aster_forge_logging::info!(
+                "audit writer accepted a record again after refusing records as not running"
+            );
+        }
     }
     /// Atomically closes admission while keeping accepted records available for drain.
     /// Call after all product producers and the server-shutdown audit hook have finished.

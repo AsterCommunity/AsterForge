@@ -74,6 +74,7 @@ fn config() -> MailOutboxDispatchConfig {
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
     )
+    .expect("valid dispatch config")
 }
 
 fn settings() -> MailRuntimeSettings {

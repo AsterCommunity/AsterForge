@@ -410,6 +410,33 @@ pub(super) async fn the_cap_revokes_the_oldest_bearer_sessions(backend: Backend)
     close(database, db).await;
 }
 
+/// A rotation stamped by an instance whose clock runs behind the issuing instance does not sort
+/// that session older than its issue: the cap keeps the rotated session and revokes the genuinely
+/// older one.
+pub(super) async fn the_cap_does_not_age_a_session_rotated_by_a_slow_clock(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let keep = BearerSessions::new::<2>();
+    let (_, early) = bearer_session(&db, &alice, T0 + 20, keep).await;
+    let (_, late) = bearer_session(&db, &alice, T0 + 30, keep).await;
+    let late = rotated(&db, alice.id(), &late, T0 + 10)
+        .await
+        .expect("rotates")
+        .into_token()
+        .into_string();
+    let (_, newest) = bearer_session(&db, &alice, T0 + 40, keep).await;
+    assert_eq!(
+        (
+            bearer_live(&db, &early, T0 + 40).await,
+            bearer_live(&db, &late, T0 + 40).await,
+            bearer_live(&db, &newest, T0 + 40).await,
+        ),
+        (false, true, true),
+        "the earlier issue went; the rotated session keeps its issue time"
+    );
+    close(database, db).await;
+}
+
 /// A launcher's sign out ends the account's bearer sessions only; a browser's "sign out other
 /// devices" ends browser sessions only; and a bearer row never acts for a session proof.
 pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {

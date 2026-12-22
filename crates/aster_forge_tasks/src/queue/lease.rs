@@ -103,8 +103,14 @@ impl LeaseTtl {
     }
 
     /// The in-memory renewal timeout that stops a worker whose heartbeats stopped landing: the
-    /// lease minus one heartbeat interval (at least one second), so the worker gives up before
-    /// another one can reclaim the task.
+    /// lease minus one heartbeat interval (at least one second), floored at one second.
+    ///
+    /// For every lease of at least two seconds the computed timeout is strictly shorter than the
+    /// lease. The one-second lease (and any heartbeat of at most half of it) is the boundary:
+    /// both the heartbeat minimum and the one-second floor make the timeout equal the lease.
+    /// Regardless of lease length, timer delay can push the give-up past expiry and let another
+    /// worker reclaim first, so a takeover relies on the processing-token fence, which rejects
+    /// every write of the superseded worker (`Stale`), not on this timeout.
     #[must_use]
     pub fn renewal_timeout(self, heartbeat_interval: Duration) -> Duration {
         self.as_duration()

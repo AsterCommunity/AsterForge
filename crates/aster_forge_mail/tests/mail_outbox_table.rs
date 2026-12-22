@@ -260,6 +260,7 @@ fn threshold_config() -> MailOutboxDispatchConfig {
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
     )
+    .expect("valid dispatch config")
 }
 
 /// The takeover window of a pass through the tests' sender ([`memory_sender`]).

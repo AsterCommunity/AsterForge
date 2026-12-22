@@ -14,9 +14,11 @@ use aster_forge_test::database::TestDatabase;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use super::{legacy, m20261204_000001_system_config, migrations, names};
+use super::{
+    legacy, m20261204_000001_system_config, m20261223_000001_system_config_lock, migrations, names,
+};
 use crate::system::SystemConfigStore;
-use crate::system::store::entity;
+use crate::system::store::{dependency_lock, entity};
 
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 /// Every column, in table order.
@@ -41,6 +43,13 @@ fn the_entity_uses_the_migration_names() {
     let spec = TableSpec::of::<entity::Entity>();
     assert_eq!(spec.table(), names::TABLE);
     assert_eq!(spec.columns(), COLUMNS, "entity columns, in table order");
+    let lock = TableSpec::of::<dependency_lock::Entity>();
+    assert_eq!(lock.table(), names::LOCK_TABLE);
+    assert_eq!(
+        lock.columns(),
+        [names::LOCK_ID, names::LOCK_NAME],
+        "lock entity columns, in table order"
+    );
 }
 
 /// The set is the config domain's, declares exactly the store's tables, and its entry names are a
@@ -66,11 +75,20 @@ fn the_set_is_the_config_domain_with_its_entries() {
         "m20261204_000001_system_config"
     );
     assert_eq!(m20261204_000001_system_config::ENTRY.table(), names::TABLE);
+    assert_eq!(
+        m20261223_000001_system_config_lock::ENTRY.name(),
+        "m20261223_000001_system_config_lock"
+    );
+    assert_eq!(
+        m20261223_000001_system_config_lock::ENTRY.table(),
+        names::LOCK_TABLE
+    );
 }
 
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261204_000001_system_config::ENTRY);
+    assert_forge_identifiers(&m20261223_000001_system_config_lock::ENTRY);
 }
 
 /// One statement on every backend, as the golden file lists it.
@@ -137,6 +155,13 @@ fn system_config_table() -> EntityTable {
         .unique_index(names::KEY_UNIQUE_INDEX, &[names::KEY])
 }
 
+/// The dependency-lock table as the entity describes it, plus its unique name index.
+fn system_config_lock_table() -> EntityTable {
+    EntityTable::of::<dependency_lock::Entity>()
+        .binary_key(names::LOCK_NAME)
+        .unique_index(names::LOCK_NAME_UNIQUE_INDEX, &[names::LOCK_NAME])
+}
+
 /// A product without migrations of its own.
 struct NoProduct;
 
@@ -164,7 +189,7 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         &migrated_db,
         &expected_db,
         ForgeMigrations::new(),
-        [system_config_table()],
+        [system_config_table(), system_config_lock_table()],
     )
     .await;
     migrated_db.close().await.expect("close");

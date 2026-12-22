@@ -2,6 +2,7 @@
 -- Generated: ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1. Entries marked (released) shipped; the release workflow marks them
 -- and records the released schema, which never changes.
 -- entry com.astercosm.forge.config/m20261204_000001_system_config
+-- entry com.astercosm.forge.config/m20261223_000001_system_config_lock
 -- current schema
 column category character varying(64) NOT NULL
 column description character varying(512) NOT NULL

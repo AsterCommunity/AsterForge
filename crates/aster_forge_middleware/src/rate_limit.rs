@@ -208,10 +208,14 @@ pub enum RateLimitEnforcement {
 
 /// A keyed string rate limiter with product-neutral key normalization.
 ///
-/// The limiter trims surrounding whitespace and lowercases keys before checking
-/// the quota. This suits usernames, email addresses, provider IDs, and similar
-/// business-unique identifiers where accidental case differences should not
-/// bypass a rate limit. Clones share the same buckets, and expired buckets are
+/// The limiter trims surrounding whitespace and lowercases ASCII letters (`A`–`Z`) before
+/// checking the quota (`to_ascii_lowercase`). Non-ASCII case variants (fullwidth letters,
+/// Turkish `ı`/`İ`, `ß`) are distinct keys. This suits usernames, email addresses, provider IDs,
+/// and similar business-unique identifiers where accidental ASCII case differences should not
+/// bypass a rate limit. Deliberate key rotation through non-ASCII variants is outside this
+/// normalization: a product that keys on an identity must canonicalize it at its identity layer
+/// (for example `aster_forge_validation`'s `NormalizedEmail` / `Username` and the uniqueness
+/// constraint) before passing it here. Clones share the same buckets, and expired buckets are
 /// swept automatically on the check path.
 pub struct NormalizedStringRateLimiter<C: Clock = DefaultClock> {
     enforcement: RateLimitEnforcement,
@@ -272,8 +276,10 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
         self.limiter.retain_recent();
     }
 
-    /// Checks a raw key after trimming whitespace and lowercasing it: `Some` with the retry
-    /// delay when the request must be refused.
+    /// Checks a raw key after trimming whitespace and lowercasing ASCII letters
+    /// (`to_ascii_lowercase`): `Some` with the retry delay when the request must be refused.
+    /// Non-ASCII case variants are distinct keys; see [`NormalizedStringRateLimiter`] for the
+    /// canonicalization boundary.
     #[expect(
         clippy::future_not_send,
         reason = "generic over the clock `C`: the future is `Send` exactly when `C` is `Send + \

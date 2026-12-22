@@ -436,6 +436,28 @@ fn the_configured_origins_contain_an_origin_by_its_default_port_too() {
     assert!(!PublicSiteOrigins::default().contains("https://forge.example.com"));
 }
 
+/// `contains` and `is` take the normalized `Origin`-header form (`normalize_origin`'s output) and
+/// only strip a default port; they do not normalize their input.
+#[test]
+fn origin_predicates_require_already_normalized_input() {
+    let origins: PublicSiteOrigins = r#"["https://forge.example.com"]"#.parse().unwrap();
+    let request = RequestOrigin::of("https", Some("forge.example.com"));
+    for raw in [
+        "HTTPS://forge.example.com",
+        "https://Forge.Example.com",
+        "https://forge.example.com/",
+        " https://forge.example.com",
+    ] {
+        assert!(!origins.contains(raw), "{raw:?}");
+        assert!(!request.is(raw), "{raw:?}");
+    }
+    let normalized =
+        normalize_origin("HTTPS://Forge.Example.com", OriginWildcard::Refused).unwrap();
+    assert_eq!(normalized, "https://forge.example.com");
+    assert!(origins.contains(&normalized));
+    assert!(request.is(&normalized));
+}
+
 #[test]
 fn the_configured_scheme_is_the_one_at_the_request_s_host() {
     use crate::net::Scheme::{Http, Https};

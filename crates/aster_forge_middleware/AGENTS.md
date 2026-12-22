@@ -19,6 +19,7 @@ This file supplements the repository-level [`../../AGENTS.md`](../../AGENTS.md) 
 ## Change Constraints
 
 - Proxy headers take effect only when the direct peer is trusted. Invalid forwarded values must fall back to the direct peer rather than expanding the trust boundary.
+- Rate-limit string key normalization is ASCII-only (`trim` and `to_ascii_lowercase`): never promise Unicode case folding. Product identity canonicalization belongs to the product's identity layer.
 - Middleware errors must remain classifiable so product code can map them into 4xx/5xx responses and product response bodies.
 - Metrics route labels must be low-cardinality. Never use an unmatched real path directly as a label.
 - Prefer explicit injection points such as resolvers, predicates, and response factories; do not read product global state.

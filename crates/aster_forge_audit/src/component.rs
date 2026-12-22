@@ -67,7 +67,9 @@ pub type LifecycleRecord<S> = fn(&S, ServerLifecycle) -> Option<AuditLogCreate>;
 ///
 /// Startup phases run in registration order (dependencies order only the shutdown): register
 /// the audit component before the components it names in `after`, so the writer runs before
-/// they start recording. The drain timeout here bounds the runtime's drain; `finish_audit`'s,
+/// they start recording. A producer that records earlier is refused as `NotRunning`; the writer
+/// logs the first such refusal at WARN (repeats at DEBUG, recovery at INFO) and counts it in
+/// `refused_not_running`. The drain timeout here bounds the runtime's drain; `finish_audit`'s,
 /// after the runtime returned, only stops an already drained writer and saves what is left.
 #[must_use = "a component does nothing until it is registered"]
 pub struct AuditComponent<S> {

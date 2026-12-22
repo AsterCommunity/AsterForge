@@ -20,6 +20,9 @@ type AesNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 /// `aad` is authenticated but not stored in the envelope. Both values are persistence contracts:
 /// changing either one makes existing ciphertext fail authentication.
 ///
+/// `plaintext` has no built-in length cap: the output and the work grow linearly with its length,
+/// so its length is the caller's resource contract (bound untrusted input before calling) (A08-1).
+///
 /// # Errors
 ///
 /// Returns an error when `context` is empty, key derivation fails, or authenticated encryption
@@ -35,6 +38,12 @@ pub fn encrypt_secret(
 }
 
 /// Decrypts a strict `v1:<base64url nonce>:<base64url ciphertext>` secret envelope.
+///
+/// `envelope` has no built-in length cap. Its length is the caller's contract: the parser splits
+/// the text and base64-decodes the ciphertext (allocating proportionally) before AES-GCM
+/// authenticates it, so an envelope from an untrusted source (an upload, an imported file) must
+/// be length-bounded by the caller first. Envelopes read from product storage are bounded by the
+/// column or setting that holds them (A08-1).
 ///
 /// # Errors
 ///

@@ -1,5 +1,6 @@
 //! Unit tests of the shared outbox dispatcher, retry policy and value types.
 
+mod dispatch_config;
 mod drain;
 mod failures;
 mod logging;
@@ -61,6 +62,7 @@ fn config() -> MailOutboxDispatchConfig {
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
     )
+    .expect("valid dispatch config")
 }
 
 #[test]

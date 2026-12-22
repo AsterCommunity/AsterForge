@@ -93,6 +93,7 @@ tokio::pin!(supervisor);
 - `EventConnectionState` 提供 `connected`、`disconnected`、`reconnecting`、`recovered` 低基数观测。
 - `EventReconnectPolicy`、`EventSubscriptionSource`、`EventSubscriptionUpdate` 和 `supervise_event_subscription()` 与具体 broker 无关。
 - malformed 产品 payload 由产品 callback 记录并跳过，不能终止 transport worker。
+- `run_subscription` 的 payload 回调在 panic 隔离下运行（与连接 observer 同款，#903）：回调函数本身或它返回的 future 里 panic 都不结束订阅，第一次 panic 记固定 WARN（`reason = "payload_handler_panicked"`，不记 panic payload）、重复记 DEBUG、之后首次成功处理记 INFO，后续 payload 继续投递。
 
 ## 测试
 

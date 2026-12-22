@@ -183,7 +183,11 @@ impl<'config> Logging<'config> {
     /// # Errors
     /// Returns a [`LoggingInitError`] and installs no subscriber when the section is invalid,
     /// `RUST_LOG` is invalid, an output cannot be opened, or a global subscriber or `log` logger
-    /// is already installed. `notes` are then printed to stderr ([`StartupNotes`]).
+    /// is already installed. `notes` are then printed to stderr ([`StartupNotes`]). A global
+    /// subscriber is checked before the irreversible `log` bridge is installed, so a retry
+    /// after [`LoggingInitError::SubscriberInstalled`] is not blocked by a leftover bridge; only
+    /// a subscriber installed concurrently between the check and the installation can leave one
+    /// installed alongside the returned error.
     pub fn init(self, notes: StartupNotes) -> Result<LoggingGuard, LoggingInitError> {
         self.init_with_rust_log(std::env::var_os("RUST_LOG"), notes)
     }
@@ -216,6 +220,7 @@ impl<'config> Logging<'config> {
         }
         let Outputs { layers, guard, .. } = outputs;
 
+        check_no_global_subscriber()?;
         install_log_bridge(&guard, filter.max_level())?;
         let subscriber = Registry::default().with(filter.to_targets()).with(layers);
         #[expect(
@@ -294,9 +299,38 @@ impl Outputs {
     }
 }
 
+/// Refuses an installed global subscriber before [`install_log_bridge`] touches process-wide
+/// `log` state: `LogTracer::init` cannot be undone, so without this check a subscriber installed
+/// by someone else leaves the bridge installed on failure and blocks every retry with
+/// [`LoggingInitError::LogLoggerInstalled`]. Only the global subscriber counts: a scoped
+/// `with_default` subscriber on the calling thread is not installed globally and does not refuse
+/// initialization.
+fn check_no_global_subscriber() -> Result<(), LoggingInitError> {
+    // `get_default` prefers the calling thread's scoped dispatcher (`with_default`), which is
+    // not a global subscriber. Ask from a fresh thread that has no thread-local dispatcher: its
+    // `get_default` is the global view.
+    let installed = || {
+        tracing::dispatcher::get_default(|dispatch| {
+            !dispatch.is::<tracing::subscriber::NoSubscriber>()
+        })
+    };
+    let is_installed = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("forge-logging-subscriber-check".to_owned())
+            .spawn_scoped(scope, installed)
+            .map_or_else(|_| installed(), |handle| handle.join().unwrap_or(true))
+    });
+    if is_installed {
+        Err(LoggingInitError::SubscriberInstalled)
+    } else {
+        Ok(())
+    }
+}
+
 /// Installs `tracing-log` as the global `log` logger, so `log`-only crates reach the same
 /// filter and outputs; with [`LogTarget::Installed`], checks the product's logger is there
-/// instead. Runs before the subscriber is installed, so a failure leaves no subscriber behind.
+/// instead. Runs after [`check_no_global_subscriber`] and before the subscriber is installed,
+/// so a refused or failed bridge leaves no subscriber behind.
 fn install_log_bridge(
     #[cfg_attr(
         not(feature = "log"),

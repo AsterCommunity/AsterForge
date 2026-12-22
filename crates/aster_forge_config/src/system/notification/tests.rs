@@ -5,7 +5,8 @@ use super::supervisor::ConfigReloadReconnectPolicy;
 use super::{
     ConfigChangeNotifier, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadSource,
     ConfigReloadStatus, ConfigSyncBackend, ConfigSyncConfig, ConfigSyncRuntime,
-    InMemoryConfigNotifier, SharedConfigChangeNotifier, build_config_sync_runtime,
+    InMemoryConfigNotifier, MAX_RELOAD_MESSAGE_BYTES, SharedConfigChangeNotifier,
+    build_config_sync_runtime,
 };
 use crate::ConfigCoreError;
 use aster_forge_events::EventConnectionObservation;
@@ -179,4 +180,5 @@ mod messages;
 mod panic_isolation;
 mod subscription;
 mod supervisor;
+mod supervisor_restart;
 mod worker;

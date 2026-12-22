@@ -31,7 +31,7 @@ pub(super) enum Fate {
 }
 
 /// Every table of every crate.
-pub(super) const TABLES: [(&str, Class); 21] = [
+pub(super) const TABLES: [(&str, Class); 22] = [
     (
         "aster_forge_audit_logs",
         Class::ReferencesAccountAsActor(
@@ -90,6 +90,10 @@ pub(super) const TABLES: [(&str, Class); 21] = [
     (
         "aster_forge_system_config",
         Class::ReferencesAccountAsActor(&["updated_by"], "who changed a setting: history"),
+    ),
+    (
+        "aster_forge_system_config_lock",
+        Class::NoAccountData("one row whose lock serializes dependency-validated config writes"),
     ),
     (
         "aster_forge_external_auth_identities",

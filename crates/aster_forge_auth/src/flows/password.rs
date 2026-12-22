@@ -293,6 +293,13 @@ impl<H: AccountHooks> Inner<H> {
     /// the change's, whose writes come at the account's stage. `Err` with the answer when it
     /// refuses. Without the product's MFA store or a second factor given, nothing is checked here:
     /// the change's transaction asks for one when the account has TOTP.
+    ///
+    /// This transaction commits a verified TOTP step and its budget attempt before `change_in`
+    /// runs. When the change then answers [`PasswordChange::SignInAgain`] (the session ended, the
+    /// version moved, or an administrator acted), nothing of the change is written, but the
+    /// spent step and attempt stay spent: a residual self-inflicted cost (the owner's code for
+    /// the current 30-second step no longer works), kept because the alternative is holding the
+    /// step across two transactions (#861 shape, A07-M2).
     #[cfg(feature = "mfa")]
     async fn check_second_factor(
         &self,

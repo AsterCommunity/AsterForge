@@ -183,9 +183,10 @@ fn rotation_keeps_exactly_keep_files_around_the_open_one() {
 }
 
 /// When the next period's file exists but cannot be opened, writes go on to the open file, which
-/// retention never deletes; each later write retries, and once the file opens the rotation and
-/// retention resume. Unix only: the failure is a read-only file, which Windows does not refuse
-/// in the same way; the logic is platform independent.
+/// retention never deletes; retention still prunes older files and keeps the failed period's
+/// file. Each later write retries, and once the file opens the rotation and retention resume.
+/// Unix only: the failure is a read-only file, which Windows does not refuse in the same way;
+/// the logic is platform independent.
 #[cfg(unix)]
 #[test]
 #[expect(
@@ -231,7 +232,7 @@ fn an_unopenable_next_file_keeps_writing_the_open_one_until_it_opens() {
         assert_eq!(
             names(temp.path()),
             before,
-            "nothing pruned while rotation fails"
+            "retention runs when rotation fails, protecting the open file and the failed period"
         );
         assert_eq!(read(temp.path(), today), "one\ntwo\nthree\n");
         assert_eq!(read(temp.path(), next), "");
@@ -404,4 +405,85 @@ fn a_symlinked_dated_file_is_refused() {
         ]
     );
     assert_eq!(read(temp.path(), "aster.2020-01-31.log"), "old\n");
+}
+
+/// A failed rotation still runs retention: a full disk is a common reason the next period cannot
+/// be opened, and freeing old files is how it recovers. Old files beyond the count go while the
+/// open file and the period that failed to open stay.
+#[test]
+fn a_failed_rotation_still_prunes_old_files() {
+    let temp = TempDir::new("rotating-prune-failed");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(2), T0)
+            .expect("open");
+    touch(
+        temp.path(),
+        &[
+            "aster.2020-01-29.log",
+            "aster.2020-01-30.log",
+            "aster.2020-01-31.log",
+        ],
+    );
+    // A directory at the next period's name cannot be opened as a log file.
+    std::fs::create_dir(temp.path().join("aster.2020-02-02.log")).expect("unopenable period");
+    file.write_at(NEXT_DAY, b"one\n")
+        .expect("writing keeps the open file");
+    assert_eq!(file.open, "aster.2020-02-01.log");
+    assert_eq!(file.failed, Some(2_020_020_200));
+    assert_eq!(
+        names(temp.path()),
+        [
+            "aster.2020-01-31.log",
+            "aster.2020-02-01.log",
+            "aster.2020-02-02.log"
+        ]
+    );
+    assert_eq!(read(temp.path(), "aster.2020-01-31.log"), "old\n");
+    assert_eq!(read(temp.path(), "aster.2020-02-01.log"), "one\n");
+}
+
+/// Retention on a failed rotation runs once per cooldown interval, not on every failed write;
+/// the open still retries on each write.
+#[test]
+fn a_failed_rotation_prunes_once_during_the_cooldown() {
+    use std::time::{Duration, Instant};
+
+    let temp = TempDir::new("rotating-prune-cooldown");
+    let mut file =
+        RotatingFile::open_at(temp.path().to_path_buf(), daily("aster.log"), Some(1), T0)
+            .expect("open");
+    touch(
+        temp.path(),
+        &[
+            "aster.2020-01-29.log",
+            "aster.2020-01-30.log",
+            "aster.2020-01-31.log",
+        ],
+    );
+    std::fs::create_dir(temp.path().join("aster.2020-02-02.log")).expect("unopenable period");
+    file.write_at(NEXT_DAY, b"one\n")
+        .expect("writing keeps the open file");
+    assert!(
+        !names(temp.path()).contains(&"aster.2020-01-31.log".to_string()),
+        "the first failed rotation runs retention"
+    );
+
+    // A file that a new scan would prune arrives inside the cooldown and stays.
+    touch(temp.path(), &["aster.2020-01-31.log"]);
+    file.write_at(NEXT_DAY + 1, b"two\n")
+        .expect("writing keeps the open file");
+    assert!(
+        names(temp.path()).contains(&"aster.2020-01-31.log".to_string()),
+        "no directory rescan inside the cooldown"
+    );
+
+    // Once the cooldown has passed, the next failed rotation scans again.
+    file.failed_prune_at =
+        Instant::now().checked_sub(super::FAILED_PRUNE_COOLDOWN + Duration::from_secs(1));
+    file.write_at(NEXT_DAY + 2, b"three\n")
+        .expect("writing keeps the open file");
+    assert!(
+        !names(temp.path()).contains(&"aster.2020-01-31.log".to_string()),
+        "the cooldown allows the next scan"
+    );
 }

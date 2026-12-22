@@ -11,11 +11,15 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::cleanup::prune;
 use super::sink::report;
 use crate::output::fmt::file_names::RotatedName;
+
+/// How long a failed rotation waits before scanning retention again; the open is retried on every
+/// write, but a directory scan per log line while the next period stays unopenable is waste.
+const FAILED_PRUNE_COOLDOWN: Duration = Duration::from_mins(1);
 
 /// Opens `path` for appending, creating it, and its directory when missing, as the appender did.
 pub(crate) fn open_append(path: &Path) -> io::Result<File> {
@@ -51,8 +55,13 @@ fn open_dated(path: &Path) -> io::Result<File> {
 /// back), and tries again on every later write: the writes run on the non-blocking
 /// worker thread, so a failing `open` costs no request thread anything, and the rotation recovers
 /// with the first write after the cause is fixed instead of a whole period later. Retention runs
-/// only after a successful open, and never deletes the open file. A clock stepped back keeps the
-/// open file until the clock passes the boundary again: the period never goes backwards.
+/// when the output opens, after a successful rotation, and after the first failed rotation of a
+/// cooldown interval (later failed writes retry the open without rescanning the directory): a
+/// full disk is a common cause of the failed open, so freeing old files cannot wait for the next
+/// period. Only
+/// periods older than the open file are candidates then, so the open file, the failed period and
+/// newer files stay. A clock stepped back keeps the open file until the clock passes the boundary
+/// again: the period never goes backwards.
 #[derive(Debug)]
 pub(crate) struct RotatingFile {
     directory: PathBuf,
@@ -66,6 +75,8 @@ pub(crate) struct RotatingFile {
     next_rotation: u64,
     /// The newest date key whose open failed and was reported, until an open succeeds.
     failed: Option<u64>,
+    /// When retention last ran on a failed rotation, for the cooldown between failed scans.
+    failed_prune_at: Option<Instant>,
 }
 
 impl RotatingFile {
@@ -94,6 +105,7 @@ impl RotatingFile {
             file,
             open,
             failed: None,
+            failed_prune_at: None,
         };
         rotating.prune()?;
         Ok(rotating)
@@ -118,11 +130,9 @@ impl RotatingFile {
                 self.open = next;
                 self.next_rotation = next_boundary(now, self.name.period_seconds());
                 self.failed = None;
+                self.failed_prune_at = None;
                 if let Err(error) = self.prune() {
-                    report(format_args!(
-                        "removing old log files in `{}` failed: {error}",
-                        self.directory.display()
-                    ));
+                    self.report_prune_failure(&error);
                 }
             }
             Err(error) => {
@@ -134,13 +144,48 @@ impl RotatingFile {
                         self.open
                     ));
                 }
+                if self
+                    .failed_prune_at
+                    .is_none_or(|at| at.elapsed() >= FAILED_PRUNE_COOLDOWN)
+                {
+                    self.failed_prune_at = Some(Instant::now());
+                    if let Err(error) = self.prune_failed_period() {
+                        self.report_prune_failure(&error);
+                    }
+                }
             }
         }
     }
 
+    fn report_prune_failure(&self, error: &io::Error) {
+        report(format_args!(
+            "removing old log files in `{}` failed: {error}",
+            self.directory.display()
+        ));
+    }
+
     fn prune(&self) -> io::Result<()> {
         match self.keep {
-            Some(keep) => prune(&self.directory, &self.name, &self.open, keep),
+            Some(keep) => prune(&self.directory, &self.name, &self.open, None, keep),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs retention after a failed rotation, considering only periods older than the open one:
+    /// the failed period and every newer file stay untouched, while old files are still freed
+    /// when the disk is full or permissions block the new file.
+    fn prune_failed_period(&self) -> io::Result<()> {
+        let Some(open_key) = self.name.date_key(&self.open) else {
+            return Ok(());
+        };
+        match self.keep {
+            Some(keep) => prune(
+                &self.directory,
+                &self.name,
+                &self.open,
+                Some(open_key),
+                keep,
+            ),
             None => Ok(()),
         }
     }

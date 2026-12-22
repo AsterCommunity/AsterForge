@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use http::header::HeaderMap;
+use http::header::{HeaderMap, HeaderValue};
 use http::{StatusCode, Uri};
 
 use crate::methods::lock::active_locks;
@@ -187,6 +187,28 @@ pub enum DavPropfindDepthPolicy {
     AllowInfinity,
 }
 
+/// Returns the one field line of `name`, or `None` when it is absent.
+///
+/// [RFC 9110 §5.3](https://www.rfc-editor.org/rfc/rfc9110#section-5.3) lets a sender generate
+/// several field lines with one name only when the field's definition is a comma-separated list.
+/// A DAV method header that is not one (`Depth`, `Overwrite`, `Destination`, `If`, `Lock-Token`)
+/// is refused with the fixed 400 of a malformed value when it repeats, instead of silently
+/// dropping every line after the first.
+fn single_header<'a>(
+    headers: &'a HeaderMap,
+    name: &'static str,
+    invalid: &'static str,
+) -> Result<Option<&'a HeaderValue>, DavProtocolError> {
+    let mut lines = headers.get_all(name).iter();
+    let Some(value) = lines.next() else {
+        return Ok(None);
+    };
+    if lines.next().is_some() {
+        return Err(DavProtocolError::bad_request(invalid));
+    }
+    Ok(Some(value))
+}
+
 /// Parses the `Depth` semantics used by `PROPFIND` under `policy`.
 ///
 /// # Errors
@@ -249,7 +271,7 @@ pub fn parse_delete_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError
 /// Parses the `Depth` header (RFC 4918 §10.2), `None` when it is absent. Each method decides what
 /// an absent or a disallowed value means.
 pub(crate) fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolError> {
-    let Some(value) = headers.get("Depth") else {
+    let Some(value) = single_header(headers, "Depth", "Invalid Depth header")? else {
         return Ok(None);
     };
     #[expect(
@@ -313,7 +335,7 @@ impl TryFrom<Depth> for DavTreeDepth {
 ///
 /// Returns an error when the `WebDAV` header is malformed or its condition fails.
 pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolError> {
-    let Some(value) = headers.get("Overwrite") else {
+    let Some(value) = single_header(headers, "Overwrite", "Invalid Overwrite header")? else {
         return Ok(DavOverwrite::Allowed);
     };
     #[expect(
@@ -349,8 +371,7 @@ pub fn destination_relative_path(
         reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
                   errors only say the value is malformed"
     )]
-    let raw = headers
-        .get("Destination")
+    let raw = single_header(headers, "Destination", "Invalid Destination header")?
         .ok_or_else(|| DavProtocolError::bad_request("Missing Destination header"))?
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid Destination header"))?
@@ -400,7 +421,7 @@ pub fn destination_relative_path(
 ///
 /// Returns [`DavProtocolError`] when a DAV `If` field has invalid syntax or target paths.
 pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProtocolError> {
-    let Some(value) = headers.get("If") else {
+    let Some(value) = single_header(headers, "If", "Invalid If header")? else {
         return Ok(None);
     };
     #[expect(
@@ -620,6 +641,9 @@ fn tagged_dav_path(
 /// ([RFC 4918 §10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)): the first value
 /// Forge understands, at most `maximum`. An absent header and `Infinite` get `maximum`.
 ///
+/// `Timeout` is a list field (`1#TimeType`), so repeated field lines are combined in received
+/// order, as if they were one comma-separated value ([RFC 9110 §5.3](https://www.rfc-editor.org/rfc/rfc9110#section-5.3)).
+///
 /// §10.7 says the server "is not required to honor or even consider" the header, so a value it
 /// cannot read could be ignored or refused. **Chosen: refused, 400**: ignoring it would grant a
 /// lifetime the client did not ask for.
@@ -632,19 +656,28 @@ pub(crate) fn parse_lock_timeout(
     headers: &HeaderMap,
     maximum: Duration,
 ) -> Result<Duration, DavProtocolError> {
-    let Some(value) = headers.get("Timeout") else {
+    let values = headers.get_all("Timeout");
+    if values.iter().next().is_none() {
         return Ok(maximum);
-    };
+    }
+    // Read every line as text first: a non-UTF-8 line is refused even when an earlier line
+    // already had a readable candidate, as it would be for one line.
     #[expect(
         clippy::map_err_ignore,
         reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
                   errors only say the value is malformed"
     )]
-    let raw = value
-        .to_str()
-        .map_err(|_| DavProtocolError::bad_request("Invalid Timeout header"))?;
-    for candidate in raw
-        .split(',')
+    let lines = values
+        .iter()
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| DavProtocolError::bad_request("Invalid Timeout header"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for candidate in lines
+        .iter()
+        .flat_map(|line| line.split(','))
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
@@ -671,8 +704,7 @@ pub(crate) fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, Dav
         reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
                   errors only say the value is malformed"
     )]
-    let raw = headers
-        .get("Lock-Token")
+    let raw = single_header(headers, "Lock-Token", "Invalid Lock-Token header")?
         .ok_or_else(|| DavProtocolError::bad_request("Missing Lock-Token header"))?
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid Lock-Token header"))?

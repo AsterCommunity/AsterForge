@@ -9,7 +9,7 @@ pub(crate) mod rollback_failure;
 mod send;
 mod snapshot;
 use super::{
-    Attempt, RetryRefusal, TransactionOutcome, retry_refusal, rollback, transaction_delay,
+    Attempt, RetryRefusal, TransactionOutcome, retry_decision, retry_refusal, rollback,
     with_transaction,
 };
 use crate::{DbError, connection::DatabaseConfig};
@@ -174,29 +174,44 @@ async fn with_transaction_retry_restarts_after_callback_failure() {
 }
 
 #[test]
-fn transaction_delay_doubles_caps_and_handles_boundaries() {
+fn retry_decision_jitters_the_backoff_and_respects_the_cap() {
     let config = crate::retry::RetryConfig {
         max_retries: 3,
         base_delay: std::time::Duration::from_millis(100),
         max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };
-    assert_eq!(
-        transaction_delay(&config, 0),
-        std::time::Duration::from_millis(100)
+    let delays: Vec<_> = (0..64)
+        .map(|_| {
+            retry_decision(&config, 1, TransactionOutcome::RolledBack, || true)
+                .expect("the first attempt retries")
+        })
+        .collect();
+    assert!(
+        delays.iter().all(|delay| {
+            let ms = delay.as_millis();
+            (50..=150).contains(&ms)
+        }),
+        "attempt 1 is jittered around 100ms: {delays:?}"
     );
-    assert_eq!(
-        transaction_delay(&config, 1),
-        std::time::Duration::from_millis(200)
+    assert!(
+        delays
+            .iter()
+            .any(|delay| *delay != std::time::Duration::from_millis(100)),
+        "transaction retries are jittered, not deterministic: {delays:?}"
     );
-    assert_eq!(
-        transaction_delay(&config, 2),
-        std::time::Duration::from_millis(250)
-    );
-    assert_eq!(
-        transaction_delay(&config, u32::MAX),
-        std::time::Duration::from_millis(250)
-    );
+
+    for (attempt, bounds) in [(1, 50..=150), (2, 100..=250), (3, 200..=250)] {
+        for _ in 0..64 {
+            let delay = retry_decision(&config, attempt, TransactionOutcome::RolledBack, || true)
+                .expect("within budget");
+            let ms = delay.as_millis();
+            assert!(
+                bounds.contains(&ms),
+                "attempt {attempt} produced {ms}ms outside {bounds:?}"
+            );
+        }
+    }
 
     let zero_max = crate::retry::RetryConfig {
         max_retries: 1,
@@ -204,7 +219,10 @@ fn transaction_delay_doubles_caps_and_handles_boundaries() {
         max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
-    assert_eq!(transaction_delay(&zero_max, 0), std::time::Duration::ZERO);
+    assert_eq!(
+        retry_decision(&zero_max, 1, TransactionOutcome::RolledBack, || true),
+        Some(std::time::Duration::ZERO)
+    );
 
     let initial_above_max = crate::retry::RetryConfig {
         max_retries: 1,
@@ -212,10 +230,16 @@ fn transaction_delay_doubles_caps_and_handles_boundaries() {
         max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };
-    assert_eq!(
-        transaction_delay(&initial_above_max, 0),
-        std::time::Duration::from_millis(250)
-    );
+    for _ in 0..64 {
+        let delay = retry_decision(
+            &initial_above_max,
+            1,
+            TransactionOutcome::RolledBack,
+            || true,
+        )
+        .expect("within budget");
+        assert_eq!(delay, std::time::Duration::from_millis(250));
+    }
 }
 
 #[tokio::test]

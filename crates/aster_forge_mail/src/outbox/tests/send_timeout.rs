@@ -73,7 +73,7 @@ fn captured(sender: &Timed) -> Vec<MailMessage> {
 /// the first dispatcher has given up on the row.
 #[test]
 fn the_takeover_window_derives_from_the_send_timeout() {
-    let mut config = config();
+    let config = config();
     let fifteen = timeout(Duration::from_secs(15));
     let mark_sent: u64 = DEFAULT_MARK_SENT_RETRY_DELAYS_MS.iter().sum();
     assert_eq!(mark_sent, 7_600);
@@ -86,14 +86,28 @@ fn the_takeover_window_derives_from_the_send_timeout() {
         config.processing_stale(fifteen) + Duration::from_secs(1),
         "the window follows the send timeout"
     );
-    config.mark_sent_retry_delays_ms = &[0, 250];
+    let custom = config
+        .clone()
+        .mark_sent_retry_delays_ms(&[0, 250])
+        .expect("delays within the cap");
     assert_eq!(
-        config.processing_stale(fifteen),
+        custom.processing_stale(fifteen),
         Duration::from_millis(15_250) + MAIL_OUTBOX_TAKEOVER_MARGIN
     );
-    // Delays that would overflow saturate instead of wrapping to a short window.
-    config.mark_sent_retry_delays_ms = &[u64::MAX, u64::MAX];
-    assert!(config.processing_stale(fifteen) > Duration::from_secs(u64::MAX / 1_000 - 1));
+    // Delays that would overflow are refused at construction, never wrapped to a short window.
+    assert_eq!(
+        config
+            .clone()
+            .mark_sent_retry_delays_ms(&[u64::MAX, u64::MAX]),
+        Err(crate::MailOutboxDispatchConfigError::MarkSentRetriesTooLong { max_ms: 300_000 })
+    );
+    let longest = config
+        .mark_sent_retry_delays_ms(&[150_000, 150_000])
+        .expect("five minutes in total is the cap");
+    assert_eq!(
+        longest.processing_stale(fifteen),
+        Duration::from_secs(315) + MAIL_OUTBOX_TAKEOVER_MARGIN
+    );
 }
 
 /// One dispatch through a sender with a 50 ms send timeout and a delivery that never finishes,

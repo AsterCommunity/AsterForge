@@ -172,6 +172,12 @@ pub(super) fn default_config_reload_reconnect_policy() -> ConfigReloadReconnectP
 /// derived state either: build it from the cache after `replace`, under one lock with it, or a
 /// concurrent local write can leave it older than the cache.
 ///
+/// The event subscription supervisor from `aster_forge_events` runs until `shutdown` is cancelled
+/// or when sending an update fails because its receiver was dropped; this subscription keeps the
+/// receiver alive, so a supervisor that ends while `shutdown` is still active is an unexpected
+/// end. [`Self::run`] logs it and restarts supervision over the same notifier source after a
+/// bounded backoff, so reload handling and the periodic check do not stop until a restart.
+///
 /// [`ConfigSyncRuntime::reload_subscription`]: super::ConfigSyncRuntime::reload_subscription
 #[must_use = "the subscription runs only when `run` is awaited"]
 pub struct ConfigReloadSubscription<'a, R, F> {
@@ -219,12 +225,23 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
         self
     }
 
-    /// Runs the subscription until `shutdown` is cancelled; it returns at no other time.
+    /// Runs the subscription until `shutdown` is cancelled.
     ///
-    /// Shutdown cancels the retry waits, a running check and in-flight callbacks. Callbacks must be
-    /// safe to drop and repeat after partially completed work: `reload` reads the authoritative
-    /// store again (an empty key list means reload all config), and `reconcile` reloads the full
-    /// snapshot and invalidates every derived configuration cache.
+    /// It depends on `aster_forge_events::supervise_event_subscription` running until `shutdown`
+    /// is cancelled (it also ends when its updates receiver is dropped, which this loop never
+    /// does because it keeps the receiver alive). A supervisor that ends while `shutdown` is
+    /// still active, or an updates channel that closes without the supervisor ending, is an
+    /// unexpected end: it is logged at WARN (repeats at DEBUG, recovery at INFO) and supervision
+    /// is restarted over the same notifier source after a bounded, jittered, shutdown-aware
+    /// backoff. Reload handling, retries and the periodic check keep running across the restart.
+    /// The loop returns `Ok(())` only once `shutdown` is cancelled; a disabled runtime waits for
+    /// shutdown and never subscribes.
+    ///
+    /// Shutdown cancels the retry waits, a restart wait, a running check and in-flight
+    /// callbacks. Callbacks must be safe to drop and repeat after partially completed work:
+    /// `reload` reads the authoritative store again (an empty key list means reload all config),
+    /// and `reconcile` reloads the full snapshot and invalidates every derived configuration
+    /// cache.
     ///
     /// # Errors
     ///
@@ -242,20 +259,50 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
             return Ok(());
         };
         let source = Arc::new(ConfigNotifierSubscriptionSource { notifier });
-        let (updates_tx, mut updates_rx) = mpsc::channel(1);
-        let supervisor = aster_forge_events::supervise_event_subscription(
-            CONFIG_RELOAD_SUBSCRIPTION,
-            source,
-            self.reconnect_policy,
-            shutdown.clone(),
-            updates_tx,
-        );
-        tokio::pin!(supervisor);
+        let policy = self.reconnect_policy;
+        self.run_supervised(shutdown, move |shutdown, updates_tx| {
+            aster_forge_events::supervise_event_subscription(
+                CONFIG_RELOAD_SUBSCRIPTION,
+                source.clone(),
+                policy,
+                shutdown,
+                updates_tx,
+            )
+        })
+        .await
+    }
+
+    /// The enabled-runtime loop over `make_supervisor`, which builds one supervisor attempt.
+    /// Production passes `supervise_event_subscription` over the shared notifier source; tests
+    /// pass a scripted supervisor so an unexpected end can be provoked deterministically.
+    pub(super) async fn run_supervised<RFut, Fut, Supervisor, MakeSupervisor>(
+        mut self,
+        shutdown: CancellationToken,
+        mut make_supervisor: MakeSupervisor,
+    ) -> Result<()>
+    where
+        R: FnMut() -> RFut,
+        RFut: Future<Output = Result<()>>,
+        F: FnMut(ConfigReloadMessage) -> Fut,
+        Fut: Future<Output = Result<()>>,
+        MakeSupervisor: FnMut(CancellationToken, ConfigUpdatesSender) -> Supervisor,
+        Supervisor: Future<Output = ()>,
+    {
+        let policy = self.reconnect_policy;
+        let mut restart = SupervisorRestart::new();
         let mut retry = ConfigReloadRetry::default();
         let mut check = PeriodicCheck::new(self.check);
         // Reload and reconcile failures repeat on every retry while the store is down: the first
         // warns, the repeats are DEBUG and the first success after them is INFO (P3).
         let reload_edge = FailureEdge::new();
+
+        let (updates_tx, receiver) = mpsc::channel(1);
+        // Boxed and pinned so an unexpected end can replace the future without unsafe pin
+        // projection; one allocation per supervisor attempt.
+        let mut supervisor: Option<Pin<Box<Supervisor>>> =
+            Some(Box::pin(make_supervisor(shutdown.clone(), updates_tx)));
+        let mut updates_rx: Option<ConfigUpdatesReceiver> = Some(receiver);
+        restart.started();
 
         loop {
             let update = tokio::select! {
@@ -263,36 +310,63 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
                 () = shutdown.cancelled() => return Ok(()),
                 () = retry.wait() => {
                     retry.deadline = None;
-                    return match self
+                    match self
                         .reload_retry_step(&shutdown, &mut retry, &reload_edge)
                         .await
                     {
                         LoopSignal::Continue => continue,
-                        LoopSignal::Shutdown => Ok(()),
-                    };
+                        LoopSignal::Shutdown => return Ok(()),
+                    }
                 }
                 () = check.due(), if retry.deadline.is_none() => {
-                    return match self
+                    match self
                         .periodic_check_step(&shutdown, &mut check, &mut retry, &reload_edge)
                         .await
                     {
                         LoopSignal::Continue => continue,
-                        LoopSignal::Shutdown => Ok(()),
-                    };
+                        LoopSignal::Shutdown => return Ok(()),
+                    }
                 }
-                () = &mut supervisor => return Ok(()),
-                update = updates_rx.recv() => update,
+                () = restart.due() => {
+                    let (updates_tx, receiver) = mpsc::channel(1);
+                    supervisor = Some(Box::pin(make_supervisor(shutdown.clone(), updates_tx)));
+                    updates_rx = Some(receiver);
+                    restart.started();
+                    continue;
+                }
+                () = wait_supervisor(&mut supervisor) => {
+                    if shutdown.is_cancelled() {
+                        return Ok(());
+                    }
+                    supervisor = None;
+                    updates_rx = None;
+                    restart.schedule(policy);
+                    continue;
+                }
+                update = recv_update(&mut updates_rx) => if let Some(update) = update {
+                    update
+                } else {
+                    if shutdown.is_cancelled() {
+                        return Ok(());
+                    }
+                    // The supervisor dropped its sender without ending: treat it like an
+                    // unexpected end so supervision is restored.
+                    supervisor = None;
+                    updates_rx = None;
+                    restart.schedule(policy);
+                    continue;
+                },
             };
+            restart.running();
             let signal = match update {
-                Some(aster_forge_events::EventSubscriptionUpdate::Connection(observation)) => {
+                aster_forge_events::EventSubscriptionUpdate::Connection(observation) => {
                     self.connection_step(observation, &shutdown, &mut retry, &reload_edge)
                         .await
                 }
-                Some(aster_forge_events::EventSubscriptionUpdate::Item(message)) => {
+                aster_forge_events::EventSubscriptionUpdate::Item(message) => {
                     self.reload_step(message, &shutdown, &mut retry, &reload_edge)
                         .await
                 }
-                None => LoopSignal::Shutdown,
             };
             if signal == LoopSignal::Shutdown {
                 return Ok(());
@@ -435,6 +509,115 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
                 LoopSignal::Continue
             }
         }
+    }
+}
+
+/// One update the event subscription supervisor sends to the reload loop.
+type ConfigUpdate = aster_forge_events::EventSubscriptionUpdate<ConfigReloadMessage>;
+/// The channel a supervisor attempt sends its updates on.
+type ConfigUpdatesSender = mpsc::Sender<ConfigUpdate>;
+/// The receiver the reload loop keeps alive for its current supervisor attempt.
+type ConfigUpdatesReceiver = mpsc::Receiver<ConfigUpdate>;
+
+/// Restart state for a supervisor that ended unexpectedly while `shutdown` was active.
+///
+/// The events supervisor's contract is to run until `shutdown` is cancelled or its updates
+/// receiver is dropped. An end before then is a supervision outage: restart it with the same
+/// bounded, jittered backoff as a transport reconnect, and report it at the failure edge (first
+/// end WARN, repeats DEBUG, the first update from a restarted supervisor INFO).
+struct SupervisorRestart {
+    edge: FailureEdge,
+    attempt: u32,
+    started_at: Option<RetryInstant>,
+    deadline: Option<RetryInstant>,
+}
+
+impl SupervisorRestart {
+    const fn new() -> Self {
+        Self {
+            edge: FailureEdge::new(),
+            attempt: 0,
+            started_at: None,
+            deadline: None,
+        }
+    }
+
+    /// One supervisor attempt started now.
+    fn started(&mut self) {
+        self.started_at = Some(RetryInstant::now());
+        self.deadline = None;
+    }
+
+    /// The current attempt ended unexpectedly: log at the edge and schedule the next attempt
+    /// after the policy's bounded jittered delay for this attempt.
+    fn schedule(&mut self, policy: ConfigReloadReconnectPolicy) {
+        if self
+            .started_at
+            .is_some_and(|started| started.elapsed() >= policy.stable_reset_after)
+        {
+            // The previous attempt ran a full stable interval: end its failure run and start a
+            // fresh attempt sequence so its end reports at WARN and does not inherit backoff.
+            self.attempt = 0;
+            match self.edge.recovered() {
+                aster_forge_logging::Recovery::RunEnded
+                | aster_forge_logging::Recovery::Unchanged => {}
+            }
+        }
+        self.attempt = self.attempt.saturating_add(1);
+        let delay = policy
+            .reconnect_delay(self.attempt)
+            .max(Duration::from_millis(1));
+        self.deadline = Some(due_after(delay));
+        let backoff_ms = duration_to_u64_millis_saturating(delay);
+        if self.edge.failed() == aster_forge_logging::FailureRun::Started {
+            aster_forge_logging::warn!(
+                reason = "subscription_supervisor_ended",
+                reconnect_attempt = self.attempt,
+                backoff_ms,
+                "config reload subscription supervisor ended unexpectedly; restarting it with \
+                 backoff"
+            );
+        } else {
+            aster_forge_logging::debug!(
+                reason = "subscription_supervisor_ended",
+                reconnect_attempt = self.attempt,
+                backoff_ms,
+                "config reload subscription supervisor ended again; restarting it with backoff"
+            );
+        }
+    }
+
+    /// A restarted supervisor delivered an update: supervision is running again.
+    fn running(&mut self) {
+        if self.edge.recovered() == aster_forge_logging::Recovery::RunEnded {
+            aster_forge_logging::info!("config reload subscription supervisor recovered");
+        }
+    }
+
+    /// Ends when a scheduled restart is due; pending when no restart is scheduled.
+    async fn due(&self) {
+        match self.deadline {
+            Some(deadline) => tokio::time::sleep_until(deadline).await,
+            None => std::future::pending::<()>().await,
+        }
+    }
+}
+
+/// Waits for the current supervisor attempt to resolve; pending while none is running.
+async fn wait_supervisor<Supervisor: Future<Output = ()>>(
+    supervisor: &mut Option<Pin<Box<Supervisor>>>,
+) {
+    match supervisor {
+        Some(supervisor) => supervisor.as_mut().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Waits for the current supervisor attempt's next update; pending while none is running.
+async fn recv_update(updates: &mut Option<ConfigUpdatesReceiver>) -> Option<ConfigUpdate> {
+    match updates {
+        Some(updates) => updates.recv().await,
+        None => std::future::pending::<Option<ConfigUpdate>>().await,
     }
 }
 

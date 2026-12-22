@@ -199,21 +199,31 @@ fn expiry_derives_duration_from_absolute_expires_at() {
     );
 }
 
+/// Polls until `key` is gone, within a bounded deadline, so expiry waits observe the
+/// transition instead of sleeping a guessed duration on the real moka clock.
+async fn wait_until_gone(cache: &MemoryCache, key: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cache.get_bytes(key).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{key} did not expire before the deadline"));
+}
+
 #[tokio::test]
 async fn per_entry_ttl_outlives_shorter_default_ttl() {
     let cache = MemoryCache::new(1, crate::CacheMetrics::disabled());
     cache.set_bytes("default", b"default".to_vec(), None).await;
     cache.set_bytes("long", b"long".to_vec(), Some(2)).await;
 
-    // moka's expiration clock is real time, so this test must really wait.
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
-
     // The M1 bug: a builder-level time_to_live evicted "long" at the 1s default even
     // though its per-entry TTL is 2s.
+    wait_until_gone(&cache, "default").await;
     assert_eq!(cache.get_bytes("default").await, None);
     assert_eq!(cache.get_bytes("long").await, Some(b"long".to_vec()));
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    wait_until_gone(&cache, "long").await;
     assert_eq!(cache.get_bytes("long").await, None);
 }
 
@@ -413,5 +423,31 @@ async fn gcra_capacity_is_set_at_construction() {
         crate::GcraDecision::Refused {
             reason: crate::GcraRefusal::CapacityExhausted
         }
+    );
+}
+
+/// `set_bytes` replaces a claimed value unconditionally, so the old committed reservation is
+/// stale: it must not keep refusing `set_bytes_if_absent` until its old TTL passes.
+#[tokio::test]
+async fn set_bytes_clears_a_committed_reservation() {
+    let cache = MemoryCache::new(60, crate::CacheMetrics::disabled());
+    assert_eq!(
+        cache
+            .set_bytes_if_absent("slot", b"first".to_vec(), Some(60))
+            .await,
+        SetIfAbsent::Claimed
+    );
+    assert_eq!(
+        cache.reservations.reserve("slot", Some(60)),
+        Reservation::Refused,
+        "the claim committed a reservation"
+    );
+
+    cache.set_bytes("slot", b"second".to_vec(), Some(60)).await;
+
+    assert_eq!(
+        cache.reservations.reserve("slot", Some(60)),
+        Reservation::Reserved,
+        "overwriting the value cleared its reservation"
     );
 }

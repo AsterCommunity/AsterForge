@@ -336,3 +336,59 @@ async fn panicking_lifecycle_phases_flush_accepted_audit_before_database_close()
 async fn producer_timeout_destructor_panic_still_drains_audit_and_joins_before_database_close() {
     cancellation_panic_cleanup_contract(sqlite().await).await;
 }
+
+/// A record admitted before the writer runs (a producer registered before the audit component)
+/// is refused as `NotRunning` and the refusal is no longer silent: the first is a WARN, repeats
+/// are DEBUG, and the first accepted record afterwards ends the run at INFO.
+#[tokio::test]
+async fn refusing_records_before_start_warns_once_and_recovers() {
+    use aster_forge_logging::{Level, test_support::CapturedLogs};
+
+    let db = sqlite().await;
+    let writer = writer(&db, 8, 2, Duration::from_secs(30)).await;
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        assert!(matches!(
+            writer.record(request(1)).await,
+            Err(AuditRecordError::NotRunning)
+        ));
+        assert!(matches!(
+            writer.record(request(2)).await,
+            Err(AuditRecordError::NotRunning)
+        ));
+        writer.start().await.unwrap();
+        writer.record(request(3)).await.unwrap();
+        writer.flush(deadline()).await.unwrap();
+        writer.stop(deadline()).await;
+    })
+    .await;
+
+    let events = logs.events();
+    let warnings: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.message
+                == "audit writer refused a record because it is not running; register the audit component before components that record audit entries at startup, and record nothing after the writer stops"
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", logs.text());
+    assert_eq!(warnings[0].level, Level::Warn);
+    let repeats = events
+        .iter()
+        .filter(|event| {
+            event.message == "audit writer refused another record because it is not running"
+        })
+        .count();
+    assert_eq!(repeats, 1, "{}", logs.text());
+    let recoveries = events
+        .iter()
+        .filter(|event| {
+            event.message
+                == "audit writer accepted a record again after refusing records as not running"
+        })
+        .count();
+    assert_eq!(recoveries, 1, "{}", logs.text());
+    assert_eq!(writer.snapshot().writer.refused.not_running, 2);
+    assert_eq!(count(&db).await, 1);
+    db.close().await.unwrap();
+}

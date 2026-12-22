@@ -7,7 +7,7 @@ fn key(name: &str) -> Vec<u8> {
 #[test]
 fn records_keys_and_reports_containment() {
     let pending = BytePendingDeletes::default();
-    assert!(pending.is_empty());
+    assert!(pending.snapshot().is_empty());
     assert_eq!(pending.record(&[key("a"), key("b")]), super::Recorded::Kept);
     assert!(pending.contains(&key("a")));
     assert!(pending.contains(&key("b")));
@@ -56,7 +56,7 @@ fn past_the_cap_some_batch_key_is_evicted_and_the_loss_is_visible() {
     pending.record(&keys);
     assert_eq!(
         pending.record(&[key("newest")]),
-        super::Recorded::EvictedOldest
+        super::Recorded::Evicted(1)
     );
     assert!(pending.contains(&key("newest")));
     assert_eq!(pending.snapshot().keys().count(), BYTE_PENDING_DELETES_CAP);
@@ -68,6 +68,26 @@ fn past_the_cap_some_batch_key_is_evicted_and_the_loss_is_visible() {
         BYTE_PENDING_DELETES_CAP - 1,
         "exactly one batch key was evicted"
     );
+}
+
+/// A batch that pushes several keys past the bound reports every eviction, not just one.
+#[test]
+fn a_batch_evicts_and_counts_every_key_past_the_cap() {
+    let pending = BytePendingDeletes::default();
+    let keys: Vec<Vec<u8>> = (0..BYTE_PENDING_DELETES_CAP)
+        .map(|index| key(&index.to_string()))
+        .collect();
+    pending.record(&keys);
+    let extra: Vec<Vec<u8>> = (0..5).map(|index| key(&format!("extra:{index}"))).collect();
+    assert_eq!(pending.record(&extra), super::Recorded::Evicted(5));
+    assert_eq!(pending.snapshot().keys().count(), BYTE_PENDING_DELETES_CAP);
+    for index in 0..5 {
+        assert!(pending.contains(&key(&format!("extra:{index}"))));
+    }
+    let batch_survivors = (0..BYTE_PENDING_DELETES_CAP)
+        .filter(|index| pending.contains(&key(&index.to_string())))
+        .count();
+    assert_eq!(batch_survivors, BYTE_PENDING_DELETES_CAP - 5);
 }
 
 #[test]
@@ -82,7 +102,7 @@ fn a_rerecorded_key_is_not_the_oldest_even_when_first() {
     pending.record(&[key("0")]);
     assert_eq!(
         pending.record(&[key("newest")]),
-        super::Recorded::EvictedOldest
+        super::Recorded::Evicted(1)
     );
     assert!(pending.contains(&key("0")));
     assert!(pending.contains(&key("newest")));

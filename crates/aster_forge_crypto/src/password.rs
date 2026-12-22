@@ -379,8 +379,13 @@ fn password_hasher(work_factor: PasswordHashWorkFactor) -> Result<Argon2<'static
 
 /// Validates a stored verifier without running Argon2 or allocating its work memory.
 ///
+/// Forge-internal contract: used by `aster_forge_metrics` to validate the configured Basic auth
+/// `password_hash` at startup. This is not a product API; its shape may change without a
+/// CHANGELOG entry. Products validate stored hashes through `PasswordHashRuntime` in auth.
+///
 /// # Errors
 /// Returns an error for malformed, unsupported or over-budget password verifiers.
+#[doc(hidden)]
 pub fn validate_password_hash(hash: &str, limits: PasswordHashVerificationLimits) -> Result<()> {
     let parsed = PasswordHash::new(hash)
         .map_err(|error| CryptoError::MalformedPasswordHash(error.into()))?;

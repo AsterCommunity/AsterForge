@@ -2,6 +2,13 @@
 //! records, and the one reader, [`recovered`], that turns it back into records an operator
 //! replays with [`AuditLogStore::create_many`]. Writing the file without exposing it to other
 //! users of the host, and publishing it atomically, is `publish`.
+//!
+//! A process killed between the temporary file's sync and its rename to `audit-<uuid>.json`
+//! leaves a `.audit-<uuid>.tmp` file in the recovery directory (mode 0600 in an owner-only 0700
+//! directory). It is a crash leftover, not a published recovery file: delete it safely, or rename
+//! it to `audit-<uuid>.json` and pass it to [`recovered`] to replay its records (a partially
+//! written temporary file is refused as malformed). Nothing removes these files automatically:
+//! another writer may be publishing its own temporary file in the same directory.
 
 mod publish;
 
@@ -116,6 +123,11 @@ fn failure_class(failed: Lane, commit: CommitRisk) -> Option<String> {
 /// # Errors
 /// Returns filesystem, privacy validation, or serialization errors. No file is written when the
 /// writer has no unconfirmed records.
+///
+/// The file is published by syncing a `.audit-<uuid>.tmp` file and renaming it to
+/// `audit-<uuid>.json`. A process killed in between leaves the private `.tmp` file behind: it is
+/// safe to delete, or rename to `audit-<uuid>.json` and pass to [`recovered`] (a partial file is
+/// refused as malformed).
 pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Result<Option<PathBuf>> {
     let snapshot = writer.snapshot().writer;
     if snapshot.state != BufferedWriterState::Stopped {

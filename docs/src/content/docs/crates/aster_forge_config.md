@@ -171,7 +171,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(n
 - 等锁期间如果文件已被别的启动或运维补全，直接使用补全后的文件，即使它已变成只读或符号链接；只读、链接等写入前提只在本次确实要写时检查。
 - 没有缺失项时不改文件内容（权限见上）：不创建锁文件，只读挂载（如 Kubernetes ConfigMap）、符号链接和不可写目录都能正常启动。
 - Unix 上写入的文件和锁文件权限恰好为 `0600`，通过句柄显式设置，不受进程 umask 影响（原来是 `0644` 的文件写入后也变为 `0600`；过严的 umask 也不会让下次启动读不了文件）；Windows 上继承目录 ACL，应限制目录。
-- 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
+- 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；锁打开失败后重读文件时，change 自己的拒绝错误（例如生成密钥需要的 key 路径不是表）也会原样报告，不被锁错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
 - 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。给运维的说明放进调用方的 `aster_forge_logging::StartupNotes`（只有 key 和文件，从不含值）：INFO 是创建了文件（`created <file> with the default configuration`）、每个生成的 key（`generated auth.mfa_secret_key and saved it in <file>`）、收紧了权限；WARN 是权限改不了、使用前目录 fsync 失败。`Logging::init` 必须接收这个收集器，装好 subscriber 后按级别输出，所以调用方忘不掉；没到达日志的说明在收集器 drop 时打印到 stderr。返回的 `GeneratedSecretsReport` 只剩调用方真正要用的：`content()`（要加载的内容）、`created()`、`written()`。
 - 错误类型是 `GeneratedSecretsError`：`Template(TemplateError)`，以及 `File(ConfigFileError)`。上面的写入规则属于 `file::write` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
@@ -412,9 +412,9 @@ registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `Co
 **写入只收 registry 造的值**（#522）：`normalize_value` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`storage_value` 和 `value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。`upsert` / `upsert_in` 只收 `StorageValue`（`SystemConfigUpsert.value` 持有它，测试 helper 可以直接返回一个 upsert）。`ensure_system_value_if_missing(key, value)` 和 `rewrite_value_in` 的闭包给的是存储字符串，但由 store 用自己的 registry 在自己的事务里检查（#613），拒绝时返回 `SystemConfigStoreError::RefusedValue`，什么都不写。任何一条写入路径上超过 65 535 字节的值在三个后端上都返回 `SystemConfigStoreError::ValueTooLarge`，什么都不写（见下文“值的上限”）。所以已注册设置不经写入检查的保存编译不过，设置类型拒绝的值进不了表，下次启动也不会因为写入路径存下的值而拒绝启动。
 
 - **秘密**：以密封形式存的设置用 `SealedSecret` 类型（`SettingValue::SEALED`）：要么未设置（空文本），要么是格式正确的 secret envelope（`aster_forge_crypto::SecretEnvelope`），明文会被写入检查拒绝（`InvalidTypedValue`）。这样的定义自动是 sensitive，请求路径（`value_to_storage_for_key`）直接拒绝它（`ConfigCoreError::SealedSetting`）。产品先按自己的规则检查明文、密封（`SecretSealer::seal`），再把信封交给 `normalize_value`。
-- **lookup**：在写入的那个事务里读 lookup 再检查：dependency validator 当下就读它，留着以后再写的 `CheckedValue` 带的是旧数据上的判断。请求路径用运行时快照（`SyncRuntimeConfig`）。启动播种（`ensure_system_value_if_missing`）和修复（`rewrite_value_in`）由 store 自己在事务里检查：设置有 dependency validator 时读同一事务里的已存行，没有时什么都不读，所以产品不用为了一个种子值先 `list_all()` 全表。修复时其他还没修复的行读出来仍是旧格式：被别的设置的 validator 依赖的设置先修。
+- **lookup**：`normalize_value` 的 dependency validator 只是对调用方 lookup 的提前检查：请求路径用运行时快照（`SyncRuntimeConfig`），别的写者可能已经改了 validator 读过的行。所以 `upsert` / `upsert_in` 对带 dependency validator 的已注册 key 先锁共享依赖锁行（`aster_forge_system_config_lock`，首次使用自动建行，事务结束自动释放），再锁目标行并由 store 用同一 registry 对写入事务里的行重验一次（`SystemConfigStoreError::RefusedValue`，拒绝时调用方回滚事务）：陈旧快照的通过结论进不了库，两个都带 dependency validator 的 key 并发写也在同一把依赖锁上串行化，后提交者读到先提交者的行后拒绝非法组合。**跨键规则必须声明在每一个可能使组合失效的 key 上**：没有自己 validator 的 key 不取依赖锁，变化时也不会重验依赖它的 key（例如 A 的 validator 读 B，则 B 也要声明呼应 A 的 validator，否则改 B 不会触发任何检查）。启动播种（`ensure_system_value_if_missing`）和修复（`rewrite_value_in`）同样在 store 自己的事务里检查：设置有 dependency validator 时读同一事务里的已存行，没有时什么都不读，所以产品不用为了一个种子值先 `list_all()` 全表。修复时其他还没修复的行读出来仍是旧格式：被别的设置的 validator 依赖的设置先修。
 
-校验和转换不执行数据库写入、审计、快照更新或通知。以密封形式存的配置由产品先检查明文、密封，再把信封交给 `normalize_value` 检查；不要把明文交给只接受信封的设置类型。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
+校验和转换不执行数据库写入、审计、快照更新或通知。以密封形式存的配置由产品先检查明文、密封，再把信封交给 `normalize_value` 检查；不要把明文交给只接受信封的设置类型。跨字段规则读取秘密时，产品提供能按规则解码的 lookup。
 
 ## 默认值 seed
 
@@ -486,7 +486,7 @@ API 迁移：原 `ConfigRegistry::validate_value()` 后来改名 `validate_value
 
 ## 系统配置表
 
-`aster_forge_system_config` 归这个 crate（RFC 0001 第 3 阶段，#172）：entity 是 crate 私有的，产品只通过 `SystemConfigStore` 读写，记录类型是 `SystemConfigEntry`。
+`aster_forge_system_config` 归这个 crate（RFC 0001 第 3 阶段，#172）：entity 是 crate 私有的，产品只通过 `SystemConfigStore` 读写，记录类型是 `SystemConfigEntry`。`aster_forge_system_config_lock` 是它的附属单行锁表（依赖校验器写入的跨事务串行化，同属 config 迁移集合）。
 
 | 列 | 说明 |
 | --- | --- |
@@ -504,7 +504,7 @@ API 迁移：原 `ConfigRegistry::validate_value()` 后来改名 `validate_value
 
 ### 启动
 
-运行迁移的组件开 `migrations`，把 `aster_forge_config::system::migrations()`（领域 `com.astercosm.forge.config`，条目 `com.astercosm.forge.config/m20261204_000001_system_config`）extend 进 `ForgeMigrations`；只读写的组件开 `store`，用 `SchemaPreflight::new(&db, clock.clone()).require::<SystemConfigStore>()` 拿到同样的 `ForgeReady`。store 在启动时构造一次，之后 clone（clone 共享连接池）：
+运行迁移的组件开 `migrations`，把 `aster_forge_config::system::migrations()`（领域 `com.astercosm.forge.config`，条目 `com.astercosm.forge.config/m20261204_000001_system_config`、`com.astercosm.forge.config/m20261223_000001_system_config_lock`）extend 进 `ForgeMigrations`；只读写的组件开 `store`，用 `SchemaPreflight::new(&db, clock.clone()).require::<SystemConfigStore>()` 拿到同样的 `ForgeReady`。store 在启动时构造一次，之后 clone（clone 共享连接池）：
 
 ```rust
 use aster_forge_config::system::{SystemConfigStore, SystemConfigStoreConfig};
@@ -897,7 +897,7 @@ reload 通知只带信号，不携带配置值。产品在写入提交之后通�
 config_sync.publish_reload(["site_name"]).await?;
 ```
 
-消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。
+消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。`ConfigReloadMessage::decode` 在解析前拒绝超过 `MAX_RELOAD_MESSAGE_BYTES`（1 MiB）的 payload，返回 `ConfigCoreError::ReloadMessageTooLarge { max_bytes }`，不解码也不回显内容；合法消息的 key 是 registry 里的短 key，远小于上限。Redis 订阅对任何 decode 失败（包括超限）记一条 WARN 并跳过，订阅继续。
 
 订阅只在本 crate 内读（#613）：`ConfigNotification::recv` 和 `ConfigSyncRuntime::notifier()` 是 crate 私有的，读通知的只有 `ConfigSyncRuntime::reload_subscription`（带 check 和 reconcile，#455），产品写不出自己的 reload 循环。`ConfigChangeNotifier::subscribe` 留在 trait 上（产品的测试替身要实现它），但它返回的 `ConfigNotification` 在 crate 外读不了。测试要看一次写入发布了什么，用 `InMemoryConfigNotifier::published()`（feature `test-support`）：返回 `PublishedReloads`，`next().await` 等下一条，`try_next()` 只取已发布的。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
 
@@ -961,7 +961,7 @@ Forge 不感知产品环境变量名。两种写法都经 `RedisConfigChangeNoti
 2. transport 流报错或结束（例如 Redis 连接被重置）。
 3. 本地广播通道 lag：接收方处理跟不上、堆积事件超过通道容量被丢弃。
 
-退避参数：250ms 起始、30s 上限、50%-100% 抖动；订阅稳定运行 30s 后失败计数重置。supervisor 只在 shutdown cancellation 时退出——单次 reload 失败、reconcile 失败、广播 lag、Redis 抖动都不会杀死 worker，避免一次故障让跨进程配置同步永久瘫痪。
+退避参数：250ms 起始、30s 上限、50%-100% 抖动；订阅稳定运行 30s 后失败计数重置。events 订阅 supervisor 只在 shutdown cancellation 时退出——单次 reload 失败、reconcile 失败、广播 lag、Redis 抖动都不会杀死 worker，避免一次故障让跨进程配置同步永久瘫痪。如果这个 supervisor 在 shutdown 前意外结束，或它发 update 的通道提前关闭，`ConfigReloadSubscription::run` 记一条 WARN（重复 DEBUG，恢复 INFO），按同一套有界抖动退避用同一个 notifier source 重启监督任务，reload 与周期检查在重启前后继续运行，不会静默停在旧配置上（#506）。
 
 订阅在每次订阅成功后调用一次 `reconcile`，因此启动竞态和 Pub/Sub 断线期间丢失的通知（包括 lag 丢弃的事件）都由权威数据库全量加载补齐。Redis Pub/Sub 不重放历史消息；reconcile 是最终状态修复机制。
 
@@ -1058,6 +1058,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbConfigProblem`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
 - `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是传输层自己的 typed 错误（#307）：`ChannelClosed`（内存 notifier 的 broadcast 通道关闭）与 `ChannelLagged { skipped }`（订阅者落后、丢了 `skipped` 条通知）各有固定文本，或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::ChannelClosed.into()`。
 - `Json(JsonCodecError)` 通常是 validation error，除非发生在内部序列化路径。serde_json 的原文可能引用输入，所以 source 是脱敏的 `aster_forge_utils::json::JsonCodecError`：只显示方向、类别和行列号，原文只能经 `serde_error()` 取，不要记日志。
+- `ReloadMessageTooLarge { max_bytes }`：reload payload 超过 `MAX_RELOAD_MESSAGE_BYTES`（1 MiB），解析前就拒绝；`Display` 只含上限，不含 payload。Redis 订阅把它当普通 decode 失败 WARN 并跳过。
 
 不要把 Forge 的错误类型直接暴露成产品公开 API contract。
 

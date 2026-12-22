@@ -514,3 +514,39 @@ async fn normalized_string_limiter_trims_and_lowercases_keys() {
     assert!(limiter.check("other@example.com").await.is_none());
     assert!(limiter.check(" admin@example.com ").await.is_some());
 }
+
+/// Key normalization folds ASCII case only (`to_ascii_lowercase`): non-ASCII case variants get
+/// their own buckets, which is why products canonicalize identities at their identity layer.
+#[tokio::test]
+async fn normalized_string_limiter_folds_ascii_case_only() {
+    let limiter = NormalizedStringRateLimiter::new(
+        crate::rate_limit::RateLimitEnforcement::Enforced,
+        &memory_limiter(),
+        test_tier(
+            aster_forge_cache::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+        ),
+    );
+
+    assert!(limiter.check("Admin@Example.com").await.is_none());
+    assert!(
+        limiter.check("admin@example.com").await.is_some(),
+        "ASCII case folds to one bucket"
+    );
+    for variant in ["\u{FF21}dmin@example.com", "\u{130}dmin@example.com"] {
+        assert!(
+            limiter.check(variant).await.is_none(),
+            "{variant:?} is a distinct bucket"
+        );
+    }
+    // U+212A (Kelvin sign) folds to ASCII `k` under Unicode lowercasing; ASCII-only keeps it apart.
+    assert!(limiter.check("Key").await.is_none());
+    assert!(
+        limiter.check("\u{212A}ey").await.is_none(),
+        "Unicode lowercase would fold this into the `key` bucket"
+    );
+    assert!(limiter.check("ADMIN@example.com").await.is_some());
+}

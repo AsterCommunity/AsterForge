@@ -691,7 +691,10 @@ async fn stored_lease(db: &DatabaseConnection) -> StoredLease {
 #[path = "runtime_lease_table/stored_values.rs"]
 mod stored_values;
 
-use stored_values::{acquisitions_run_the_fewest_statements, stored_timestamps_equal_a_fresh_read};
+use stored_values::{
+    acquisitions_run_the_fewest_statements, stored_timestamps_equal_a_fresh_read,
+    zero_ttl_is_immediately_takeoverable,
+};
 
 // --- Test-support read -----------------------------------------------------------------------------
 
@@ -743,6 +746,7 @@ async fn contract(backend: Backend) {
     current_holder_follows_expiry_takeover_and_release(backend).await;
     find_reads_the_row_as_stored(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;
+    zero_ttl_is_immediately_takeoverable(backend).await;
     acquisitions_run_the_fewest_statements(backend).await;
     first_acquisitions_racing_have_one_winner(backend).await;
     a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;

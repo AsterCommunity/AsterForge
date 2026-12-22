@@ -241,6 +241,13 @@ impl MfaStore {
 /// offered, or for
 /// a new session (no code was mailed for a sign-in that has no pending row yet), rejected after
 /// the attempt.
+///
+/// The code is consumed (a conditional update writing `ConsumedAt`) before its target and
+/// binding are checked against this pending sign-in: the token row carries one code per account
+/// and purpose, so with two pending sign-ins at once another request can consume a code that
+/// was mailed for this one and then fail the binding check; both retry after a resend. The code
+/// only reaches the account owner, so this is a residual availability edge, not a security hole
+/// (O41, A07-N3).
 async fn check_email_code<P: SignInPurpose>(
     pending: &mut PendingSignIn<'_, Mfa, P>,
     budget: &SecondFactorBudget,

@@ -22,6 +22,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Provider kind and protocol wire and DB string values are compatibility contracts. Adding a connector requires checking its feature, descriptor, registry entry, and round-trip behavior together.
 - The default registry exposes only connectors enabled by features. Consumer code injects a product-specific User-Agent.
 - Shared errors must remain classifiable. Do not include access tokens, client secrets, raw callbacks, or sensitive provider responses in Display output or logs.
+- `microsoft.rs` reads the Microsoft-specific claims (`tid`, `idp`, `acct`, `xms_edov`) from `JsonWebToken`'s `Display` (`{signing_input}.{signature}` in openidconnect 4.1) and parses the second segment as JSON. That is an internal-shape dependency (A07-N2): on every `openidconnect` upgrade, re-check its `JsonWebToken` `Display`/`serialize` shape and run the Microsoft tests (`a_token_reports_the_tenant_that_issued_it`, `only_a_member_with_a_verified_domain_vouches`, `a_trusted_tenant_vouches_only_for_its_own_tokens`). If the shape changes, `tenant` and `domain_owner_verified` silently become `None` (fail closed: trusted-tenant authority stops); update `verified_payload` and record the upgrade in the CHANGELOG.
 
 ## Validation
 

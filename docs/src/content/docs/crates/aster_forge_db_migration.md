@@ -130,7 +130,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 
 ### 产品规则
 
-1. 启动、迁移命令和测试统一调用 `run_product_migrations::<Migrator>(&db, forge, &options, clock.clone())`，它在同一个跨进程 migration 锁内依次：判定 Forge 历史（unknown 时在任何改动之前失败）→ 按领域顺序（被依赖的领域在前）运行扩展进来的 Forge 条目 → 运行产品 Migrator → 校验 Forge 历史（锁内，看到的正是这次运行留下的状态）→ 提交、释放锁 → 在 `db` 上校验每个扩展领域声明的每张表、每一列（所有缺口一次报出；校验后才有缺口同样是启动失败，MySQL 的 DDL 本来就逐条自动提交）→ 返回属于 `db` 这个池的 `ForgeReady`。每个错误都点名失败的步骤。日志（#294）：整个调用在 INFO span `migrations`（`backend`、`namespace`）里，两个 migrator 各在 INFO span `migrator`（`migrator` = `forge`/`product`、`pending`）里，所以 sea-orm-migration 自己的两条 "Applying all pending migrations" 能分清；只有确实应用了 Forge 条目时才记 INFO "forge migrations applied"，没有待执行迁移的启动不记任何 Forge INFO。锁在 DEBUG span `migration_lock` 里：第一次尝试发现锁被别的实例持有时记一次 INFO "waiting for the migration lock held by another instance"，拿到锁时记 DEBUG（`waited_ms`）；`SQLite` 没有立即失败的尝试，`BEGIN IMMEDIATE` 超过 100 ms 还没返回就算在等。每个 Forge 条目在 DEBUG span `forge_migration`（`migration`、`domain`）里；旧表导入成功或丢弃记 INFO，没有旧表记 DEBUG。它从不修表，不在迁移条目之外建表或改表，也不碰产品自己的表。不直接调用 `Migrator::up`。
+1. 启动、迁移命令和测试统一调用 `run_product_migrations::<Migrator>(&db, forge, &options, clock.clone())`，它在同一个跨进程 migration 锁内依次：判定 Forge 历史（unknown 时在任何改动之前失败）→ 按领域顺序（被依赖的领域在前）运行扩展进来的 Forge 条目 → 运行产品 Migrator → 校验 Forge 历史（锁内，看到的正是这次运行留下的状态）→ 提交、释放锁 → 在 `db` 上校验每个扩展领域声明的每张表、每一列（所有缺口一次报出；校验后才有缺口同样是启动失败，MySQL 的 DDL 本来就逐条自动提交）→ 返回属于 `db` 这个池的 `ForgeReady`。每个错误都点名失败的步骤。日志（#294）：整个调用在 INFO span `migrations`（`backend`、`namespace`）里，两个 migrator 各在 INFO span `migrator`（`migrator` = `forge`/`product`、`pending`）里，所以 sea-orm-migration 自己的两条 "Applying all pending migrations" 能分清；只有确实应用了 Forge 条目时才记 INFO "forge migrations applied"，没有待执行迁移的启动不记任何 Forge INFO。锁在 DEBUG span `migration_lock` 里：第一次尝试发现锁被别的写入者持有时记一次 INFO "waiting for the migration lock held by another instance or another writer in this process"（SQLite 的写锁也可能被本进程另一个写入者持有），拿到锁时记 DEBUG（`waited_ms`）；`SQLite` 没有立即失败的尝试，`BEGIN IMMEDIATE` 超过 100 ms 还没返回就算在等。每个 Forge 条目在 DEBUG span `forge_migration`（`migration`、`domain`）里；旧表导入成功或丢弃记 INFO，没有旧表记 DEBUG。它从不修表，不在迁移条目之外建表或改表，也不碰产品自己的表。不直接调用 `Migrator::up`。
 2. Forge 先于产品运行，所以产品 migration 可以依赖 Forge 表已经存在，但只能通过 Forge 的 facade（store）和导入 helper（`legacy::LegacyImport`）使用它们：不对它们做 DDL、不直接写入，也不建指向它们的外键；唯一的例外是领域公开的键（RFC 0001 2026-12-08 修订），用 `ON DELETE RESTRICT`。
 3. 产品保留原有的锁 namespace（以及 PostgreSQL advisory key）。它是部署契约，换成 `run_product_migrations` 时原样传入 `MigrationLockOptions`。
 4. 扩展过的领域一旦运行就保持扩展。去掉后历史里会出现本次构建不认识的条目，启动时按“unknown”拒绝。
@@ -217,7 +217,7 @@ fn refusals<'a>(
 - `Assembly(ForgeMigrationsAssemblyError)`：集合组装错误（`DuplicateDomain`、`InvalidEntryName`、`DuplicateEntry`），在访问数据库之前返回。
 - `UnknownHistory(UnknownForgeMigrations { unknown })`：见上表。
 - `History(DriverError)`：读取历史失败。
-- `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（PostgreSQL 的 advisory lock 轮询与 MySQL 的 `GET_LOCK` 都等满 `lock_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。
+- `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（PostgreSQL 的 advisory lock 轮询与 MySQL 的 `GET_LOCK` 都等满 `lock_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。提交失败走 `aster_forge_db::transaction::commit` 的分类：`CommitRolledBack` 已确认没有提交；`CommitOutcomeUnknown` 表示 COMMIT 失败但没有证据证明服务端回滚（例如 COMMIT 时连接断开），迁移可能已经生效，错误文案要求重启后以迁移历史为准再决定是否重跑。
 - `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::without_postgres_transaction()` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
 - `Schema(SchemaCheckError)`：表结构校验发现缺口（例如迁移后被手工删掉的列），或读不了 catalog。
 - `UnknownUpgradeFloor(UpgradeFloor)` / `BelowUpgradeFloor(UpgradeFloor)`：见产品规则 6。
@@ -600,7 +600,9 @@ SQLite 有 FTS5 和它的 `trigram` 分词器（3.34.0 起），缺了就在执�
 | `Timeout` | 另一个实例在整个等待时间内持有迁移锁 |
 | `NotHeld` | MySQL `RELEASE_LOCK` 发现锁不属于迁移会话 |
 | `UnexpectedResult { step }` | 锁查询没有返回行、返回 `NULL` 或类型不对 |
-| `Database(DriverError)` | 连接锁会话、锁语句、开启或提交迁移事务失败 |
+| `Database(DriverError)` | 连接锁会话、锁语句、开启迁移事务失败 |
+| `CommitRolledBack(DbError)` | 提交迁移事务失败，且已确认没有提交（死锁、序列化失败、PostgreSQL/SQLite 在 COMMIT 检查的完整性约束、PostgreSQL 探测到事务已中止或 COMMIT 从未发出） |
+| `CommitOutcomeUnknown(DbError)` | 提交迁移事务失败且没有证据证明服务端回滚，迁移可能已经生效；重启后以迁移历史为准再决定是否重跑 |
 | `Migration(DriverError)` | callback 失败；`driver()` 是 callback 原样返回的 `DbErr` |
 
 Callback 失败时回滚失败只记日志，返回的仍是 callback 的错误。Callback 与 MySQL lock release 同时失败时返回 callback 的错误，release 失败记 warn 日志；随后关闭专用会话会释放锁。这些错误由产品启动边界映射成产品日志或退出错误，不使用文本匹配。

@@ -29,6 +29,9 @@ const PANIC_TEXT: &str = "the task panicked";
 /// The shortest interval a scheduled task runs at: a zero interval from a configuration mistake
 /// would claim the firing again at once, on every instance's store.
 pub(crate) const MIN_SCHEDULED_INTERVAL: Duration = Duration::from_secs(1);
+/// The shortest scheduled task claim TTL a leased group accepts: a shorter one expires before
+/// the renewal loop's first tick, and a zero one never claims at all.
+pub(crate) const MIN_SCHEDULED_CLAIM_TTL: Duration = Duration::from_secs(1);
 /// The longest interval a scheduled task runs at: a year, far below what the store can add to
 /// its reading before `next_run_at` passes the latest storable time.
 pub(crate) const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_hours(366 * 24);
@@ -73,11 +76,15 @@ impl<Store, Interval: Fn() -> Duration, Run> ScheduledPeriodicTask<Store, Interv
 /// before completion are recovered by claim expiry.
 ///
 /// While the task body runs, a renewal loop extends the claim at
-/// [`scheduled_claim_renew_interval`] ticks, so a task that outlives `claim_ttl` is not reclaimed
-/// and executed twice by another runtime. Renewal failures never abort the task body: a lost
-/// claim only stops the renewal loop, and completion still guards on ownership. The runtime's
-/// cancellation (a shutdown, a lost lease) does: the body is dropped at its next await and the
-/// claim released, so the firing runs again on the next leader.
+/// [`scheduled_claim_renew_interval`] ticks. A successful renewal moves the claim's expiry to
+/// its own reading plus `claim_ttl`; after two consecutive failed renewals the next tick falls
+/// at the original expiry (or later, since a missed tick is delayed rather than burst), so
+/// another runtime can reclaim the firing and run the body beside this one until the old body
+/// ends. The completion fence keeps a single recorded outcome: the old body's completion is
+/// [`FencedWrite::Fenced`] and writes nothing. Renewal failures never abort the task body: a
+/// lost claim only stops the renewal loop, and completion still guards on ownership. The
+/// runtime's cancellation (a shutdown, a lost lease) does: the body is dropped at its next await
+/// and the claim released, so the firing runs again on the next leader.
 pub(crate) async fn run_scheduled_periodic_task<Store, Interval, Run, RunFut>(
     task: ScheduledPeriodicTask<Store, Interval, Run>,
 ) where
@@ -130,11 +137,13 @@ pub(crate) async fn run_scheduled_periodic_task<Store, Interval, Run, RunFut>(
     }
 }
 
-/// Derives the claim renewal tick from the claim TTL.
+/// Derives the claim renewal tick from the claim TTL: one third.
 ///
-/// Renewing three times per TTL window means two consecutive missed ticks still
-/// leave one renewal before expiry. The floor keeps `tokio::time::interval`
-/// away from a zero period for pathological TTLs.
+/// Ticks fall at `TTL/3`, `2·TTL/3` and `TTL`. A successful renewal moves the claim's expiry to
+/// its own reading plus `TTL`, so the claim normally stays renewed; after two consecutive failed
+/// renewals, however, the third tick falls at the original expiry, where a takeover can race it
+/// (a delayed tick shifts later under [`tokio::time::MissedTickBehavior::Delay`], never earlier).
+/// The floor keeps `tokio::time::interval` away from a zero period for pathological TTLs.
 #[must_use]
 #[expect(
     clippy::arithmetic_side_effects,

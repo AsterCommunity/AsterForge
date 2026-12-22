@@ -263,7 +263,7 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
                     username: Some("user".into()),
                     password: None,
                 },
-                pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+                pool_size: aster_forge_db::DatabaseConfigInput::default().pool_size,
                 retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
             },
             "must not include userinfo",

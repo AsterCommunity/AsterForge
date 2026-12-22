@@ -20,6 +20,7 @@ fn rounds(drain_max_rounds: usize) -> MailOutboxDispatchConfig {
         drain_max_rounds,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
     )
+    .expect("valid dispatch config")
 }
 
 /// A pass that claimed `claimed` rows, with every other counter set from it so a sum shows each.
@@ -85,10 +86,7 @@ async fn the_drain_stops_at_drain_max_rounds() {
     let (result, passes) = drain(3, vec![Ok(pass(1)), Ok(pass(0))]).await;
     assert_eq!(passes, 2);
     assert_eq!(result.expect("drain"), pass(1));
-    // No rounds: no pass at all.
-    let (result, passes) = drain(0, Vec::new()).await;
-    assert_eq!(passes, 0);
-    assert_eq!(result.expect("drain"), DispatchStats::default());
+    // Zero rounds is refused when the config is built, so a drain never runs no pass at all.
 }
 
 #[tokio::test]

@@ -20,8 +20,8 @@
 
 use crate::accounts::AccountStoreError;
 use crate::flows::{AccountFlows, AccountHooks, FlowError};
+use crate::sessions::HeldSession;
 use crate::stage::{Identity, Provider};
-use crate::{AuthTxn, Precedes};
 use aster_forge_db::DbError;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::TransactionRef;
@@ -163,32 +163,56 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     }
 
     /// Deletes the product's provider `provider` and every identity linked through it, in the
-    /// product's transaction, taken as the product holds it: the product's row first
-    /// ([`ExternalHooks::delete_provider_row_in`]), then the identities, the order a sign-in
-    /// through the provider takes them. A sign-in that held the row finished first and its
-    /// identity goes too; a later one finds the provider gone. So no identity survives to bind
-    /// its subject to an old account through a provider created again with the same id. Answers
-    /// whether the product had the row; the identities go either way.
+    /// product's transaction, under the account and live session `held` locks: the product locked
+    /// both with `AccountStore::lock_session` (with the recency its route asks for), and Forge
+    /// moves to the provider and identity stages itself. It takes a [`HeldSession`] like
+    /// [`Self::unlink_in`]: a bare `Held` or `AuthTxn` does not compile.
+    ///
+    /// ```compile_fail,E0308
+    /// use aster_forge_auth::AuthTxn;
+    /// use aster_forge_auth::external::sign_in::{ExternalFlows, ExternalHooks};
+    /// use aster_forge_auth::stage::{NoAccount, Open};
+    ///
+    /// fn call<H: ExternalHooks>(flows: &ExternalFlows<H>, auth: AuthTxn<'_, Open, NoAccount>) {
+    ///     let _ = flows.delete_provider_in(auth, todo!());
+    /// }
+    /// ```
+    ///
+    /// ```
+    /// use aster_forge_auth::external::sign_in::{ExternalFlows, ExternalHooks};
+    /// use aster_forge_auth::sessions::HeldSession;
+    ///
+    /// fn call<H: ExternalHooks>(flows: &ExternalFlows<H>, held: HeldSession<'_>) {
+    ///     let _ = flows.delete_provider_in(held, todo!());
+    /// }
+    /// ```
+    ///
+    /// The product's row goes first ([`ExternalHooks::delete_provider_row_in`]), then the
+    /// identities, the order a sign-in through the provider takes them. A sign-in that held the
+    /// row finished first and its identity goes too; a later one finds the provider gone. So no
+    /// identity survives to bind its subject to an old account through a provider created again
+    /// with the same id. Answers whether the product had the row; the identities go either way.
     ///
     /// # Errors
     ///
     /// [`ExternalFlowError::Hook`] and [`ExternalFlowError::Store`]; return them from the
     /// callback.
-    pub async fn delete_provider_in<S: Precedes<Provider>, A: crate::stage::Holder>(
+    pub async fn delete_provider_in(
         &self,
-        auth: AuthTxn<'_, S, A>,
+        held: HeldSession<'_>,
         provider: ProviderId,
     ) -> Result<bool, ExternalFlowError<H::Error>> {
-        let auth = auth.advance::<Provider>();
+        let held = held.into_held().advance::<Provider>();
         let found = self
             .accounts
             .hooks()
-            .delete_provider_row_in(auth.transaction(), provider)
+            .delete_provider_row_in(held.auth().transaction(), provider)
             .await
             .map_err(ExternalFlowError::Hook)?;
+        let identities = held.advance::<Identity>().into_auth();
         self.stores
             .identities
-            .delete_for_provider_in(&auth.advance::<Identity>(), provider)
+            .delete_for_provider_in(&identities, provider)
             .await?;
         Ok(found)
     }

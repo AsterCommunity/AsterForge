@@ -5,7 +5,7 @@ use super::{
     run_transaction,
 };
 use crate::DbError;
-use aster_forge_logging::Instrument;
+use aster_forge_logging::{FailureEdge, FailureRun, Instrument, Recovery};
 use std::panic::Location;
 use std::{future::Future, ops::AsyncFnOnce};
 
@@ -97,6 +97,12 @@ where
     .instrument(span)
 }
 
+/// Failure runs of effects dropped without being applied, and while being applied. Both are
+/// edge-triggered across the process: the first incident of a run logs WARN, repeats log DEBUG,
+/// and the next effects boundary that completes ends the run (INFO).
+pub(super) static DROPPED_EFFECTS_BEFORE_END: FailureEdge = FailureEdge::new();
+pub(super) static DROPPED_EFFECTS_WHILE_APPLYING: FailureEdge = FailureEdge::new();
+
 /// Logs when recorded effects are dropped without being applied.
 pub(super) struct PendingEffects {
     outcome: Option<TransactionOutcome>,
@@ -124,7 +130,18 @@ impl PendingEffects {
     }
 
     pub(super) fn done(&mut self) {
+        if self.done {
+            return;
+        }
         self.done = true;
+        if DROPPED_EFFECTS_BEFORE_END.recovered() == Recovery::RunEnded {
+            aster_forge_logging::info!("transaction effects completed after a dropped transaction");
+        }
+        if DROPPED_EFFECTS_WHILE_APPLYING.recovered() == Recovery::RunEnded {
+            aster_forge_logging::info!(
+                "transaction effects finished applying after a dropped effects run"
+            );
+        }
     }
 }
 
@@ -134,16 +151,30 @@ impl Drop for PendingEffects {
             return;
         }
         match self.outcome {
-            None => aster_forge_logging::warn!(
-                outcome = "dropped_outcome_unknown",
-                "transaction effects dropped before the transaction ended; \
-                 the commit outcome is unknown and the effects were not applied"
-            ),
-            Some(outcome) => aster_forge_logging::warn!(
-                outcome = outcome.as_str(),
-                "transaction effects dropped while being applied; \
-                 some effects may not have run"
-            ),
+            None => match DROPPED_EFFECTS_BEFORE_END.failed() {
+                FailureRun::Started => aster_forge_logging::warn!(
+                    outcome = "dropped_outcome_unknown",
+                    "transaction effects dropped before the transaction ended; \
+                     the commit outcome is unknown and the effects were not applied"
+                ),
+                FailureRun::Continued => aster_forge_logging::debug!(
+                    outcome = "dropped_outcome_unknown",
+                    "transaction effects dropped before the transaction ended; \
+                     the commit outcome is unknown and the effects were not applied"
+                ),
+            },
+            Some(outcome) => match DROPPED_EFFECTS_WHILE_APPLYING.failed() {
+                FailureRun::Started => aster_forge_logging::warn!(
+                    outcome = outcome.as_str(),
+                    "transaction effects dropped while being applied; \
+                     some effects may not have run"
+                ),
+                FailureRun::Continued => aster_forge_logging::debug!(
+                    outcome = outcome.as_str(),
+                    "transaction effects dropped while being applied; \
+                     some effects may not have run"
+                ),
+            },
         }
     }
 }

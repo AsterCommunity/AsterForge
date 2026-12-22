@@ -615,12 +615,23 @@ impl<R: 'static> ConfigRegistry<R> {
     /// only an envelope: the product checks the plaintext by its own rules, seals it, and passes
     /// the envelope here.
     ///
-    /// Check against a lookup read in the transaction that writes the value: the dependency
-    /// validators read it now, and a `CheckedValue` kept and written later carries a decision
-    /// made on older rows. A request uses the runtime snapshot; startup seeding and repair pass a
-    /// lookup over the stored rows: `SyncConfigSnapshot::from_configs` of
-    /// `SystemConfigStore::list_all_in` in the same transaction.
+    /// The dependency check here is an early check against the caller-supplied lookup: a request
+    /// passes the runtime snapshot, so another transaction may change a row the validator read
+    /// between this check and the write. It stays the fast refusal for non-writing callers and
+    /// the normal case, but it is not the last word for a write: [`SystemConfigStore`] locks the
+    /// row and re-validates any key that has a dependency validator against the rows of the
+    /// writing transaction under the shared dependency lock, so a stale snapshot cannot pass
+    /// the re-check and concurrent writes to validated keys serialize on `SQLite`,
+    /// `PostgreSQL` or `MySQL`. A cross-key rule must be declared on every key whose change can
+    /// invalidate the combination: a key without its own validator takes no dependency lock and
+    /// does not re-check the keys that depend on it. Single-value seeding (`ensure_system_value_if_missing`)
+    /// and repair (`rewrite_value_in`) likewise check in the store's transaction over the stored
+    /// rows (`SyncConfigSnapshot::from_configs` of `SystemConfigStore::list_all_in`); default
+    /// seeding (`ensure_defaults`) inserts or repairs registry defaults without a dependency
+    /// re-validation against existing stored values.
     /// This method has no persistence, snapshot, audit, or notification side effects.
+    ///
+    /// [`SystemConfigStore`]: crate::system::SystemConfigStore
     ///
     /// # Errors
     ///

@@ -61,8 +61,8 @@
 //!   it fails, and the configuration is still used: on a read-only mount no rename can be pending,
 //!   and the file was made durable or refused by its writer.
 //! - When the lock file cannot be created (an unwritable directory) and the configuration itself
-//!   would also refuse the write (read-only, a link), the configuration's error is reported, not
-//!   the lock's.
+//!   would also refuse the write (read-only, a link, a change that refuses the re-read file), the
+//!   configuration's or change's error is reported, not the lock's.
 //! - Values never reach logs or errors.
 
 use std::fs::{File, OpenOptions};
@@ -486,8 +486,9 @@ fn is_temporary_suffix(suffix: &[u8]) -> bool {
 
 /// The lock file could not be opened (typically: the directory is not writable). If the
 /// configuration itself would refuse the write, report that instead, so a read-only file is named
-/// as such; a file completed by another start meanwhile is not refused here (the lock error
-/// stands).
+/// as such, the change's own refusal of the re-read file (such as a key path the change needs as a
+/// table) is returned rather than swallowed, and a file completed by another start meanwhile or a
+/// re-read that fails keeps the lock error.
 fn classify_lock_failure<R: Rewrite>(
     path: &Path,
     change: &R,
@@ -498,7 +499,8 @@ fn classify_lock_failure<R: Rewrite>(
         .map(|document| change.needed(document.as_ref(), path));
     match still_needed {
         Ok(Ok(true)) => check_writable(path).err().unwrap_or(lock_error).into(),
-        _ => lock_error.into(),
+        Ok(Err(error)) => error,
+        Ok(Ok(false)) | Err(_) => lock_error.into(),
     }
 }
 

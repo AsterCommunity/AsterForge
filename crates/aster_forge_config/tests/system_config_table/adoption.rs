@@ -259,9 +259,12 @@ fn config_set() -> aster_forge_db_migration::ForgeMigrations {
         .extend(aster_forge_config::system::migrations())
 }
 
-/// The recorded name of the config entry.
+/// The recorded names of the config entries.
 fn forge_entry_names() -> Vec<String> {
-    vec!["com.astercosm.forge.config/m20261204_000001_system_config".to_owned()]
+    vec![
+        "com.astercosm.forge.config/m20261204_000001_system_config".to_owned(),
+        "com.astercosm.forge.config/m20261223_000001_system_config_lock".to_owned(),
+    ]
 }
 
 fn names<M: MigratorTrait>() -> Vec<String> {

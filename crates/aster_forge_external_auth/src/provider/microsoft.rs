@@ -270,7 +270,10 @@ async fn exchange_microsoft_callback(
         )?;
         // `Display` of the verified token emits the signing input it was verified over
         // (openidconnect 4.1 `JsonWebToken::serialize`: `{signing_input}.{signature}`), so the
-        // payload read here is the verified one.
+        // payload read here is the verified one. This depends on openidconnect's `Display`
+        // shape: re-check it on every openidconnect upgrade (see the upgrade checklist in this
+        // crate's AGENTS.md and docs page, A07-N2). If the shape changes, `verified_payload`
+        // answers `None` and `tenant`/`domain_owner_verified` fail closed.
         let payload = verified_payload(&id_token.to_string());
         profile.tenant = payload
             .as_ref()
@@ -315,6 +318,11 @@ fn apply_microsoft_profile_overrides(profile: &mut ExternalAuthProfile) {
 
 /// The payload of a compact JWT whose signature, issuer, audience and nonce were checked; `None`
 /// when it doesn't decode.
+///
+/// The input is `JsonWebToken`'s `Display`, which openidconnect 4.1 renders as
+/// `{signing_input}.{signature}`; an upgrade that changes that rendering makes this return
+/// `None` (fail closed: no trusted-tenant authority) until the caller is updated. Pin and
+/// re-check it per the upgrade checklist (A07-N2).
 fn verified_payload(token: &str) -> Option<serde_json::Value> {
     use base64::Engine as _;
     let payload = token.split('.').nth(1).and_then(|payload| {

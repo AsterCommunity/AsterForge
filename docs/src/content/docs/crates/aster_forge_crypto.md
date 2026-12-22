@@ -81,8 +81,6 @@ salt = 16 random bytes
 `m=19456 KiB, t=2, p=1` 仍可验证，并会被标记为需要重哈希；超过验证上限的 PHC
 参数会在 Argon2 分配工作内存前被拒绝。
 
-`validate_password_hash(hash, limits)` 只解析并验证 PHC、算法、参数及预算，不执行 Argon2，可用于启动校验。
-
 返回错误类型是 `CryptoError`。密码不匹配返回 `PasswordHashVerification::Mismatch`（三态枚举 `Mismatch` / `Match` / `MatchNeedsRehash`，`is_valid()`、`needs_rehash()` 读取，#614）；格式错误、不支持的算法或版本、非法参数和超出资源上限返回错误。产品侧应该把错误映射成内部错误，不要把底层失败细节直接暴露给用户。
 
 ## 自定义工作因子与验证上限
@@ -208,6 +206,11 @@ let plaintext = decrypt_secret(master_key, CONTEXT, aad, &envelope)?;
 协议的一部分；已有值不能静默重命名。解析会严格拒绝未知版本、额外字段、非法
 base64url、错误 nonce 长度和认证失败。
 
+**输入长度是调用方契约（A08-1）**：`encrypt_secret` 的 plaintext、`decrypt_secret` 的 envelope
+文本以及 `SecretEnvelope::parse`/格式解析都没有内置长度上限；解析会在 AES-GCM 认证之前切分
+文本并按输入线性分配、base64 解码密文。存储列宽是常见的第一道边界；如果 envelope 来自不可信输入
+（上传、导入文件），调用方必须先限长再调用。
+
 `encrypt_secret` / `decrypt_secret` 本身不校验 key。产品代码使用校验型主密钥和绑定
 用途的 sealer（#145），不要自己写长度检查：
 
@@ -230,7 +233,9 @@ if opened.sealed_with() == SealedWith::Previous { /* 用当前 key 重新 seal �
   空白（不会被 trim，key 字节原样使用，已有 envelope 保持可读），至少 8 个不同字符（拒绝重复字符
   或短模式）。失败返回 `MasterKeyProblem`（先报首尾空白，再报长度），`Display` 说明问题和修法、
   不含 key。产品在启动时校验，任何 `MasterKeyProblem` 都拒绝启动；没有"警告后继续"模式。
-  `CryptoError` 不随 feature 增减变体。
+  `CryptoError` 不随 feature 增减变体。`MIN_MASTER_KEY_DISTINCT_BYTES = 8` 只是启发式，不是熵
+  度量（A08-6）：64 位 hex 只用 8 个不同字符循环也能通过，别把通过校验当强度保证；key 必须来自
+  `MasterKey::generate()` 或同等随机源。
 - `MasterKey::generate()` 生成 32 字节系统随机数的小写 hex（64 字符），供写回配置；
   `Debug` / `Display` 脱敏，`MasterKey` 自己持有的那份内存在 drop 时清零（`zeroize`）。它清不掉
   调用方别处保留的副本，所以把配置里的字符串移交（`take`）而不是 `clone`。
@@ -240,6 +245,11 @@ if opened.sealed_with() == SealedWith::Previous { /* 用当前 key 重新 seal �
   envelope，previous key 回退也一样。`with_previous` 只用于解密回退，`OpenedSecret::sealed_with()`
   报告由哪把 key 打开（`SealedWith::{Current, Previous}`）；非认证类错误（格式错误、未知版本）不会回退重试。明文在 `OpenedSecret`
   drop 时清零。
+- **轮换义务与时限（A08-3）**：`SealedWith::Previous` 只表示"这把 key 还能开，请用当前 key 重封
+  并写回，以完成轮换"。在全部重封完成之前，previous key 必须继续配置并常驻进程内存，每次用当前
+  key 认证失败的 `open` 都会多付一次 HKDF + AES-GCM 尝试；如果在重封完成前撤掉 previous key，
+  剩余旧 envelope 将永久不可读。轮换窗口多长、如何找出未重封的 secret、何时停用 previous key
+  是产品的策略；Forge 不记录 previous key 的使用次数，也不设 TTL。
 - **格式不变**：sealer 写出的就是 `encrypt_secret` 的 v1 envelope，用同样的 key 字节和 context
   能读出 `encrypt_secret` 写过的所有 envelope，旧版本的 `decrypt_secret` 也能读 sealer 写的
   envelope。`tests/secret_sealer_legacy.rs` 用升级前 `encrypt_secret` 生成的冻结 fixture
@@ -253,7 +263,7 @@ wrapper 之前会 trim key，去掉配置里的首尾空白后旧 envelope 仍�
 仍可恢复：迁移时用 `decrypt_secret` 和旧 key 的原始字节解密，再用合法 key `seal`（或让用户
 重新绑定 MFA）。`MasterKey` 对正在使用的 key 的校验不放宽。
 
-**只检查格式**：`SecretEnvelope::parse(text)`（也实现 `FromStr`/`Display`，feature `secret-envelope-format`）确认一段已存文本是格式正确的 v1 envelope：三段、nonce 是 12 字节、密文至少 16 字节（GCM tag 的长度，空明文的密文正好 16 字节）、都是无填充 URL-safe base64；不需要 key，也不验证内容（只有用 key 打开才认证）。它是 envelope 格式唯一的解析器，`decrypt_secret` 用的也是它。用途是在没有 key 的地方拒绝明文，比如“以密封形式存的配置”的写入检查（#522）。错误只有 `InvalidSecretEnvelope` / `UnsupportedSecretEnvelopeVersion`，`Debug` 不打印 envelope。
+**只检查格式**：`SecretEnvelope::parse(text)`（也实现 `FromStr`/`Display`，feature `secret-envelope-format`）确认一段已存文本是格式正确的 v1 envelope：三段、nonce 是 12 字节、密文至少 16 字节（GCM tag 的长度，空明文的密文正好 16 字节）、都是无填充 URL-safe base64；不需要 key，也不验证内容（只有用 key 打开才认证）。它是 envelope 格式唯一的解析器，`decrypt_secret` 用的也是它。用途是在没有 key 的地方拒绝明文，比如“以密封形式存的配置”的写入检查（#522）。错误只有 `InvalidSecretEnvelope` / `UnsupportedSecretEnvelopeVersion`，`Debug` 不打印 envelope。`parse` 同样没有长度上限，不可信输入先限长（A08-1）。`SecretEnvelope` 的 `PartialEq` 是普通比较：密文不是秘密，不需要常时比较；持有秘密的 `MasterKey` 才手写常时 `PartialEq`，不要把前者的 derive 当模板（A08-2）。
 
 产品负责 key 的配置字段名、加载、实体相关 AAD、错误映射和把旧明文值升级为 envelope。
 `CryptoError` 的 secret-envelope variants 只暴露稳定分类，不包含 master key、AAD、

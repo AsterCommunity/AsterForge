@@ -48,6 +48,24 @@ fn nested_driver_errors_are_printed_once() {
          Error: syntax error at or near \"secret_column\""
     );
     assert!(!format!("{lock} {lock:?}").contains("secret_column"));
+
+    let rolled_back = MigrationLockError::CommitRolledBack(DbError::Driver(driver()));
+    assert_eq!(
+        rolled_back.operator_detail().to_string(),
+        "committing the migration transaction failed; it did not commit: database operation \
+         failed (custom error): Custom Error: syntax error at or near \"secret_column\""
+    );
+    assert!(!format!("{rolled_back} {rolled_back:?}").contains("secret_column"));
+
+    let unknown = MigrationLockError::CommitOutcomeUnknown(DbError::CommitOutcomeUnknown(driver()));
+    assert_eq!(
+        unknown.operator_detail().to_string(),
+        "the migration transaction commit outcome is unknown: it may have committed; restart \
+         and check the migration history: the database commit outcome is unknown: database \
+         operation failed (custom error): Custom Error: syntax error at or near \
+         \"secret_column\""
+    );
+    assert!(!format!("{unknown} {unknown:?}").contains("secret_column"));
 }
 
 /// An error without a driver failure renders its plain chain.

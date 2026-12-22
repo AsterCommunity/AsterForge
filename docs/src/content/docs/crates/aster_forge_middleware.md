@@ -209,7 +209,7 @@ Forge 负责产品无关的 rate-limit 机械行为：
 - 基于与 Actix 解耦的 `RateLimitKeyExtractor` 契约提供可复用 IP key extractor 与 `.wrap(...)` middleware。
 - 从 `GcraLimitConfig` 构造 rate-limit quota。`GcraLimitConfig` 构造即有效，反序列化时就拒绝非法值，所以构造 quota 不会失败。
 - 允许产品注入自己的 `429` response factory，同时继续复用可信代理和 client IP 提取。
-- 提供按字符串 key 限流的 `NormalizedStringRateLimiter`，默认 trim 并 lowercase key。
+- 提供按字符串 key 限流的 `NormalizedStringRateLimiter`，默认 trim 并对 ASCII 字母（`A`–`Z`）做小写化（`to_ascii_lowercase`）。非 ASCII 大小写变体（全角字母、土耳其 `ı`/`İ`、`ß`）是不同 key；蓄意变体轮换属于键旋转，产品必须在限流前使用与认证层一致的规范身份（如 `NormalizedEmail` / `Username`）作为 key；唯一约束只能阻止重复账号，不能合并这些输入对应的限流桶。
 - 把限流 rejection 转成可复用的 `retry_after_seconds`；所有不足整秒的等待向上取整，最小为 1 秒，避免 `Retry-After: 0` 诱导客户端立即重试。
 - 进程内模式自动清理过期 key bucket，产品不需要维护任务（见下文）。
 
@@ -227,6 +227,7 @@ Forge 负责产品无关的 rate-limit 机械行为：
 - 每个档位的 id 和 `GcraFallback`（保可用选 `Local`，严格选 `Refuse`）。
 - `429 Too Many Requests` 的 response body、错误码和本地化文案。
 - 决定哪些路由使用 IP 限流，哪些协议端点使用 username/email/provider id 等业务 key 限流。
+- 业务 key 的身份层归一化：`NormalizedStringRateLimiter` 只做 trim 和 ASCII 小写折叠，非 ASCII 变体不会合并，产品要用与认证层一致的已规范化身份（如 `NormalizedEmail` / `Username`）作为 key；唯一约束不能合并这些输入对应的限流桶。
 - 审计和安全事件记录；指标 recorder 的选择（`RateLimitClientMetrics` 或自己的实现）。
 
 典型 Actix API 接入：

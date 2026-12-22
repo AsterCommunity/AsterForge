@@ -80,11 +80,14 @@ pub(super) enum ServerWrites {
 impl WritableEdge {
     /// Records one probe at `now` and returns whether the pool may hand out the connection: always
     /// for a writable server; for a refusing one, unless the pool closed no connection for that
-    /// reason within [`REPLACE_INTERVAL`] (then this one is closed).
+    /// reason within [`REPLACE_INTERVAL`] (then this one is closed). Every log line names the
+    /// `backend` and the pool `role` (`writer` or `dedicated`), so two pools of one process are
+    /// distinguishable.
     pub(super) fn observe(
         &self,
         writes: ServerWrites,
         backend: &'static str,
+        role: &'static str,
         now: Instant,
     ) -> bool {
         let (keep, logged) = self.decide(writes, now);
@@ -92,22 +95,27 @@ impl WritableEdge {
             Logged::Nothing => {}
             Logged::Warn => aster_forge_logging::warn!(
                 backend,
+                role,
                 "database server refuses writes; replacing its pooled connections"
             ),
             Logged::Info => aster_forge_logging::info!(
                 backend,
+                role,
                 "database server accepts writes again; pooled connections are reused"
             ),
             Logged::Debug => aster_forge_logging::debug!(
                 backend,
+                role,
                 "database server refuses writes again; replacing its pooled connections"
             ),
             Logged::Replace => aster_forge_logging::debug!(
                 backend,
+                role,
                 "database server refuses writes; closing one pooled connection"
             ),
             Logged::Trace => aster_forge_logging::trace!(
                 backend,
+                role,
                 "database server refuses writes; connection kept until the next replacement"
             ),
         }
@@ -174,7 +182,11 @@ const MYSQL_PROBE: &str = "SELECT CAST(@@global.read_only OR @@global.innodb_rea
 /// Other backends keep the ping. The probe is sent as plain text, without arguments, so sqlx runs
 /// it as a simple query (one round trip) and never prepares it, whatever the URL's statement
 /// cache says.
-pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: DatabaseBackend) {
+pub(super) fn probe_before_acquire(
+    options: &mut ConnectOptions,
+    backend: DatabaseBackend,
+    role: &'static str,
+) {
     let edge = Arc::new(WritableEdge::default());
     match backend {
         #[cfg(feature = "postgres")]
@@ -191,7 +203,7 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                         } else {
                             ServerWrites::Accepted
                         };
-                        Ok(edge.observe(writes, "postgres", Instant::now()))
+                        Ok(edge.observe(writes, "postgres", role, Instant::now()))
                     })
                 });
         }
@@ -209,7 +221,7 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                         } else {
                             ServerWrites::Refused
                         };
-                        Ok(edge.observe(writes, "mysql", Instant::now()))
+                        Ok(edge.observe(writes, "mysql", role, Instant::now()))
                     })
                 });
         }

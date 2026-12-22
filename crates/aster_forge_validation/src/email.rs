@@ -6,11 +6,21 @@
 //! already normalized value. The specification and its example table are frozen in
 //! AsterForge#157; the tests in this crate are driven from that table.
 //!
+//! # Persistence contract
+//!
+//! A normalized address is stored and compared as an account key, so the mapping that produces
+//! it is part of the persistence contract. The NFC steps use the crate's one `icu_normalizer`
+//! (see `name_key`'s "Stability"); the domain's UTS 46 mapping is the `idna` crate's. Upgrading
+//! `idna` (or the Unicode data it maps with) can change how an existing address normalizes, so
+//! it is a persistence-contract change: assess and migrate stored addresses before adopting it,
+//! never a silent dependency upgrade.
+//!
 //! The allow and block lists of addresses and domains are [`policy`](crate::email::policy).
 
 /// Email allow/block list normalization and matching helpers.
 pub mod policy;
 
+use crate::text::is_format_char;
 use crate::{Result, ValidationError, ValidationErrorKind, check_input_len};
 
 const FIELD: &str = "email";
@@ -130,6 +140,9 @@ pub fn fold_like_email(text: &str) -> String {
 /// normalized address returns it unchanged. Parse submitted addresses once at the boundary and
 /// pass this type inward, so an unnormalized address cannot reach a comparison; the column it
 /// is stored in must compare bytes exactly. `Debug` hides the address.
+///
+/// The UTS 46 domain mapping is the `idna` crate's: upgrading it is a persistence-contract
+/// change (see the module documentation).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NormalizedEmail(String);
 
@@ -226,13 +239,6 @@ pub fn ascii_domain(domain: &str) -> Result<String> {
         .ok_or_else(|| {
             ValidationError::new(ValidationErrorKind::Malformed, "domain", "invalid domain")
         })
-}
-
-/// Unicode format characters (general category Cf, such as zero-width spaces, bidi controls and
-/// the soft hyphen): invisible, so two addresses that differ only by them look identical.
-fn is_format_char(c: char) -> bool {
-    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
-    c.general_category() == GeneralCategory::Format
 }
 
 #[cfg(test)]

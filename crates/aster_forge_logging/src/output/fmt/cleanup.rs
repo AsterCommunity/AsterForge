@@ -6,20 +6,24 @@
 //! extension) whose date parses in the rotation's format, in the output's own directory, and
 //! never the file the output has open, whatever its date. Of the others, the newest by date fill
 //! the rest of the count. [`RotatingFile`](super::rotating::RotatingFile) runs it when the output
-//! opens and after each successful rotation.
+//! opens, after each successful rotation, and after a failed rotation (where only periods older
+//! than the open file are candidates).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::output::fmt::file_names::RotatedName;
 
-/// Keeps `keep` rotated files of `name` in `directory`: the open one, named `open`, and the
-/// newest `keep - 1` others by date; deletes the rest. Only regular files matching the pattern
-/// are candidates; anything else, subdirectories included, is left alone.
+/// Keeps `keep` rotated files of `name` in `directory`: the open one, and the newest `keep - 1`
+/// others by date; deletes the rest. With `older_than` set, only dates strictly before that key
+/// are candidates, so a failed rotation never deletes its target period or any newer file. Only
+/// regular files matching the pattern are candidates; anything else, subdirectories included,
+/// is left alone.
 pub(crate) fn prune(
     directory: &Path,
     name: &RotatedName,
     open: &str,
+    older_than: Option<u64>,
     keep: usize,
 ) -> io::Result<()> {
     let mut rotated: Vec<(u64, PathBuf)> = Vec::new();
@@ -34,6 +38,7 @@ pub(crate) fn prune(
         };
         if text != open
             && let Some(key) = name.date_key(text)
+            && older_than.is_none_or(|limit| key < limit)
         {
             rotated.push((key, entry.path()));
         }

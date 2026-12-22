@@ -262,9 +262,12 @@ impl RuntimeLeaseDbStore {
     ///
     /// Another owner's lease is taken over only once it has expired at the store's reading `now`
     /// (`expires_at <= now`); an acquisition stores [`runtime_lease_expires_at`]`(now,
-    /// claim.ttl)`. Every successful acquisition stores and returns a generation strictly greater
-    /// than the previous one for this lease, including when the same owner reacquires, and
-    /// generations survive release.
+    /// claim.ttl)`. A zero `ttl` stores `now`, so the acquired lease is already expired and
+    /// another owner can take it over at the same reading: direct callers pass a positive TTL
+    /// (the supervisor substitutes [`DEFAULT_RUNTIME_LEASE_TTL`](crate::DEFAULT_RUNTIME_LEASE_TTL)
+    /// for a zero TTL). Every successful acquisition stores and returns a generation strictly
+    /// greater than the previous one for this lease, including when the same owner reacquires,
+    /// and generations survive release.
     ///
     /// # Errors
     ///
@@ -279,7 +282,10 @@ impl RuntimeLeaseDbStore {
     /// Renews an owned lease to expire at [`runtime_lease_expires_at`]`(now, ttl)` for the
     /// store's reading `now`: [`FencedWrite::Applied`] while ownership was still held,
     /// [`FencedWrite::Fenced`] once it is lost. Matches lease id, owner id and generation, and
-    /// never changes the generation.
+    /// never changes the generation. A zero `ttl` stores `now` and still answers
+    /// `FencedWrite::Applied` while ownership was held, so the lease is immediately
+    /// acquirable: direct callers pass a positive TTL (the supervisor substitutes
+    /// [`DEFAULT_RUNTIME_LEASE_TTL`](crate::DEFAULT_RUNTIME_LEASE_TTL) for a zero TTL).
     ///
     /// # Errors
     ///

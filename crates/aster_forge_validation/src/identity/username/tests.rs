@@ -8,7 +8,7 @@
 use crate::ValidationErrorKind;
 use crate::email::NormalizedEmail;
 use crate::identity::login::LoginIdentifier;
-use crate::identity::username::UsernamePolicy;
+use crate::identity::username::{MAX_USERNAME_LEN, UsernamePolicy};
 
 const POLICY: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
 
@@ -24,6 +24,27 @@ fn length_boundaries_are_inclusive() {
     assert_eq!(kind(&"a".repeat(17)), Some(ValidationErrorKind::TooLong));
     assert_eq!(kind(""), Some(ValidationErrorKind::Empty));
     assert_eq!(kind("    "), Some(ValidationErrorKind::Empty));
+}
+
+#[test]
+fn length_limits_count_bytes_and_policies_are_ascii_only() {
+    const WIDE: UsernamePolicy = UsernamePolicy::new(1, MAX_USERNAME_LEN, "-");
+    assert_eq!(WIDE.min_len(), 1);
+    assert_eq!(WIDE.max_len(), MAX_USERNAME_LEN);
+    assert!(WIDE.parse(&"a".repeat(MAX_USERNAME_LEN)).is_ok());
+    assert_eq!(
+        WIDE.parse(&"a".repeat(MAX_USERNAME_LEN + 1))
+            .unwrap_err()
+            .kind(),
+        ValidationErrorKind::TooLong
+    );
+    // Non-ASCII is refused before the length rule, so bytes and characters never disagree here.
+    assert_eq!(
+        WIDE.parse(&"é".repeat(MAX_USERNAME_LEN / 2 + 1))
+            .unwrap_err()
+            .kind(),
+        ValidationErrorKind::NonAscii
+    );
 }
 
 #[test]

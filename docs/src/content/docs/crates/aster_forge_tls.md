@@ -21,7 +21,7 @@ rustls 在恰好编译了一个 provider 时，会按 feature 推出进程默认
 
 - 产品或第三方依赖直接给 rustls 打开 ring provider 时编译失败：那样 rustls 推不出默认，redis-rs 会在运行时 panic。这个 crate 有一个编译期探针：rustls 的 provider 模块（`rustls::crypto` 下的 `aws_lc_rs`，以及 Forge 不支持的 `ring`）只在对应 feature 开启时存在，而 feature 在整个依赖图上合并；探针用两个 glob import 引入 `ring` 这个名字，rustls 也有这个模块时名字二义，报 `error[E0659]: `ring` is ambiguous`。报错处的注释给出排查命令 `cargo tree -e features -i rustls`。
 - 探针依赖 rustls 的公开模块名，`mixed-provider-consumers` 测试集把它钉住：rustls 升级改了名字时这个测试集失败，而不是探针悄悄失效（代码里的 `FIXME(TLS)` 写明了移除条件）。
-- rustls 的 `custom-provider` feature 会关掉按 feature 推导，**不支持**。
+- rustls 的 `custom-provider` feature 会关掉按 feature 推导，**不支持**。它是 rustls 内部的空开关，不改变公开模块或 API，探针看不见它：产品或任何依赖打开它时构建照常通过，直到第一次 `rustls::ClientConfig::builder()`（redis-rs）在运行时 panic（`Could not automatically determine the process-level CryptoProvider from Rustls crate features`）。发现方法：`cargo tree -e features -i rustls`，输出里出现 `rustls feature "custom-provider"` 就说明有人打开了它，让那个依赖关掉该 feature。它没有编译期拒绝是因为 rustls 目前不给下游可见的查询（#249）；`FIXME(TLS)` 标在探针模块里。
 
 ## 中间 crate 不做选择
 
@@ -30,5 +30,5 @@ rustls 在恰好编译了一个 provider 时，会按 feature 推出进程默认
 ## 测试
 
 - `provider-aws-lc-rs`：开启 `aws-lc-rs` 时测试通过。`nothing_installs_a_provider` 在新进程里确认构造 rustls 客户端前没有进程默认、之后有；没有人安装 provider 时 rustls 客户端照常工作，另由 `aster_forge_http` 的 `no_provider_install` 测试和 `aster_forge_redis` 的 `rediss://` 握手测试覆盖。
-- `mixed-provider-consumers`：`scripts/test-http-crypto-features.py` 的独立消费者，在 Forge 的 aws-lc-rs 之外经第三方依赖直接给 rustls 开 ring 时报 E0659。
+- `mixed-provider-consumers`：`scripts/test-http-crypto-features.py` 的独立消费者：在 Forge 的 aws-lc-rs 之外经第三方依赖直接给 rustls 开 ring 时报 E0659；另有一个消费者打开 `rustls/custom-provider`，钉住它今天仍能编译、且 `cargo tree` 能报出 `custom-provider`（文档里的发现方法依赖这个 feature 名）。
 - `scripts/test-http-crypto-features.py`：各驱动 crate 默认构建的普通依赖树里没有 ring（`cargo tree -e normal --target all -i ring` 为空）。

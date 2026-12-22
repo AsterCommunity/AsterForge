@@ -618,3 +618,149 @@ fn unresponsive_collector_is_bounded_by_the_explicit_network_timeout() {
     client.join().unwrap();
     drop(collector);
 }
+
+/// The encoded size of a non-empty snapshot is known before sending. A request exactly at the
+/// limit is sent; one byte over is refused without sending, recorded in diagnostics, and named
+/// at the WARN edge with both sizes.
+#[test]
+fn an_oversized_request_records_its_size_and_warns_at_the_edge() {
+    use aster_forge_logging::{Level, test_support::CapturedLogs};
+
+    let metrics = ResourceMetrics::default();
+    let (request, _) = build_request(&metrics);
+    let encoded = request.encoded_len();
+    assert!(
+        encoded > 0,
+        "the resource message makes the request non-empty"
+    );
+
+    // Exactly at the limit: the request is sent and succeeds.
+    let (endpoint, received) = receiver("200 OK", Vec::new());
+    let mut fits = config(endpoint);
+    fits.max_request_bytes = encoded;
+    let exporter = HttpExporter::new(fits, OtlpExportDiagnostics::default()).unwrap();
+    let report = exporter
+        .send(&metrics)
+        .expect("a request at the limit is sent");
+    received.join().unwrap();
+    exporter.record(Ok(&report));
+    let encoded_u64 = u64::try_from(encoded).unwrap();
+    assert_eq!(
+        exporter.diagnostics.snapshot().last_request_bytes,
+        encoded_u64
+    );
+    assert_eq!(exporter.diagnostics.snapshot().successes, 1);
+
+    // One byte over: nothing is sent, the size and limit are recorded, and the edge warns once.
+    let mut oversized = config("http://127.0.0.1:9/v1/metrics".into());
+    oversized.max_request_bytes = encoded - 1;
+    let exporter = HttpExporter::new(oversized, OtlpExportDiagnostics::default()).unwrap();
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        for _ in 0..3 {
+            let result = exporter.send(&metrics);
+            assert!(matches!(result, Err(MetricError::Export)));
+            exporter.record(result.as_ref());
+        }
+    });
+    let events = logs.events();
+    let levels: Vec<Level> = events.iter().map(|event| event.level).collect();
+    assert_eq!(levels, [Level::Warn, Level::Debug, Level::Debug]);
+    assert_eq!(
+        events[0].message,
+        "OTLP metrics export request exceeds max_request_bytes; the snapshot was not sent"
+    );
+    let bytes = encoded.to_string();
+    let limit = (encoded - 1).to_string();
+    assert_eq!(events[0].field("request_bytes"), Some(bytes.as_str()));
+    assert_eq!(events[0].field("max_request_bytes"), Some(limit.as_str()));
+    assert_eq!(events[0].field("error"), Some("metrics export failed"));
+    let snapshot = exporter.diagnostics.snapshot();
+    assert_eq!(snapshot.last_request_bytes, encoded_u64);
+    assert_eq!(snapshot.successes, 0);
+    assert_eq!(snapshot.failures, 3);
+    assert_eq!(snapshot.consecutive_failures, 3);
+}
+
+/// An outage that keeps repeating gets one escalation WARN at the threshold (permanent oversized
+/// snapshots and collector rejections included) and a growing counter; a success resets both.
+#[test]
+fn repeated_failures_escalate_once_and_reset_after_success() {
+    use aster_forge_logging::{Level, test_support::CapturedLogs};
+
+    let exporter = HttpExporter::new(
+        config("http://127.0.0.1:9/v1/metrics".into()),
+        OtlpExportDiagnostics::default(),
+    )
+    .unwrap();
+    let logs = CapturedLogs::new();
+    let threshold = usize::try_from(FAILURE_ESCALATION_AFTER).unwrap();
+    let threshold_text = FAILURE_ESCALATION_AFTER.to_string();
+    logs.capture(|| {
+        for _ in 0..threshold {
+            exporter.record(Err(&MetricError::Export));
+        }
+        assert_eq!(
+            exporter.diagnostics.snapshot().consecutive_failures,
+            FAILURE_ESCALATION_AFTER
+        );
+        exporter.record(Ok(&ExportReport::default()));
+        for _ in 0..5 {
+            exporter.record(Err(&MetricError::Export));
+        }
+        exporter.record(Ok(&ExportReport::default()));
+    });
+    let events = logs.events();
+    let levels: Vec<Level> = events.iter().map(|event| event.level).collect();
+    let mut expected = vec![Level::Warn];
+    expected.extend(std::iter::repeat_n(Level::Debug, threshold - 2));
+    expected.push(Level::Warn);
+    expected.push(Level::Info);
+    expected.push(Level::Warn);
+    expected.extend(std::iter::repeat_n(Level::Debug, 4));
+    expected.push(Level::Info);
+    assert_eq!(levels, expected);
+    let escalation = events
+        .iter()
+        .find(|event| {
+            event.message == "OTLP metrics export keeps failing; snapshots are still rejected"
+        })
+        .expect("the threshold emits one escalation");
+    assert_eq!(escalation.level, Level::Warn);
+    assert_eq!(
+        escalation.field("consecutive_failures"),
+        Some(threshold_text.as_str())
+    );
+    assert_eq!(escalation.field("error"), Some("metrics export failed"));
+    let snapshot = exporter.diagnostics.snapshot();
+    assert_eq!(snapshot.failures, u64::try_from(threshold + 5).unwrap());
+    assert_eq!(snapshot.successes, 2);
+    assert_eq!(snapshot.consecutive_failures, 0);
+}
+
+/// The documented 1 s lower bound on the interval is what keeps `FailureEdge`'s lack of
+/// hysteresis to at most one WARN/INFO pair per second; both interval bounds reject one step out.
+#[test]
+fn interval_bounds_support_the_failure_edge_cadence() {
+    let mut cfg = config("http://127.0.0.1:9/v1/metrics".into());
+    for rejected in [
+        Duration::from_millis(999),
+        Duration::from_hours(1) + Duration::from_secs(1),
+    ] {
+        cfg.interval = rejected;
+        assert!(
+            matches!(
+                cfg.validate(),
+                Err(MetricError::InvalidConfiguration {
+                    field: "observability.otlp_metrics.interval",
+                    problem: MetricConfigProblem::IntervalOutOfRange,
+                })
+            ),
+            "{rejected:?}"
+        );
+    }
+    for accepted in [Duration::from_secs(1), Duration::from_hours(1)] {
+        cfg.interval = accepted;
+        assert!(cfg.validate().is_ok(), "{accepted:?}");
+    }
+}

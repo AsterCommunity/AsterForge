@@ -199,7 +199,10 @@ fn refusal(retry: u32, config: &RetryConfig, retryable: impl FnOnce() -> bool) -
     }
 }
 
-fn calculate_delay(config: &RetryConfig, attempt: u32) -> Duration {
+/// The backoff before the next attempt, shared by connection setup retries and transaction
+/// retries: exponential from `base_delay`, 50-150% jitter so contenders that failed together do
+/// not retry in step, then the hard `max_delay` cap.
+pub(crate) fn calculate_delay(config: &RetryConfig, attempt: u32) -> Duration {
     use aster_forge_utils::backoff::{cap_delay, exponential_delay, randomized_jitter};
 
     let raw = exponential_delay(config.base_delay, attempt);

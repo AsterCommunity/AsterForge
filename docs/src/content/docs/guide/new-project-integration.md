@@ -318,7 +318,7 @@ outbox store 读的是生成 `ForgeReady` 时传入的时钟（#445）：产品�
 
 第三个参数是投递用的 sender。发送超时只在 sender 上配置一次（`smtp_sender(provider,
 MailSendTimeout::DEFAULT)` 或自己校验的 `MailSendTimeout`）：dispatch 用它限定每次投递，并从它派生
-接管窗口，`MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` 没有时间参数。
+接管窗口，`MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` 没有时间参数（返回 `Result`，`batch_size` 与 `drain_max_rounds` 至少为 1，启动时构造一次）。
 
 ## Task 接入
 

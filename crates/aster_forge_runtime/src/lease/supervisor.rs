@@ -2,7 +2,12 @@
 
 #[cfg(any(feature = "store", test))]
 use std::future::Future;
+#[cfg(any(feature = "store", test))]
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
+
+#[cfg(any(feature = "store", test))]
+use futures::FutureExt as _;
 
 #[cfg(any(feature = "store", test))]
 use aster_forge_logging::{FailureEdge, Instrument as _};
@@ -202,6 +207,11 @@ impl RuntimeLeaseConfig {
 /// `now`, and held at [`LATEST_STORABLE`] when the sum would pass it (an absurd TTL is a lease
 /// that never expires in practice, never a panic or an unstorable time).
 ///
+/// A zero `ttl` returns `now`: the lease is immediately expired (`expires_at <= now`) and another
+/// owner can take it over at the same reading. The supervisor never passes zero
+/// ([`RuntimeLeaseConfig`] substitutes [`DEFAULT_RUNTIME_LEASE_TTL`]); direct store callers must
+/// pass a positive TTL.
+///
 /// `RuntimeLeaseDbStore` dates an acquisition and a renewal with it, from its own reading
 /// of its clock (whole microseconds, so the expiry is too).
 #[must_use]
@@ -221,7 +231,8 @@ pub struct RuntimeLeaseClaim<'a> {
     /// The claiming process's runtime id.
     pub owner_id: &'a RuntimeId,
     /// How long an acquisition lasts: the store stores
-    /// [`runtime_lease_expires_at`]`(now, ttl)` for its own reading `now`.
+    /// [`runtime_lease_expires_at`]`(now, ttl)` for its own reading `now`. A zero TTL stores
+    /// `now`, leaving a lease another owner can take over at once; pass a positive duration.
     pub ttl: Duration,
 }
 
@@ -400,6 +411,20 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 ///   transaction (see `RuntimeLeaseDbStore::check_fence_in`, feature `store`)
 ///   is rejected once another acquisition has happened, which closes the
 ///   window for guarded writes. Unguarded writes have no such protection.
+///
+/// # Panic isolation
+///
+/// `start_workload` and `stop_workload` are product closures and run under
+/// `catch_unwind`, so a panic does not unwind out of the supervisor. A panic is
+/// logged at ERROR with a fixed message and no payload, and is treated as a
+/// workload failure: the supervisor does not trust either closure's state after
+/// a panic. When `start_workload` panics, no workload exists to stop; the
+/// supervisor releases the just-acquired lease (bounded and best effort, like a
+/// late acquisition) so standbys do not wait a full TTL, then waits the standby
+/// retry interval before acquiring again, until shutdown. When `stop_workload`
+/// panics, the existing release rule still runs: the lease is released after a
+/// shutdown or when shutdown was requested, and not after a lost fence or the
+/// local deadline.
 ///
 /// # Time
 ///
@@ -645,21 +670,7 @@ async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
                     // Release (bounded, best effort) so a persistently slow
                     // acquirer does not hold the lease against healthy standbys,
                     // then wait like a standby before trying again.
-                    match tokio::time::timeout(
-                        config.effective_renew_interval(),
-                        store.release(&fence),
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => aster_forge_logging::warn!(
-                            error = &error as &dyn std::error::Error,
-                            "failed to release a late runtime lease acquisition"
-                        ),
-                        Err(_) => aster_forge_logging::warn!(
-                            "releasing a late runtime lease acquisition timed out"
-                        ),
-                    }
+                    release_bounded(&store, &config, &fence, "late_acquisition").await;
                     sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token)
                         .await;
                     continue;
@@ -744,7 +755,25 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     StopFut: Future<Output = ()> + Send,
 {
     let workload_token = CancellationToken::new();
-    let workload = start_workload(workload_token.clone(), fence.clone());
+    let workload = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        start_workload(workload_token.clone(), fence.clone())
+    }));
+    let Ok(workload) = workload else {
+        aster_forge_logging::error!(
+            reason = "start_panicked",
+            "runtime lease workload start panicked"
+        );
+        // The closure may have spawned background work holding clones of the
+        // workload token before it panicked: cancel the token so that partial
+        // work stops, as the normal path's cancel does. The closure's state is
+        // not trusted; give the lease back (bounded, best effort) so standbys
+        // do not wait a full TTL, then back off like a standby so a start
+        // closure that keeps panicking cannot spin hot.
+        workload_token.cancel();
+        release_bounded(store, config, &fence, "start_panicked").await;
+        sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
+        return;
+    };
     let exit = renew_until_exit(store, config, &fence, acquire_sent_at, &shutdown_token).await;
 
     match exit {
@@ -756,7 +785,19 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
         OwnedLeaseExit::Lost => aster_forge_logging::warn!("runtime lease ownership lost"),
     }
     workload_token.cancel();
-    stop_workload(workload).await;
+    // The owning async block runs the product closure and drops its future inside
+    // the unwind boundary, so neither construction nor polling can skip the release
+    // rule below.
+    let stopped = AssertUnwindSafe(async { stop_workload(workload).await })
+        .catch_unwind()
+        .await;
+    if stopped.is_err() {
+        aster_forge_logging::error!(
+            exit = exit.as_str(),
+            reason = "stop_panicked",
+            "runtime lease workload stop panicked"
+        );
+    }
     aster_forge_logging::debug!(exit = exit.as_str(), "runtime lease workload stopped");
 
     // Shutdown may also arrive while the workload is stopping after a lost
@@ -765,6 +806,28 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     // cannot touch a lease another instance has taken over.
     if matches!(exit, OwnedLeaseExit::Shutdown) || shutdown_token.is_cancelled() {
         release_on_shutdown(store, &fence).await;
+    }
+}
+
+#[cfg(any(feature = "store", test))]
+/// Releases `fence` with the renewal interval as its bound, so a stalled store cannot keep the
+/// lease held against standbys. Best effort: failures are logged at WARN. `reason` records why
+/// the lease is being given back (`late_acquisition` or `start_panicked`); callers back off
+/// afterwards.
+async fn release_bounded<Store: RuntimeLeaseStore>(
+    store: &Store,
+    config: &RuntimeLeaseConfig,
+    fence: &RuntimeLeaseFence,
+    reason: &'static str,
+) {
+    match tokio::time::timeout(config.effective_renew_interval(), store.release(fence)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => aster_forge_logging::warn!(
+            reason,
+            error = &error as &dyn std::error::Error,
+            "failed to release runtime lease"
+        ),
+        Err(_) => aster_forge_logging::warn!(reason, "releasing runtime lease timed out"),
     }
 }
 

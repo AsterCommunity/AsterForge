@@ -140,6 +140,11 @@ db.record_pool_metrics("main");
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
   存在之前打开。类型保证只接一次，也保证接上之前没有 `reader()`；reader 连不上时关掉 writer，返回
   `DbOpenError::Connect`。migration 失败时用 `writer.close()` 关池。
+  **SQLite URL 的 `mode=rwc`**：只有不带 query 的 `sqlite://` 文件 URL 会自动补 `?mode=rwc`；已经带 query 的 URL
+  （例如 `sqlite://data/app.db?cache=private`）原样保留，要创建尚不存在的数据库文件必须在 query 里自己写
+  `mode=rwc`（只写 `cache=…` 时 sqlx 按默认 `mode=rw` 打开，缺文件会失败为 `DbOpenError::Connect` /
+  `Unreachable`）。这种情况下 Forge 在连接失败时补一条 DEBUG 日志（`reason = "sqlite_url_missing_mode_rwc"`），
+  提示缺的是 `mode=rwc`；`sqlite:` 省略 `//` 的写法同样适用。
 - PostgreSQL 和 MySQL 的池在交出空闲连接之前检查服务器是否接受写入（#467），代替原来每次取连接时的 ping，
   代价相同（一次往返）：PostgreSQL 读 `current_setting('transaction_read_only')`，MySQL 读
   `@@global.read_only OR @@global.innodb_read_only`（`super_read_only` 会同时置上 `read_only`）。服务器拒绝写入时，
@@ -149,7 +154,8 @@ db.record_pool_metrics("main");
   失败为 `ReadOnly`。所以只读窗口（维护时的 `super_read_only`、提升前的几秒、DNS TTL）里不会每个请求都重连，
   被降级的服务器每个池每 2 秒只多一个新连接。第一次拒绝记一条 WARN，它的恢复记一条 INFO；同时连到可写和只读
   服务器（切换中新旧连接并存，或轮询 DNS 混进了副本）时每次探测都会翻转，WARN 每分钟最多一条，只有记过 WARN
-  的拒绝才在恢复时记 INFO，其余是 DEBUG（只是继续用着的连接是 TRACE）。SQLite 保持 ping。
+  的拒绝才在恢复时记 INFO，其余是 DEBUG（只是继续用着的连接是 TRACE）。探针的每条日志都带 `backend` 和池的
+  `role`（`writer`，或 `DbHandles::open_dedicated` 的 `dedicated`），同一进程里的多个池能区分开。SQLite 保持 ping。
   `tests/read_only_failover.rs` 让池经过一个测试自己的 TCP 转发器（代替主机名）连接，旧服务器变只读后把转发器指向
   另一台可写服务器，断言替换频率和写入落到新服务器。
   - 每个 Forge 池都是写池，都会检查。把 Forge 池指向只读副本，会每 2 秒换一个连接（不会失败，但连接持续重建）；
@@ -158,6 +164,17 @@ db.record_pool_metrics("main");
     检查照样把服务器当作只读；产品的数据库账号不要有这两个权限（这也能防止写到被降级的旧主库）。
   - 不覆盖：前面有代理（PgBouncer、ProxySQL 等）、代理把新连接继续路由到旧主库的情况。关掉客户端连接不会让代理
     换后端。也不设 `max_lifetime`。
+- **语句级与锁级超时（#91）**：Forge 打开连接时不设置任何语句级或锁级超时。PostgreSQL 的 `statement_timeout`、
+  `lock_timeout` 和 MySQL 的 `innodb_lock_wait_timeout`、`lock_wait_timeout`、`max_execution_time` 都保持服务器、
+  角色或账号的默认值（PostgreSQL 默认 `0`，即无上界；MySQL 默认行锁等待 50 秒、元数据锁等待 1 年）。Forge 显式设置的
+  只有连接获取等待 `acquire_timeout`（30 秒，等池里的空闲连接）和 SQLite 的 `busy_timeout`（15 秒）。所以一个卡住的
+  事务可能让同池其他事务在 PostgreSQL 上无上界地排队，直到持有者结束；可选的事务期限
+  `RetryConfig::within(deadline)` 是 Forge 提供的运行期兜底（到点取消服务器上正在执行的语句并回滚，见「事务期限」）。
+  产品需要语句或锁超时时自己选择：写事务加 `RetryConfig::within(deadline)`；或按部署设置服务器、角色或账号默认值
+  （PostgreSQL `ALTER ROLE … SET statement_timeout`/`lock_timeout`，或在 URL 的 `options` 参数里传
+  `-c statement_timeout=…`，sqlx 原样交给 libpq；MySQL 在连接后 `SET SESSION innodb_lock_wait_timeout`、
+  `lock_wait_timeout`、`max_execution_time`，例如 `aster_forge_audit` 的专用连接）；SQLite 依赖 15 秒 busy timeout。
+  Forge 不提供超时配置字段，直到有产品需要它。
 - 句柄保存打开时的 recorder：查询回调、reader 的回调和 `record_pool_metrics` 都用它。
   `DbHandles::single(connection)` 包装已有连接（writer 和 reader 是同一个），没有 recorder，也没有配置；只给测试用（feature `test-support`，#611），它跳过 `open()` 的所有检查，所以生产环境的句柄只能来自 `DbWriter::attach_reader`。
 
@@ -203,7 +220,7 @@ db.execute_unprepared_sql(
 ```rust
 let config = aster_forge_db::DatabaseConfig {
     url: "postgres://user:encoded-password@db.example/app".into(),
-    pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+    pool_size: 10,
     retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
 };
 let writer = config.opener().open().await?;
@@ -227,10 +244,10 @@ let url = aster_forge_utils::url::CredentialedUrl::Credentials {
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `url` | `None` | `Option<aster_forge_utils::url::CredentialedUrl>`；默认值属于产品（各自的 SQLite 路径） |
-| `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
+| `pool_size` | `10` | 非 SQLite 连接池和 SQLite reader 池的上限 |
 | `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
 
-整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `CredentialedUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `CredentialedUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 10 和 `DEFAULT_RETRY_COUNT`（3）。
 
 ```rust
 // config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
@@ -278,8 +295,8 @@ Forge 只重试整个事务：`transaction::with_transaction_retrying` / `with_t
 快退避才有效）开始，按需覆盖字段 `max_retries`、`base_delay`、`max_delay`（都是 `Duration`），`within(deadline)`
 给整个事务加期限。连接启动用的画像在 crate 内部。
 
-延迟由 `aster_forge_utils::backoff` 的指数退避 + 50%–150% 乘性抖动 + 硬上限组成
-（事务重试走无抖动的确定性退避）。产品侧决定哪些调用允许重试，尤其要区分：
+延迟由 `aster_forge_utils::backoff` 的指数退避 + 50%–150% 乘性抖动 + 硬上限组成，
+连接启动重试和事务重试共用同一计算：一起死锁的两个事务不会同拍重试。产品侧决定哪些调用允许重试，尤其要区分：
 
 - 幂等读取可以重试。
 - 事务内写入一般不要在外层盲目重试。
@@ -676,9 +693,9 @@ let deleted = transaction::with_transaction_effects(db, Effects::new(state), asy
 - 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 和两个 retry 形式同样如此。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + BeginTransaction`。
 - `with_transaction_effects`、`with_transaction_retrying`、`with_transaction_effects_retrying` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
-- 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
+- 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN；这是按进程边沿触发的（同一轮故障第一次 WARN、重复 DEBUG，下一次正常完成的事务边界记 INFO 恢复）。事务边界 future 本身被丢弃时同样边沿触发。
 - 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
-  WARN，之后不会自动恢复。必须最终完成的副作用要有不依赖这个 future 的持久化重试或对账路径（例如清扫任务）。
+  WARN（同样边沿触发），之后不会自动恢复。必须最终完成的副作用要有不依赖这个 future 的持久化重试或对账路径（例如清扫任务）。
 - 回调里的数据库错误要向上传播，不要吞掉：PostgreSQL 的事务在语句失败后已中止，Forge 会在 COMMIT 前探测到并
   按已回滚报告；MySQL 死锁回滚整个事务后再 COMMIT 无法被探测，会被误认成提交成功。
 - `with_transaction_effects` 从不重试事务。错误语义与 `with_transaction` 相同，结果未知时先执行

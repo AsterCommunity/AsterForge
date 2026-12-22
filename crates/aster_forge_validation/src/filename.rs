@@ -57,7 +57,8 @@ pub fn normalize_validate_name(name: &str) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error for empty or overlong names, dot components, reserved Windows device names,
-/// forbidden or control characters, surrounding whitespace, or a trailing dot.
+/// forbidden, control or invisible formatting characters, surrounding whitespace, or a trailing
+/// dot.
 pub fn validate_name(name: &str) -> Result<()> {
     let normalized = normalize_name(name);
     validate_normalized_name(&normalized)
@@ -97,6 +98,12 @@ fn validate_normalized_name(name: &str) -> Result<()> {
         return error(
             ValidationErrorKind::ControlChar,
             "name contains control characters",
+        );
+    }
+    if crate::text::has_format_char(name) {
+        return error(
+            ValidationErrorKind::ForbiddenChar,
+            "name contains formatting characters",
         );
     }
     if name != name.trim() || name.ends_with('.') {
@@ -172,6 +179,11 @@ fn validate_blob_key_for_storage_path(blob_key: &str) -> Result<[char; 4]> {
 }
 
 /// Parses a name into the template used to generate copy names.
+///
+/// A stem ending in `" (<digits>)"` continues that sequence: the digits are parsed as a base-10
+/// `u32`, so leading zeros are canonicalized away (`file (007)` continues at `file (8)`). A
+/// suffix that is not a decimal `u32`, or a number whose successor overflows `u32`, starts a
+/// fresh `(1)` layer on top of the whole stem.
 #[must_use]
 pub fn copy_name_template(name: &str) -> CopyNameTemplate {
     // The extension keeps its dot; a leading dot starts a name, not an extension.

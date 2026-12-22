@@ -54,7 +54,54 @@ fn public_asset_url_trims_allows_empty_and_rejects_invalid_values() {
     assert!(is_public_asset_url("/favicon.svg"));
     assert!(is_public_asset_url("https://cdn.example.com/favicon.svg"));
     assert!(is_public_asset_url("http://cdn.example.com/favicon.svg"));
+    assert!(is_public_asset_url("//cdn.example.com/favicon.svg"));
     assert!(!is_public_asset_url("favicon.svg"));
+    // Browsers read `\` as `/`, so `/\host` is protocol-relative in disguise.
+    assert!(!is_public_asset_url("/\\evil"));
+    assert!(!is_public_asset_url("/\\"));
+    assert!("/\\evil".parse::<PublicAssetUrl<Favicon>>().is_err());
+}
+
+/// Bidi controls and other `Cf` format characters are rejected by display texts and asset URLs,
+/// like the email parser does.
+#[test]
+fn display_texts_and_asset_urls_reject_format_and_bidi_control_characters() {
+    for c in [
+        '\u{202A}',
+        '\u{202B}',
+        '\u{202C}',
+        '\u{202D}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2068}',
+        '\u{2069}',
+        '\u{200B}',
+        '\u{200D}',
+        '\u{2060}',
+        '\u{FEFF}',
+        '\u{AD}',
+        '\u{61C}',
+        '\u{E0001}',
+    ] {
+        for text in [format!("title{c}text"), format!("{c}title")] {
+            let error = text.parse::<DisplayText<LongTitle>>().unwrap_err();
+            assert_eq!(error.kind(), ValidationErrorKind::ForbiddenChar, "{text:?}");
+            assert_eq!(error.field(), "branding_title");
+            assert_log_safe(&error, &text);
+        }
+        for url in [format!("/icon{c}.svg"), format!("/{c}icon.svg")] {
+            let error = url.parse::<PublicAssetUrl<FaviconUrl>>().unwrap_err();
+            assert_eq!(error.kind(), ValidationErrorKind::ForbiddenChar, "{url:?}");
+            assert_eq!(error.field(), "branding_favicon_url");
+            assert_log_safe(&error, &url);
+        }
+    }
+    let error = "/icon\u{7}.svg"
+        .parse::<PublicAssetUrl<FaviconUrl>>()
+        .unwrap_err();
+    assert_eq!(error.kind(), ValidationErrorKind::ControlChar);
+    assert_log_safe(&error, "/icon\u{7}.svg");
 }
 
 use crate::ValidationErrorKind;
@@ -123,6 +170,10 @@ const CANDIDATES: &[&str] = &[
     "a\u{7}b",
     "a\u{9f}b",
     "a\tb",
+    "a\u{202e}b",
+    "/icon\u{202e}.svg",
+    "/icon\u{7}.svg",
+    "/\\evil",
     "\u{e9}t\u{e9}",
     "aaaaaaaaaaaaaaaaaaaa",
     "aaaaaaaaaaaaaaaaaaaaa",

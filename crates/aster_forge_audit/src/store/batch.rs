@@ -405,7 +405,9 @@ async fn store_chunk(
         models.push(entry.into_active_model());
     }
     // `MySQL`'s driver counts a skipped duplicate as an affected row, so the count says nothing
-    // there.
+    // there. Overlapping batches can deadlock on both `MySQL` (duplicate-key locks) and
+    // `PostgreSQL` (`ON CONFLICT DO NOTHING` waits on an uncommitted conflicting insert); the
+    // error is classified as retryable and a retry is safe.
     let written = Entity::insert_many(models)
         .on_conflict_do_nothing_on([Column::IdempotencyKey])
         .exec_without_returning(txn)

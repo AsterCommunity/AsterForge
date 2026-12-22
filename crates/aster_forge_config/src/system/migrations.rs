@@ -1,5 +1,6 @@
 //! The Forge migrations of the config domain (feature `migrations`): the frozen entries that
-//! create `aster_forge_system_config`, and the legacy-table import.
+//! create `aster_forge_system_config` and its dependency-validator lock table, and the
+//! legacy-table import.
 //!
 //! Products extend [`migrations()`] into their `ForgeMigrations` and start through
 //! `run_product_migrations`, which records the entries as `com.astercosm.forge.config/<entry>` in
@@ -15,6 +16,7 @@ use aster_forge_db_migration::ForgeMigrationSet;
 
 pub mod legacy;
 mod m20261204_000001_system_config;
+mod m20261223_000001_system_config_lock;
 pub(crate) mod names;
 
 /// The config domain's migration set: its entries in order, declaring the store's tables, for
@@ -32,6 +34,7 @@ pub fn migrations() -> ForgeMigrationSet {
         crate::system::SystemConfigStore::tables(),
     )
     .entry(m20261204_000001_system_config::ENTRY)
+    .entry(m20261223_000001_system_config_lock::ENTRY)
 }
 
 #[cfg(test)]

@@ -61,6 +61,7 @@ database_support::backend_tests! {
         a_bearer_session_is_read_by_its_id,
         a_rotation_replaces_the_token_once,
         the_cap_revokes_the_oldest_bearer_sessions,
+        the_cap_does_not_age_a_session_rotated_by_a_slow_clock,
         bearer_and_browser_sessions_end_apart,
         a_restricted_account_gets_no_bearer_session,
         #[cfg(feature = "test-support")]
@@ -103,7 +104,8 @@ mod store;
 use bearer::{
     a_bearer_session_is_live_until_it_ends, a_bearer_session_is_read_by_its_id,
     a_restricted_account_gets_no_bearer_session, a_rotation_replaces_the_token_once,
-    bearer_and_browser_sessions_end_apart, the_cap_revokes_the_oldest_bearer_sessions,
+    bearer_and_browser_sessions_end_apart, the_cap_does_not_age_a_session_rotated_by_a_slow_clock,
+    the_cap_revokes_the_oldest_bearer_sessions,
 };
 #[cfg(feature = "test-support")]
 use bearer::{a_test_support_bearer_session_honours_keep, a_test_support_bearer_session_is_live};

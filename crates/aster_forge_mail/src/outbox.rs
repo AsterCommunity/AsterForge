@@ -52,6 +52,12 @@ pub use template_code::MailTemplateCode;
 #[cfg(feature = "runtime-component")]
 pub const DEFAULT_MARK_SENT_RETRY_DELAYS_MS: &[u64] = &[0, 100, 500, 2_000, 5_000];
 
+/// The longest total of a dispatch config's `mark_sent` retry delays, in milliseconds: five
+/// minutes. The delays sum into the takeover window, so an unbounded total would stretch how
+/// long a row stays claimed after a process crashes mid-send.
+#[cfg(feature = "runtime-component")]
+const MAX_MARK_SENT_RETRY_DELAY_TOTAL_MS: u64 = 300_000;
+
 /// Why a mail outbox value was refused: a [`MailTemplateCode`] that [`MailTemplateCode::parse`]
 /// rejects, or a request field of `MailOutboxStore` (`MailOutboxStoreError::InvalidEntry`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -350,42 +356,104 @@ pub const MAIL_OUTBOX_TAKEOVER_MARGIN: Duration = Duration::from_mins(1);
 const HALF_TAKEOVER_MARGIN: Duration =
     Duration::from_secs(MAIL_OUTBOX_TAKEOVER_MARGIN.as_secs() / 2);
 
+/// Why [`MailOutboxDispatchConfig::new`] or
+/// [`MailOutboxDispatchConfig::mark_sent_retry_delays_ms`] refused a dispatch config.
+#[cfg(feature = "runtime-component")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MailOutboxDispatchConfigError {
+    /// The batch size is zero: every pass would list no rows, so no mail is ever delivered or
+    /// drained.
+    #[error("the mail outbox dispatch batch size must be at least one row")]
+    ZeroBatchSize,
+    /// The drain round cap is zero: a shutdown drain would send nothing.
+    #[error("the mail outbox drain must run at least one round")]
+    ZeroDrainRounds,
+    /// The `mark_sent` retry delays sum past the cap: the takeover window (which includes their
+    /// sum) would grow past five minutes, delaying recovery of a row whose dispatcher crashed
+    /// after claiming it.
+    #[error("the mail outbox mark_sent retry delays may total at most {max_ms} ms")]
+    MarkSentRetriesTooLong {
+        /// The longest accepted total, in milliseconds.
+        max_ms: u64,
+    },
+}
+
 /// Configuration for the shared mail outbox dispatcher.
 ///
 /// It configures no time value of its own. The sender's send timeout
 /// ([`MailSender::send_timeout`](crate::MailSender::send_timeout)) bounds each delivery, and the window after which another
 /// dispatcher may take over a processing row ([`Self::processing_stale`]) is derived from it, so
 /// a takeover only ever happens after the first dispatcher has given up on the row.
+///
+/// Its bounds are validated at construction: a zero batch size or drain round cap would silently
+/// starve every delivery or drain, and an unbounded `mark_sent` retry total would stretch the
+/// takeover window. Those fields are private so an invalid value cannot be written afterwards;
+/// build the config once at startup so a refused value stops startup.
 #[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxDispatchConfig {
     /// Maximum rows loaded in one dispatch pass.
-    pub batch_size: u64,
+    batch_size: u64,
     /// Maximum dispatch rounds during a drain pass.
-    pub drain_max_rounds: usize,
-    /// Delivery retry policy.
+    drain_max_rounds: usize,
+    /// Delivery retry policy. Public because its own constructor validates it; the other fields
+    /// are private so an invalid value cannot be written after construction.
     pub retry_policy: MailOutboxRetryPolicy,
     /// Retry delays for marking a row as sent after delivery success. Their sum is part of
-    /// [`Self::processing_stale`].
-    pub mark_sent_retry_delays_ms: &'static [u64],
+    /// [`Self::processing_stale`] and is capped by
+    /// [`Self::mark_sent_retry_delays_ms`].
+    mark_sent_retry_delays_ms: &'static [u64],
 }
 
 #[cfg(feature = "runtime-component")]
 impl MailOutboxDispatchConfig {
     /// Creates a dispatch config with the default `mark_sent` retry delays
     /// ([`DEFAULT_MARK_SENT_RETRY_DELAYS_MS`]).
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// [`MailOutboxDispatchConfigError::ZeroBatchSize`] for `batch_size == 0` and
+    /// [`MailOutboxDispatchConfigError::ZeroDrainRounds`] for `drain_max_rounds == 0`.
     pub const fn new(
         batch_size: u64,
         drain_max_rounds: usize,
         retry_policy: MailOutboxRetryPolicy,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, MailOutboxDispatchConfigError> {
+        if batch_size == 0 {
+            return Err(MailOutboxDispatchConfigError::ZeroBatchSize);
+        }
+        if drain_max_rounds == 0 {
+            return Err(MailOutboxDispatchConfigError::ZeroDrainRounds);
+        }
+        Ok(Self {
             batch_size,
             drain_max_rounds,
             retry_policy,
             mark_sent_retry_delays_ms: DEFAULT_MARK_SENT_RETRY_DELAYS_MS,
+        })
+    }
+
+    /// Replaces the default `mark_sent` retry delays with `delays_ms`; their total may be at
+    /// most five minutes. An empty slice still makes one immediate `mark_sent` attempt.
+    ///
+    /// # Errors
+    ///
+    /// [`MailOutboxDispatchConfigError::MarkSentRetriesTooLong`] when the delays total more than
+    /// `max_ms` (saturating, so values that would overflow are refused too).
+    pub fn mark_sent_retry_delays_ms(
+        mut self,
+        delays_ms: &'static [u64],
+    ) -> Result<Self, MailOutboxDispatchConfigError> {
+        let total = delays_ms
+            .iter()
+            .fold(0_u64, |sum, delay| sum.saturating_add(*delay));
+        if total > MAX_MARK_SENT_RETRY_DELAY_TOTAL_MS {
+            return Err(MailOutboxDispatchConfigError::MarkSentRetriesTooLong {
+                max_ms: MAX_MARK_SENT_RETRY_DELAY_TOTAL_MS,
+            });
         }
+        self.mark_sent_retry_delays_ms = delays_ms;
+        Ok(self)
     }
 
     /// How long a row stays claimed before another dispatcher may take it over, for a dispatch
