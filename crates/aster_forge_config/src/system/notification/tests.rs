@@ -179,4 +179,5 @@ mod messages;
 mod panic_isolation;
 mod subscription;
 mod supervisor;
+mod supervisor_restart;
 mod worker;
