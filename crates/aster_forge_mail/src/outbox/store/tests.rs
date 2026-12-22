@@ -301,6 +301,7 @@ fn dispatch_config() -> MailOutboxDispatchConfig {
         1,
         MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy"),
     )
+    .expect("valid dispatch config")
 }
 
 /// Sends `delivery` with a fixed rendering (subject `Sent subject`) through the pass's sender.

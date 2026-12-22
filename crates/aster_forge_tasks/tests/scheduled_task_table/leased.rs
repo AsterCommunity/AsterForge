@@ -13,7 +13,7 @@ use aster_forge_runtime::{
 };
 use aster_forge_tasks::{
     LeasedScheduledRuntimeConfig, ScheduledRunOutcome, ScheduledRuntimeTaskGroup, ScheduledTask,
-    ScheduledTaskDbStore, ScheduledTaskName, TaskRuntimeStatus,
+    ScheduledTaskDbStore, ScheduledTaskName, TaskCoreError, TaskRuntimeStatus,
 };
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -163,6 +163,42 @@ impl Group {
         assert!(!self.status.is_running());
         assert!(!self.status.ready());
     }
+}
+
+/// The claim TTL builder refuses zero and sub-second TTLs at construction, accepts the
+/// one-second minimum, and leaves the default (two minutes) usable without a call.
+pub(super) async fn a_claim_ttl_below_one_second_is_refused_at_construction(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::new(at(0, 0));
+    let (tasks, leases) = stores(&db, &clock).await;
+    let config = || {
+        LeasedScheduledRuntimeConfig::new(
+            NAMESPACE,
+            lease(owner(), Duration::from_millis(500)),
+            leases.clone(),
+            tasks.clone(),
+        )
+    };
+    for refused in [Duration::ZERO, Duration::from_millis(999)] {
+        match config().claim_ttl(refused) {
+            Err(TaskCoreError::ScheduledClaimTtlTooShort) => {}
+            Err(other) => panic!("unexpected error for {refused:?}: {other:?}"),
+            Ok(_) => panic!("a {refused:?} claim TTL must be refused"),
+        }
+    }
+    let Ok(accepted) = config().claim_ttl(Duration::from_secs(1)) else {
+        panic!("one second is the accepted minimum");
+    };
+    assert!(
+        !accepted.status().is_running(),
+        "the accepted config is usable"
+    );
+    assert_eq!(
+        TaskCoreError::ScheduledClaimTtlTooShort.to_string(),
+        "a scheduled task claim TTL must be at least one second"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
 }
 
 /// The leader runs its scheduled task, records the run as its run status, and releases the lease at

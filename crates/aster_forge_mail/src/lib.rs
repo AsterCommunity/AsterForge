@@ -94,8 +94,9 @@ pub use outbox::{MailOutboxFieldProblem, MailOutboxStatus, MailTemplateCode, Sto
 #[cfg(feature = "runtime-component")]
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
-    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxRetryPolicy, MailOutboxRetryPolicyError, retry_delay_secs,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDispatchConfig, MailOutboxDispatchConfigError,
+    MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxRetryPolicy,
+    MailOutboxRetryPolicyError, retry_delay_secs,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,

@@ -174,7 +174,10 @@ impl TaskStore {
     /// # Errors
     ///
     /// [`TaskStoreError::InvalidEntry`] for a task without a target, and those of
-    /// [`Self::enqueue_in`].
+    /// [`Self::enqueue_in`]. Accepted limit: a newest task for the target that does not decode
+    /// (written outside the store) makes this call return [`TaskStoreError::CorruptRow`] naming
+    /// it; it is not quarantined, so every ensure for that kind and target fails the same way
+    /// until an operator repairs or deletes the row. Other targets and kinds are unaffected.
     pub(crate) async fn ensure(
         &self,
         namespace: &ReverseDns,
@@ -196,6 +199,10 @@ impl TaskStore {
 }
 
 /// The newest task of `kind` for `target`.
+///
+/// An undecodable row (driver-read or lifecycle) is reported as [`TaskStoreError::CorruptRow`]
+/// and left unmarked: the quarantine is only set by claims and purges, and skipping a corrupt
+/// newest row would decide the ensure on stale state.
 async fn latest(
     txn: &impl InTransaction,
     namespace: &ReverseDns,
@@ -217,6 +224,10 @@ async fn latest(
 }
 
 /// The task holding `dedupe_key`, after an insert that wrote nothing.
+///
+/// A holder that does not decode is reported as [`TaskStoreError::CorruptRow`] naming it and is
+/// not quarantined: the unique key keeps the row, so enqueues with that key fail until an
+/// operator repairs or deletes it.
 async fn held_by(
     txn: &impl InTransaction,
     namespace: &ReverseDns,

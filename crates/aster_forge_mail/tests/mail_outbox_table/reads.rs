@@ -31,7 +31,8 @@ async fn pass(store: &MailOutboxStore, clock: &ManualClock, at: DateTime<Utc>, m
                 1,
                 MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN)
                     .expect("valid retry policy"),
-            ),
+            )
+            .expect("valid dispatch config"),
             &memory_sender(),
             |delivery| async move {
                 if delivery.row().to_address.starts_with("ok") {

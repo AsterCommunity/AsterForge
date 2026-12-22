@@ -205,6 +205,7 @@ async fn contract(backend: Backend) {
     adoption_refuses_unplaceable_rows(backend).await;
     adoption_refuses_bad_renames(backend).await;
     adoption_resumes_after_the_rename(backend).await;
+    leased::a_claim_ttl_below_one_second_is_refused_at_construction(backend).await;
     leased::the_leader_runs_its_workers_and_releases_the_lease(backend).await;
     leased::a_healthy_standby_is_ready_and_a_failing_store_is_not(backend).await;
     leased::a_leader_whose_store_fails_stops_and_is_not_ready(backend).await;

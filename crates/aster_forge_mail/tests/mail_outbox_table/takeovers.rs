@@ -28,6 +28,7 @@ impl FirstOutcome {
             MailOutboxRetryPolicy::new(max_attempts, DEFAULT_ERROR_MAX_LEN)
                 .expect("valid retry policy"),
         )
+        .expect("valid dispatch config")
     }
 
     async fn deliver(self, delivery: Delivery) -> Result<(), TestDispatchError> {
@@ -272,7 +273,8 @@ pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: 
         .created();
     clock.set(first_at);
     let policy = MailOutboxRetryPolicy::new(2, DEFAULT_ERROR_MAX_LEN).expect("valid retry policy");
-    let config = MailOutboxDispatchConfig::new(20, 1, policy.clone());
+    let config =
+        MailOutboxDispatchConfig::new(20, 1, policy.clone()).expect("valid dispatch config");
     // The second dispatcher's retry is due exactly at the first one's clock.
     let second_at = first_at - Duration::seconds(policy.retry_delay_secs(1));
     let deliveries = std::sync::Mutex::new(Vec::new());

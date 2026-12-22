@@ -28,6 +28,11 @@ pub enum TaskCoreError {
         /// The configured lease, in seconds.
         lease_ttl_secs: u64,
     },
+    /// A scheduled task group's claim TTL is shorter than the one-second minimum: a zero TTL
+    /// never claims a firing, and a sub-second one can expire before the renewal loop's first
+    /// tick, letting another runtime reclaim the firing while its body still runs.
+    #[error("a scheduled task claim TTL must be at least one second")]
+    ScheduledClaimTtlTooShort,
     /// A handler's lane was not added to the queue's consumers.
     #[error("the {kind} task handler runs on lane {lane}, which the consumers do not declare")]
     LaneUndeclared {

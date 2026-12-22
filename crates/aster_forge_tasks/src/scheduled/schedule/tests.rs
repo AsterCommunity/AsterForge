@@ -61,6 +61,10 @@ pub(super) fn test_key() -> ScheduledTaskKey {
 struct MemoryScheduleStore {
     calls: Arc<AtomicUsize>,
     renewals: Arc<AtomicUsize>,
+    /// When each renewal started, on tokio's clock, for the tick-schedule tests.
+    renewed_at: Arc<Mutex<Vec<tokio::time::Instant>>>,
+    /// A delay each renewal call sleeps before answering, popped in call order.
+    renewal_delay: Arc<Mutex<std::collections::VecDeque<Duration>>>,
     renewal_script: Arc<Mutex<std::collections::VecDeque<Result<FencedWrite, std::io::Error>>>>,
     /// Cancelled while a claim is in flight, like a lease deadline passing mid-claim.
     cancel_during_claim: Arc<Mutex<Option<CancellationToken>>>,
@@ -141,6 +145,18 @@ impl ScheduledTaskStore for MemoryScheduleStore {
         assert_eq!(renewal.claim.key.name().as_str(), "cleanup");
         assert!(!renewal.claim_ttl.is_zero());
         self.renewals.fetch_add(1, Ordering::SeqCst);
+        self.renewed_at
+            .lock()
+            .expect("renewal times should lock")
+            .push(tokio::time::Instant::now());
+        let delay = self
+            .renewal_delay
+            .lock()
+            .expect("renewal delay should lock")
+            .pop_front();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         let scripted = self
             .renewal_script
             .lock()
@@ -176,6 +192,8 @@ fn memory_store() -> MemoryScheduleStore {
     MemoryScheduleStore {
         calls: Arc::new(AtomicUsize::new(0)),
         renewals: Arc::new(AtomicUsize::new(0)),
+        renewed_at: Arc::new(Mutex::new(Vec::new())),
+        renewal_delay: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         renewal_script: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         cancel_during_claim: Arc::new(Mutex::new(None)),
         cancel_during_ensure: Arc::new(Mutex::new(None)),
@@ -472,6 +490,89 @@ fn claim_renew_interval_is_one_third_of_ttl_with_floor() {
     assert_eq!(
         scheduled_claim_renew_interval(std::time::Duration::ZERO),
         std::time::Duration::from_millis(10)
+    );
+}
+
+/// The documented boundary of the renewal schedule: renewal ticks fall at `TTL/3`, `2·TTL/3`
+/// and `TTL`. With the first two renewals failing, the third falls exactly at the original
+/// claim expiry (not before), where another runtime may reclaim the firing.
+#[tokio::test(start_paused = true)]
+async fn two_failed_renewals_place_the_third_tick_at_the_original_expiry() {
+    let store = memory_store();
+    {
+        let mut script = store
+            .renewal_script
+            .lock()
+            .expect("renewal script should lock");
+        script.push_back(Err(std::io::Error::other("store unavailable")));
+        script.push_back(Err(std::io::Error::other("store unavailable")));
+        script.push_back(Ok(FencedWrite::Fenced));
+    }
+    let renewed_at = store.renewed_at.clone();
+    let claim_ttl = std::time::Duration::from_secs(30);
+    let started = tokio::time::Instant::now();
+    run_scheduled_claim_renewal_loop(
+        store,
+        test_claim(),
+        claim_ttl,
+        scheduled_claim_renew_interval(claim_ttl),
+        CancellationToken::new(),
+    )
+    .await;
+    let times = renewed_at.lock().expect("renewal times").clone();
+    let elapsed: Vec<std::time::Duration> =
+        times.iter().map(|at| at.duration_since(started)).collect();
+    assert_eq!(
+        elapsed,
+        [
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(20),
+            claim_ttl,
+        ],
+        "ticks at TTL/3, 2TTL/3 and TTL"
+    );
+}
+
+/// A renewal that outlasts its next tick shifts that tick later (`Delay` behavior): the first
+/// renewal starts at TTL/3 (10 s) and runs for half a TTL, so the second starts at its finish
+/// (25 s) instead of the scheduled 2·TTL/3 (20 s); it never catches up earlier.
+#[tokio::test(start_paused = true)]
+async fn a_delayed_renewal_shifts_the_next_tick_later() {
+    let store = memory_store();
+    {
+        store
+            .renewal_delay
+            .lock()
+            .expect("renewal delay should lock")
+            .push_back(std::time::Duration::from_secs(15));
+        let mut script = store
+            .renewal_script
+            .lock()
+            .expect("renewal script should lock");
+        script.push_back(Ok(FencedWrite::Applied));
+        script.push_back(Ok(FencedWrite::Fenced));
+    }
+    let renewed_at = store.renewed_at.clone();
+    let claim_ttl = std::time::Duration::from_secs(30);
+    let started = tokio::time::Instant::now();
+    run_scheduled_claim_renewal_loop(
+        store,
+        test_claim(),
+        claim_ttl,
+        scheduled_claim_renew_interval(claim_ttl),
+        CancellationToken::new(),
+    )
+    .await;
+    let times = renewed_at.lock().expect("renewal times").clone();
+    let elapsed: Vec<std::time::Duration> =
+        times.iter().map(|at| at.duration_since(started)).collect();
+    assert_eq!(
+        elapsed,
+        [
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(25),
+        ],
+        "the second tick shifts to the first renewal's finish, not the scheduled 20s"
     );
 }
 

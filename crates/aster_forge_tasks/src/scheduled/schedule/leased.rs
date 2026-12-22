@@ -12,8 +12,11 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 
 use aster_forge_runtime::{RuntimeLeaseDbStore, RuntimeLeaseHealth};
 
+use super::run::MIN_SCHEDULED_CLAIM_TTL;
 use super::{ScheduledPeriodicTask, ScheduledTask, run_scheduled_periodic_task};
-use crate::{BackgroundTasks, ScheduledRunOutcome, ScheduledTaskDbStore, ScheduledTaskKey};
+use crate::{
+    BackgroundTasks, ScheduledRunOutcome, ScheduledTaskDbStore, ScheduledTaskKey, TaskCoreError,
+};
 
 /// Configuration for a leased group of scheduled runtime tasks.
 ///
@@ -72,11 +75,22 @@ impl LeasedScheduledRuntimeConfig {
         self.status.clone()
     }
 
-    /// Sets the scheduled task claim TTL.
-    #[must_use]
-    pub const fn claim_ttl(mut self, claim_ttl: Duration) -> Self {
+    /// Sets the scheduled task claim TTL, rejecting values below one second.
+    ///
+    /// Build the config once on the startup path so a refused value stops startup instead of
+    /// leaving every scheduled task unable to claim (zero) or reclaimed between renewal ticks
+    /// (sub-second). A successful renewal extends a claim to its own reading plus this TTL; the
+    /// runner renews every third of it.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskCoreError::ScheduledClaimTtlTooShort`] when `claim_ttl` is shorter than one second.
+    pub fn claim_ttl(mut self, claim_ttl: Duration) -> Result<Self, TaskCoreError> {
+        if claim_ttl < MIN_SCHEDULED_CLAIM_TTL {
+            return Err(TaskCoreError::ScheduledClaimTtlTooShort);
+        }
         self.claim_ttl = claim_ttl;
-        self
+        Ok(self)
     }
 
     /// Runs this configured leased scheduled runtime group until shutdown.
