@@ -470,7 +470,7 @@ impl Memory {
                 lock.token == renewal.token()
                     && (!self.refresh_rechecks_lock
                         || (lock.covers(renewal.target().path())
-                            && !lock.timeout_at.is_some_and(|timeout_at| timeout_at <= NOW)))
+                            && lock.timeout_at.is_none_or(|timeout_at| timeout_at > NOW)))
             })
             .ok_or(DavLockError::TokenMismatch)?;
         lock.timeout_at = Some(NOW + renewal.timeout());
