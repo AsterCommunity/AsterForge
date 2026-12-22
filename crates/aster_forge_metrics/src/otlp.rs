@@ -427,111 +427,113 @@ impl HttpExporter {
     /// points follow the same edge on their own run.
     fn record(&self, result: Result<&ExportReport, &MetricError>) {
         match result {
-            Ok(report) => {
-                self.diagnostics
-                    .inner
-                    .successes
-                    .fetch_add(1, Ordering::Relaxed);
-                self.diagnostics
-                    .inner
-                    .consecutive_failures
-                    .store(0, Ordering::Relaxed);
-                if report.dropped_data_points > 0 {
-                    self.diagnostics
-                        .inner
-                        .dropped_data_points
-                        .fetch_add(report.dropped_data_points, Ordering::Relaxed);
-                }
-                // A diagnostics timestamp for operators, never stored or compared by Forge; a
-                // clock before the Unix epoch reads as zero, like "no success yet".
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "exemption 4 of #404: an operator diagnostic, never stored or compared; aster_forge_metrics has no aster_forge_db outside its db feature"
-                )]
-                let now =
-                    aster_forge_utils::time::TimeSource::now(&aster_forge_utils::time::SystemClock);
-                self.diagnostics.inner.last_success_unix_seconds.store(
-                    u64::try_from(now.timestamp()).unwrap_or_default(),
-                    Ordering::Relaxed,
+            Ok(report) => self.record_success(*report),
+            Err(error) => self.record_failure(error),
+        }
+    }
+
+    fn record_success(&self, report: ExportReport) {
+        self.diagnostics
+            .inner
+            .successes
+            .fetch_add(1, Ordering::Relaxed);
+        self.diagnostics
+            .inner
+            .consecutive_failures
+            .store(0, Ordering::Relaxed);
+        if report.dropped_data_points > 0 {
+            self.diagnostics
+                .inner
+                .dropped_data_points
+                .fetch_add(report.dropped_data_points, Ordering::Relaxed);
+        }
+        // A diagnostics timestamp for operators, never stored or compared by Forge; a clock
+        // before the Unix epoch reads as zero, like "no success yet".
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "exemption 4 of #404: an operator diagnostic, never stored or compared; aster_forge_metrics has no aster_forge_db outside its db feature"
+        )]
+        let now = aster_forge_utils::time::TimeSource::now(&aster_forge_utils::time::SystemClock);
+        self.diagnostics.inner.last_success_unix_seconds.store(
+            u64::try_from(now.timestamp()).unwrap_or_default(),
+            Ordering::Relaxed,
+        );
+        if self.export_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
+            aster_forge_logging::info!("OTLP metrics export recovered");
+        }
+        if report.dropped_data_points == 0 {
+            if self.drop_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
+                aster_forge_logging::info!(
+                    "OTLP metrics export no longer skips out-of-range data points"
                 );
-                if self.export_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
-                    aster_forge_logging::info!("OTLP metrics export recovered");
-                }
-                if report.dropped_data_points == 0 {
-                    if self.drop_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
-                        aster_forge_logging::info!(
-                            "OTLP metrics export no longer skips out-of-range data points"
-                        );
-                    }
-                } else if self.drop_failing.failed() == aster_forge_logging::FailureRun::Started {
-                    aster_forge_logging::warn!(
-                        dropped_data_points = report.dropped_data_points,
-                        "OTLP metrics export skipped out-of-range u64 data points"
-                    );
-                } else {
-                    aster_forge_logging::debug!(
-                        dropped_data_points = report.dropped_data_points,
-                        "OTLP metrics export skipped out-of-range u64 data points"
-                    );
-                }
             }
-            Err(error) => {
-                self.diagnostics
-                    .inner
-                    .failures
-                    .fetch_add(1, Ordering::Relaxed);
-                let consecutive = self
-                    .diagnostics
-                    .inner
-                    .consecutive_failures
-                    .fetch_add(1, Ordering::Relaxed)
-                    .saturating_add(1);
-                let run = self.export_failing.failed();
-                if consecutive == FAILURE_ESCALATION_AFTER {
-                    aster_forge_logging::warn!(
-                        error = error as &dyn std::error::Error,
-                        consecutive_failures = consecutive,
-                        "OTLP metrics export keeps failing; snapshots are still rejected"
-                    );
-                    return;
-                }
-                let request_bytes = self
-                    .diagnostics
-                    .inner
-                    .last_request_bytes
-                    .load(Ordering::Relaxed);
-                let max_request_bytes =
-                    u64::try_from(self.config.max_request_bytes).unwrap_or(u64::MAX);
-                if request_bytes > max_request_bytes {
-                    if run == aster_forge_logging::FailureRun::Started {
-                        aster_forge_logging::warn!(
-                            error = error as &dyn std::error::Error,
-                            request_bytes,
-                            max_request_bytes,
-                            "OTLP metrics export request exceeds max_request_bytes; the snapshot \
-                             was not sent"
-                        );
-                    } else {
-                        aster_forge_logging::debug!(
-                            error = error as &dyn std::error::Error,
-                            request_bytes,
-                            max_request_bytes,
-                            "OTLP metrics export request exceeds max_request_bytes; the snapshot \
-                             was not sent"
-                        );
-                    }
-                } else if run == aster_forge_logging::FailureRun::Started {
-                    aster_forge_logging::warn!(
-                        error = error as &dyn std::error::Error,
-                        "OTLP metrics export failed; retrying with the next snapshot"
-                    );
-                } else {
-                    aster_forge_logging::debug!(
-                        error = error as &dyn std::error::Error,
-                        "OTLP metrics export failed; retrying with the next snapshot"
-                    );
-                }
+        } else if self.drop_failing.failed() == aster_forge_logging::FailureRun::Started {
+            aster_forge_logging::warn!(
+                dropped_data_points = report.dropped_data_points,
+                "OTLP metrics export skipped out-of-range u64 data points"
+            );
+        } else {
+            aster_forge_logging::debug!(
+                dropped_data_points = report.dropped_data_points,
+                "OTLP metrics export skipped out-of-range u64 data points"
+            );
+        }
+    }
+
+    fn record_failure(&self, error: &MetricError) {
+        self.diagnostics
+            .inner
+            .failures
+            .fetch_add(1, Ordering::Relaxed);
+        let consecutive = self
+            .diagnostics
+            .inner
+            .consecutive_failures
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        let run = self.export_failing.failed();
+        if consecutive == FAILURE_ESCALATION_AFTER {
+            aster_forge_logging::warn!(
+                error = error as &dyn std::error::Error,
+                consecutive_failures = consecutive,
+                "OTLP metrics export keeps failing; snapshots are still rejected"
+            );
+            return;
+        }
+        let request_bytes = self
+            .diagnostics
+            .inner
+            .last_request_bytes
+            .load(Ordering::Relaxed);
+        let max_request_bytes = u64::try_from(self.config.max_request_bytes).unwrap_or(u64::MAX);
+        if request_bytes > max_request_bytes {
+            if run == aster_forge_logging::FailureRun::Started {
+                aster_forge_logging::warn!(
+                    error = error as &dyn std::error::Error,
+                    request_bytes,
+                    max_request_bytes,
+                    "OTLP metrics export request exceeds max_request_bytes; the snapshot was not \
+                     sent"
+                );
+            } else {
+                aster_forge_logging::debug!(
+                    error = error as &dyn std::error::Error,
+                    request_bytes,
+                    max_request_bytes,
+                    "OTLP metrics export request exceeds max_request_bytes; the snapshot was not \
+                     sent"
+                );
             }
+        } else if run == aster_forge_logging::FailureRun::Started {
+            aster_forge_logging::warn!(
+                error = error as &dyn std::error::Error,
+                "OTLP metrics export failed; retrying with the next snapshot"
+            );
+        } else {
+            aster_forge_logging::debug!(
+                error = error as &dyn std::error::Error,
+                "OTLP metrics export failed; retrying with the next snapshot"
+            );
         }
     }
 }
