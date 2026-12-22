@@ -43,15 +43,30 @@ where
     // a cycle with the lock holder. Each try statement ends its transaction.
     let mut wait = LockWait::start(DbBackend::Postgres);
     let timeout = std::time::Duration::from_secs(options.lock_timeout_seconds());
-    let started = std::time::Instant::now();
+    let poll_interval = std::time::Duration::from_millis(25);
+    let started = tokio::time::Instant::now();
+    let deadline = started.checked_add(timeout);
     loop {
-        let row = dedicated
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT pg_try_advisory_lock($1)",
-                [options.postgres_advisory_key.into()],
-            ))
-            .await
+        let query = dedicated.query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT pg_try_advisory_lock($1)",
+            [options.postgres_advisory_key.into()],
+        ));
+        // Bound the query itself by the remaining budget: a stalled driver answer must not
+        // extend the wait past the configured timeout. Closing the session on timeout also
+        // releases any lock the server granted after the client gave up.
+        let result = match deadline {
+            Some(deadline) => {
+                if let Ok(result) = tokio::time::timeout_at(deadline, query).await {
+                    result
+                } else {
+                    close_session(dedicated).await;
+                    return Err(MigrationLockError::Timeout);
+                }
+            }
+            None => query.await,
+        };
+        let row = result
             .map_err(lock_session(DriverStage::Operation))?
             .ok_or(MigrationLockError::UnexpectedResult {
                 step: MigrationLockStep::Acquire,
@@ -69,12 +84,18 @@ where
             break;
         }
         wait.held_elsewhere();
-        if started.elapsed() >= timeout {
+        let Some(deadline) = deadline else {
+            tokio::time::sleep(poll_interval).await;
+            continue;
+        };
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
             // Close the private pool: this session never took the lock, and the wait is over.
             close_session(dedicated).await;
             return Err(MigrationLockError::Timeout);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let next_poll = now.checked_add(poll_interval).unwrap_or(deadline);
+        tokio::time::sleep_until(next_poll.min(deadline)).await;
     }
     wait.acquired();
     let result = if options.postgres_callback == super::PostgresCallback::InTransaction {

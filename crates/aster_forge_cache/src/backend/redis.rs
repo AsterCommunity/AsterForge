@@ -422,8 +422,8 @@ where
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
         self.flush_byte_deletes().await;
         if self.byte_pending.contains(key.as_bytes()) {
-            // Same as `get_bytes`: the delete inside the take has not landed on Redis, so the
-            // value there is one this instance should not serve. The local shadow only.
+            // Same as `get_bytes`: the delete inside the take has not been confirmed on Redis,
+            // so the value there is one this instance should not serve. The local shadow only.
             return self.local.take_bytes(key).await;
         }
         match self
@@ -437,9 +437,9 @@ where
             }
             Ok(None) => self.local.take_bytes(key).await,
             Err(_) => {
-                // The pop did not land: the caller learned nothing, and the value stays live on
-                // Redis. Keep it pending like a delete, so this instance replays it and does not
-                // serve the value until the replay lands.
+                // The pop was not confirmed (it may have run): the caller learned nothing and
+                // the value may still be live on Redis. Keep it pending like a delete, so this
+                // instance replays it and does not serve the value until the replay lands.
                 self.record_byte_deletes(&[key.as_bytes()]);
                 self.local.take_bytes(key).await
             }

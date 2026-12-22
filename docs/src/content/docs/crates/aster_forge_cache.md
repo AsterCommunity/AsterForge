@@ -357,7 +357,7 @@ Forge 只负责后端机制，不负责产品可用性策略。
 
 ### Redis 没确认的字节键删除（#923、#927、#928）
 
-`delete`、`delete_many` 以及 `take_bytes` 里 Redis 的 pop 没落到 Redis（连接失败、超时或命令错误）时，这个删除会留在本实例的待补删表里：
+`delete`、`delete_many` 以及 `take_bytes` 的 pop 没有获得 Redis 确认（连接失败、超时或命令错误）时，这个删除会留在本实例的待补删表里；连接失败或超时时删除可能已经在 Redis 执行，所以一次失败的 `take_bytes` 不保证原值还在 Redis：
 
 - 补删成功之前不读这个 key 的 Redis 值（`get_bytes` / `take_bytes` 只看本地影子），避免读出本该被删除的旧值。
 - 本实例下一次字节操作（`get_bytes`、`take_bytes`、`delete`、`delete_many`）开始前先重放待补删的 `DEL`；重放幂等，成功后从表里清掉。

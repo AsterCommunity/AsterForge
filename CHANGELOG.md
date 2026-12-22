@@ -8808,8 +8808,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 - **Redis byte-key deletes that did not land are replayed instead of resurfacing stale values
   (`aster_forge_cache`, #923, #927, #928)** — a `delete` / `delete_many` whose `DEL` Redis did
-  not confirm, and a `take_bytes` whose pop did not land, are kept (bounded at 1,024 keys) and
-  replayed before this instance's next byte-key operation; until the replay lands, `get_bytes` /
+  not confirm, and a `take_bytes` whose pop was not confirmed (it may have run), are kept
+  (bounded at 1,024 keys) and replayed before this instance's next byte-key operation; until the replay lands, `get_bytes` /
   `take_bytes` for that key read only the local shadow. A successful write of the same key
   (`set_bytes`, a claimed `set_bytes_if_absent`, or an `increment` that wrote a value) cancels
   the kept delete only when it was recorded before the write began, so the replay cannot land
