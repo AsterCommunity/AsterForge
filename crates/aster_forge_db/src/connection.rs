@@ -1,6 +1,5 @@
 //! Database connection helpers and `SQLite` reader/writer pool setup.
 
-use crate::ExecuteSql as _;
 use crate::metrics::{DbMetricsRecorder, DbQueryMetric, SharedDbMetricsRecorder};
 use crate::{DbConfigProblem, DbError, DbOpenError, DriverError, DriverStage, Result, retry};
 use aster_forge_utils::url::CredentialedUrl;
@@ -698,9 +697,12 @@ async fn connect_once(
     }
     #[cfg(feature = "sqlite")]
     if is_sqlite {
-        // Connection-local PRAGMAs must be applied to every writer connection, not only the
-        // first one: a dropped and reopened connection would otherwise run with SQLite's
-        // defaults (no busy timeout, foreign keys off, full sync).
+        // Validate the file and run the full setup on one connection before creating the pool:
+        // sqlx retries every `after_connect` error until acquire_timeout, which would turn a
+        // permanent setup failure (`file is not a database`, read-only) into `PoolTimedOut`
+        // and drop the driver reason. The pool's `after_connect` still reapplies the
+        // connection-local PRAGMAs to every replacement connection.
+        check_sqlite_writer_setup(&url).await?;
         opt.map_sqlx_sqlite_pool_opts(|pool_options| {
             pool_options.after_connect(|conn, _meta| {
                 Box::pin(async move {
@@ -726,23 +728,6 @@ async fn connect_once(
     let db = db.map_err(connect_error)?;
 
     if is_sqlite {
-        // PRAGMA failures classify like statement failures: transient lock contention
-        // (SQLITE_BUSY while another process initializes the file) stays retryable,
-        // persistent failures (permissions, corrupt file) fail fast. `journal_mode=WAL` is a
-        // file property and is set on this first connection; the connection-local PRAGMAs also
-        // run in `after_connect` above on every reconnect.
-        db.execute_sql("PRAGMA journal_mode=WAL;")
-            .await
-            .map_err(setup_error)?;
-        db.execute_sql(SQLITE_BUSY_TIMEOUT_PRAGMA)
-            .await
-            .map_err(setup_error)?;
-        db.execute_sql("PRAGMA synchronous=NORMAL;")
-            .await
-            .map_err(setup_error)?;
-        db.execute_sql("PRAGMA foreign_keys=ON;")
-            .await
-            .map_err(setup_error)?;
         aster_forge_logging::debug!(
             role = "writer",
             journal_mode = "wal",
@@ -763,9 +748,49 @@ fn setup_error(error: sea_orm::DbErr) -> DriverError {
     DriverError::new(DriverStage::Operation, error)
 }
 
-/// How long a pool acquisition waits for a free connection, matching sqlx's default explicitly
+/// How long a pool acquisition waits for a free connection, matching `sqlx`'s default explicitly
 /// so a change to that default cannot change Forge's timeout unnoticed.
 const ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Opens a one-off `SQLite` writer connection and applies the full startup setup: the
+/// file-level `journal_mode=WAL` and the connection-local PRAGMAs. A permanent setup error is
+/// returned immediately with its driver cause at [`DriverStage::Operation`]; the pool's
+/// `after_connect` cannot do this because `sqlx` retries its errors until `acquire_timeout`.
+#[cfg(feature = "sqlite")]
+async fn check_sqlite_writer_setup(url: &str) -> std::result::Result<(), DriverError> {
+    use sea_orm::sqlx::{Connection as _, Executor as _};
+
+    let options = url
+        .parse::<sea_orm::sqlx::sqlite::SqliteConnectOptions>()
+        .map_err(|error| connect_error(sqlx_conn_error(error)))?
+        // SQLx runs its default `PRAGMA foreign_keys=ON` while connecting; leaving it on would
+        // classify the first statement error (a non-database file) as a connection failure. The
+        // preflight runs the explicit PRAGMAs below so their failures stay `DriverStage::Operation`.
+        .foreign_keys(false);
+    let mut connection = sea_orm::sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|error| connect_error(sqlx_conn_error(error)))?;
+    let setup = async {
+        connection.execute("PRAGMA journal_mode=WAL;").await?;
+        apply_sqlite_connection_pragmas(&mut connection).await
+    }
+    .await;
+    let _closed = connection.close().await;
+    setup.map_err(|error| setup_error(sqlx_statement_error(error)))
+}
+
+/// Wraps a raw `sqlx` connection error as `SeaORM`'s connection error without losing its structure.
+#[cfg(feature = "sqlite")]
+fn sqlx_conn_error(error: sea_orm::sqlx::Error) -> sea_orm::DbErr {
+    sea_orm::DbErr::Conn(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(error)))
+}
+
+/// Wraps a raw `sqlx` statement error as `SeaORM`'s execution error: `DriverError::new` keeps the
+/// statement stage instead of forcing [`DriverStage::Connect`] for connection errors.
+#[cfg(feature = "sqlite")]
+fn sqlx_statement_error(error: sea_orm::sqlx::Error) -> sea_orm::DbErr {
+    sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(error)))
+}
 
 /// The connection-local PRAGMAs every `SQLite` pool connection runs in `after_connect`.
 #[cfg(feature = "sqlite")]

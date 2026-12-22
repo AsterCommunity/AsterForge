@@ -60,3 +60,39 @@ async fn sqlite_writer_reapplies_pragmas_after_connection_is_replaced() {
     );
     writer.close().await.expect("close writer");
 }
+
+/// A permanent writer setup failure is returned at once with its driver cause, not retried by
+/// the pool's `after_connect` into an acquire timeout.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_writer_setup_failure_keeps_the_driver_cause() {
+    use crate::{DbOpenError, DbOpenErrorKind, DriverStage};
+
+    let directory = aster_forge_test::temp::TestTempDir::new("writer-not-a-database");
+    let path = directory.path().join("not-a-database.db");
+    std::fs::write(&path, b"this is not a sqlite database").expect("write corrupt file");
+    let config = DatabaseConfig {
+        url: aster_forge_test::temp::sqlite_database_url(path).into(),
+        pool_size: 1,
+        retry_count: 0,
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), config.opener().open())
+        .await
+        .expect("setup failure must not wait for the pool acquire timeout")
+        .expect_err("a non-SQLite file must be refused");
+    assert_eq!(result.kind(), DbOpenErrorKind::Unreachable);
+    let DbOpenError::Connect(driver) = &result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(
+        driver.stage(),
+        DriverStage::Operation,
+        "driver: {:?}",
+        driver.driver()
+    );
+    assert!(
+        driver.driver().to_string().contains("not a database"),
+        "{:?}",
+        driver.driver()
+    );
+}

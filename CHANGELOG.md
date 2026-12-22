@@ -88,7 +88,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
-- **`aster_forge_redis::validate_client_tls` and `aster_forge_middleware::security_headers::CONTENT_SECURITY_POLICY_VALUE`** — the Redis helper applies the same fail-fast TLS check as `client()` to a caller-built `redis::Client` (used by `aster_forge_events::RedisEventBus::from_client`), and the security-headers constant carries the new default `Content-Security-Policy: frame-ancestors 'self'`.
+- **`aster_forge_redis::validate_client_tls` and `aster_forge_middleware::security_headers::CONTENT_SECURITY_POLICY_VALUE` / `CONTENT_SECURITY_POLICY_DENY_VALUE`** — the Redis helper applies the same fail-fast TLS check as `client()` to a caller-built `redis::Client` (used by `aster_forge_events::RedisEventBus::from_client`), and the security-headers constants carry the new defaults (`frame-ancestors 'self'`, and `'none'` when an existing response sets `X-Frame-Options: DENY`).
 - **Bound series handles replace label-argument recording on the typed instruments
   (`aster_forge_metrics`, #454)** — **Breaking:** the typed handles no longer record with labels
   as an argument: `ProductCounter::{inc, try_inc}`, `ProductGauge::{set, add, try_set, try_add}`,
@@ -2511,7 +2511,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 ### Changed
 
 - **`aster_forge_webdav` refuses excessive `If` groups and `DELETE Depth: 1`, and its lock refusal text is fixed** — `parse_if_header` accepts at most 1,024 tagged resource groups and returns 400 past that bound; `parse_delete_depth` rejects `Depth: 1` with 400 like `COPY` (DELETE has no one-level recursive meaning); `DavLockRefusal::Display` no longer interpolates the client-influenced lock root (the root stays available through `lock_root()` and the 423 `DAV:lock-token-submitted` href); lock-token submission uses constant-time comparison.
-- **Runtime CORS pass-through responses carry `Vary: Origin`, and default security headers add `Content-Security-Policy: frame-ancestors 'self'` (`aster_forge_middleware`)**: a public-origin `Pass` response still grants no CORS headers but tells shared caches to key on `Origin`; the new framing policy mirrors `X-Frame-Options: SAMEORIGIN` while script/style policies remain product-owned. Products that already set their own `Content-Security-Policy` keep it.
+- **Runtime CORS pass-through responses carry `Vary: Origin`, and default security headers add `Content-Security-Policy` (`aster_forge_middleware`, breaking for Actix middleware naming)**: a public-origin `Pass` response still grants no CORS headers but tells shared caches to key on `Origin`; the new framing policy mirrors `X-Frame-Options: SAMEORIGIN` while script/style policies remain product-owned. When the product response sets `X-Frame-Options: DENY` without a CSP, the default is `frame-ancestors 'none'` so `DENY` keeps its effect; products that already set their own `Content-Security-Policy` keep it. Actix `security_headers::actix::default_headers()` now returns the dedicated `DefaultSecurityHeaders` middleware (was `actix_web::middleware::DefaultHeaders`) so it can inspect the response before choosing the CSP; callers keep using `.wrap(default_headers())`.
 - **`aster_forge_webdav` adapters have one symmetric surface and PROPFIND depth policy
   (breaking)** — the Actix-only convenience wrappers that duplicated transport-neutral calls are
   removed: `gate_request_method`, `converted_headers`, `plan_http_conditionals`,
@@ -8812,7 +8812,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 ### Fixed
 
 - **A same-second configuration backup no longer collides** — a second migration write in the same UTC second now uses `<file>.bak-<timestamp>-1`, `-2`, ... instead of failing with `AlreadyExists`.
-- **A replaced `SQLite` writer connection keeps its PRAGMAs** — `busy_timeout`, `synchronous=NORMAL` and `foreign_keys=ON` now run in `after_connect` for every writer connection, not only the first one created at startup, so a reconnect cannot fall back to SQLite's defaults.
+- **A replaced `SQLite` writer connection keeps its PRAGMAs, and a permanent setup failure is immediate** — `busy_timeout`, `synchronous=NORMAL` and `foreign_keys=ON` now run in `after_connect` for every writer connection, not only the first one created at startup, so a reconnect cannot fall back to SQLite's defaults. A one-off preflight connection runs the full startup setup first, so an unreadable/non-database file returns its driver cause on the statement stage instead of being retried by SQLx's `after_connect` until `PoolTimedOut`.
 - **`RedisEventBus::from_client` refuses a TLS client on a build without a Redis TLS backend** — it applies `aster_forge_redis::validate_client_tls` at construction instead of leaving the failure to the first connection.
 - **A dropped concurrent panic still writes a fixed stderr line for `PanicOutput::Human`** — when another report holds the hook's gate, the skipped panic writes one fixed summary line without runtime input; `Silent` and `Sink` stay quiet.
 - **Redis byte-key deletes that did not land are replayed instead of resurfacing stale values

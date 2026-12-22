@@ -104,21 +104,35 @@ struct Runner {
     run: tokio::task::JoinHandle<Result<(), aster_forge_runtime::AsterRuntimeError>>,
 }
 
+/// Builds the runtime future and its service-stop sender without spawning it, so a test can
+/// poll it inside a pause-point `Scenario` task (shutdown phases run inline in this future).
+fn prepare_runtime(
+    components: impl aster_forge_runtime::RuntimeComponentBundle + Send + 'static,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    impl std::future::Future<Output = Result<(), aster_forge_runtime::AsterRuntimeError>>
+    + Send
+    + 'static,
+) {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let run = aster_forge_runtime::AsterRuntime::builder()
+        .component(aster_forge_runtime::RuntimeServiceComponent::new(
+            "service",
+            aster_forge_runtime::RuntimeComponentKind::Core,
+            async move {
+                let _ = stopped.await;
+            },
+            CancellationToken::new(),
+            || async {},
+        ))
+        .component(components)
+        .run();
+    (stop, run)
+}
+
 impl Runner {
     fn run(components: impl aster_forge_runtime::RuntimeComponentBundle + Send + 'static) -> Self {
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let run = aster_forge_runtime::AsterRuntime::builder()
-            .component(aster_forge_runtime::RuntimeServiceComponent::new(
-                "service",
-                aster_forge_runtime::RuntimeComponentKind::Core,
-                async move {
-                    let _ = stopped.await;
-                },
-                CancellationToken::new(),
-                || async {},
-            ))
-            .component(components)
-            .run();
+        let (stop, run) = prepare_runtime(components);
         Self {
             stop,
             run: tokio::spawn(run),
@@ -322,7 +336,7 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
     let (close_events, close_audit) = (Arc::clone(&events), Arc::clone(&audit));
     // The database first, and the audit component before the producers that record: the shutdown
     // order comes from the dependencies alone.
-    let runner = Runner::run(move |registry: &mut RuntimeComponentRegistry| {
+    let (stop, runtime_future) = prepare_runtime(move |registry: &mut RuntimeComponentRegistry| {
         registry
             .register_bundle(database_component)
             .register_bundle(audit_component)
@@ -341,6 +355,11 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
             [aster_forge_tasks::BACKGROUND_TASKS_COMPONENT]
         );
     });
+    let scenario = aster_forge_db::testing::interleave::Scenario::new();
+    let before_drain = scenario
+        .arm("mail_outbox_drain.before")
+        .expect("arm the drain boundary");
+    let runtime_task = scenario.spawn("runtime", runtime_future);
 
     // One mail in flight, held by the gate when shutdown begins.
     until("the runner is ready", || status.ready()).await;
@@ -354,7 +373,7 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
     })
     .await;
 
-    let stopping = tokio::spawn(runner.shutdown());
+    stop.send(()).expect("stop the service");
     until("the producer stopped", || {
         events
             .lock()
@@ -371,19 +390,36 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
     assert_eq!(*events.lock().unwrap(), ["producer stopped"]);
     hold.notify_one();
     gate.add_permits(2);
-    stopping
+    let paused = before_drain
+        .reached()
         .await
-        .expect("shutdown task")
-        .expect("clean shutdown");
-
-    // The last mail ran only in the drain after the holder joined: a runner that claimed it
-    // after its stop or a drain that ran beside the held delivery would have reached two in
-    // flight while the gate was closed.
+        .expect("the drain phase starts after the consumer runner joined");
+    // Deterministic boundary: the runner phase finished and the drain has not started yet. A
+    // runner that claimed the last mail after its stop, or a drain that overlapped the held
+    // delivery, would already have sent it or reached two deliveries in flight.
+    assert_eq!(
+        captured(&sender).len(),
+        1,
+        "only the first mail was sent before the drain"
+    );
     assert_eq!(
         most_in_flight.load(Ordering::SeqCst),
         1,
         "the last mail must wait for the held delivery's join, not run beside it"
     );
+    assert_eq!(*events.lock().unwrap(), ["producer stopped"]);
+    assert_eq!(
+        store.count_active().await.expect("count"),
+        1,
+        "the last mail is still pending at the drain boundary"
+    );
+    paused.release();
+    runtime_task
+        .join()
+        .await
+        .expect("runtime task")
+        .expect("clean shutdown");
+
     assert_eq!(
         *events.lock().unwrap(),
         [

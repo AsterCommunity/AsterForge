@@ -278,13 +278,16 @@ fn frame_headers(text: &str) -> usize {
 }
 
 /// Splits stderr into the summary line and the following block, checking the
-/// block is whole: one header, one end marker, then a blank line. Suppressed-panic
-/// lines are removed first; their own assertions check where they are expected.
+/// block is whole: one header, one end marker, then a blank line. A suppressed-panic
+/// notice is accepted only between whole events, never inside a summary or block.
 fn summaries_and_blocks(stderr: &str, header: &str) -> Vec<(String, String)> {
-    let normalized = stderr.replace(&format!("{SUPPRESSED}\n"), "");
     let mut events = Vec::new();
-    let mut rest = normalized.as_str();
+    let mut rest = stderr;
     while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(&format!("{SUPPRESSED}\n")) {
+            rest = after;
+            continue;
+        }
         let (summary, after) = rest.split_once('\n').unwrap();
         assert_eq!(summary, SUMMARY_UNAVAILABLE, "{stderr}");
         let end = after.find(&format!("\n{BLOCK_END}\n\n")).map_or_else(
@@ -292,6 +295,10 @@ fn summaries_and_blocks(stderr: &str, header: &str) -> Vec<(String, String)> {
             |index| index + BLOCK_END.len() + 3,
         );
         let block = &after[..end];
+        assert!(
+            !block.contains(SUPPRESSED),
+            "suppressed notice inside a diagnostic block: {stderr}"
+        );
         assert!(block.starts_with(header), "{stderr}");
         assert_eq!(block.matches(header).count(), 1, "{stderr}");
         events.push((summary.to_owned(), block.to_owned()));
@@ -420,6 +427,16 @@ fn real_backtrace_is_bounded_to_the_frame_limit() {
     assert_locatable(block);
     assert_eq!(frame_headers(block), LOCATABLE_BACKTRACE_FRAMES, "{block}");
     assert!(block.contains(" more frame(s) omitted\n"), "{block}");
+}
+
+/// A suppressed-panic line inside a diagnostic block is interleaving and must fail the parser,
+/// not be silently stripped.
+#[test]
+#[should_panic(expected = "suppressed notice inside a diagnostic block")]
+fn suppressed_notice_inside_a_block_is_rejected() {
+    let stderr =
+        format!("{SUMMARY_UNAVAILABLE}\n{LOCATABLE_HEADER}\n{SUPPRESSED}\nbody\n{BLOCK_END}\n\n");
+    let _ = summaries_and_blocks(&stderr, LOCATABLE_HEADER);
 }
 
 #[test]

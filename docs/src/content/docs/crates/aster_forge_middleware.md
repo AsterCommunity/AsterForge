@@ -599,15 +599,17 @@ app.wrap(RequestIdMiddleware)
 
 ## Security headers
 
-模块：`aster_forge_middleware::security_headers::actix`
+核心常量在 `aster_forge_middleware::security_headers`；Actix adapter 在 `aster_forge_middleware::security_headers::actix`，Axum adapter 在 `aster_forge_middleware::security_headers::axum`。常量不从 adapter 重导出。
 
 主要 API：
 
-- `default_headers()`
-- `X_FRAME_OPTIONS_VALUE`
-- `CONTENT_SECURITY_POLICY_VALUE`
-- `REFERRER_POLICY_VALUE`
-- `X_CONTENT_TYPE_OPTIONS_VALUE`
+- `security_headers::actix::default_headers()`
+- `security_headers::axum::security_headers`
+- `security_headers::X_FRAME_OPTIONS_VALUE`
+- `security_headers::CONTENT_SECURITY_POLICY_VALUE`
+- `security_headers::CONTENT_SECURITY_POLICY_DENY_VALUE`
+- `security_headers::REFERRER_POLICY_VALUE`
+- `security_headers::X_CONTENT_TYPE_OPTIONS_VALUE`
 
 接入方式：
 
@@ -620,7 +622,7 @@ app.wrap(default_headers())
 两端都只补缺失的响应头，保留产品已设置的 `no-referrer`、`DENY` 等策略。默认头用于普通后端管理界面和 API 服务：
 
 - `X-Frame-Options: SAMEORIGIN`
-- `Content-Security-Policy: frame-ancestors 'self'`（仅防嵌入；脚本/样式策略仍由产品按页面自行设置）
+- `Content-Security-Policy: frame-ancestors 'self'`（仅防嵌入；脚本/样式策略仍由产品按页面自行设置；产品响应已有 `X-Frame-Options: DENY` 且没有 CSP 时，默认 CSP 取 `frame-ancestors 'none'`，保留 `DENY` 的实际效果）
 - `Referrer-Policy: strict-origin-when-cross-origin`
 - `X-Content-Type-Options: nosniff`
 
