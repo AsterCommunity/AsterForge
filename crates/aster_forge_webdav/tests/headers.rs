@@ -322,11 +322,11 @@ fn repeated_timeout_lines_combine_in_received_order() {
         ),
         (
             &[("Timeout", "Extension, Second-60"), ("Timeout", "Infinite")][..],
-            Duration::from_secs(60),
+            Duration::from_mins(1),
         ),
         (
             &[("Timeout", "Extension, Second-60")][..],
-            Duration::from_secs(60),
+            Duration::from_mins(1),
         ),
     ] {
         let memory = Memory::new(&[], &["/a.txt"]);
