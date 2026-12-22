@@ -391,3 +391,81 @@ async fn concurrent_claims_on_a_pending_delete_have_one_winner() {
         .count();
     assert_eq!(claimed, 1, "first={first:?} second={second:?}");
 }
+
+/// A replay that settles the kept delete between the Redis NX miss and the pending re-check
+/// leaves the key free; the claim retries and wins instead of answering `NotClaimed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replay_between_nx_miss_and_recheck_retries_the_claim() {
+    use std::sync::{Barrier, Condvar, Mutex};
+
+    let (cache, redis) = cache_with_fake_redis(60);
+    let cache = Arc::new(cache);
+    redis.insert("slot", b"old");
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    cache.delete("slot").await;
+    assert!(cache.byte_pending.contains(b"slot"));
+
+    let replay_started = Arc::new(Barrier::new(2));
+    let replay_done = Arc::new((Mutex::new(false), Condvar::new()));
+    let hook_redis = Arc::clone(&redis);
+    let hook_started = Arc::clone(&replay_started);
+    let hook_done = Arc::clone(&replay_done);
+    *redis
+        .set_nx_miss_hook
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+        hook_redis.refuse_deletes.store(false, Ordering::SeqCst);
+        hook_started.wait();
+        let (lock, condvar) = &*hook_done;
+        let mut finished = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*finished {
+            finished = condvar
+                .wait(finished)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }));
+
+    let flusher_cache = Arc::clone(&cache);
+    let flush_started = Arc::clone(&replay_started);
+    let flush_done = Arc::clone(&replay_done);
+    let flusher = tokio::spawn(async move {
+        flush_started.wait();
+        flusher_cache.flush_byte_deletes().await;
+        let (lock, condvar) = &*flush_done;
+        *lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        condvar.notify_all();
+    });
+
+    let claimant = Arc::clone(&cache);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::spawn(async move {
+            claimant
+                .set_bytes_if_absent("slot", b"new".to_vec(), Some(60))
+                .await
+        }),
+    )
+    .await
+    .expect("claim finishes")
+    .expect("claim task");
+    tokio::time::timeout(std::time::Duration::from_secs(5), flusher)
+        .await
+        .expect("flusher finishes")
+        .expect("flusher task");
+    *redis
+        .set_nx_miss_hook
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+
+    assert_eq!(
+        result,
+        crate::SetIfAbsent::Claimed,
+        "the replay freed the key, so the retry claims it"
+    );
+    assert_eq!(cache.get_bytes("slot").await, Some(b"new".to_vec()));
+    assert_eq!(redis.stored_value("slot"), Some(b"new".to_vec()));
+}

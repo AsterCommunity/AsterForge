@@ -517,7 +517,7 @@ where
             return match self
                 .redis_operation(
                     RedisOperation::SetIfAbsent,
-                    self.redis.set_nx_ex(key, value, ttl),
+                    self.redis.set_nx_ex(key, value.clone(), ttl),
                 )
                 .await
                 .ok()
@@ -530,12 +530,30 @@ where
                 }
                 Some(None) if self.byte_pending.contains(key.as_bytes()) => SetIfAbsent::Claimed,
                 Some(None) => {
+                    // A concurrent replay settled the kept delete between our NX and this
+                    // re-check: Redis held only the old value when NX ran and is now empty
+                    // unless another request claimed it. Drop our local claim and retry once as
+                    // a no-longer-pending claim: the retry succeeds if the key is free, or sees
+                    // the other request's value and answers NotClaimed.
                     self.delete_local(key).await;
-                    SetIfAbsent::NotClaimed
+                    self.set_bytes_if_absent_not_pending(key, value, ttl_secs, ttl)
+                        .await
                 }
                 None => SetIfAbsent::Claimed,
             };
         }
+        self.set_bytes_if_absent_not_pending(key, value, ttl_secs, ttl)
+            .await
+    }
+
+    /// The claim path for a key with no kept delete of this instance.
+    async fn set_bytes_if_absent_not_pending(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+        ttl: u64,
+    ) -> SetIfAbsent {
         if ttl == 0 {
             // A zero-TTL insert expires immediately, so the outcome only depends on
             // whether a live value exists; nothing is retained either way.

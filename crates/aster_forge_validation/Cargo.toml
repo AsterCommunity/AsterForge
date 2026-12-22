@@ -58,13 +58,14 @@ serde.workspace = true
 # `EmailPolicyList` as a setting: a JSON array of strings (#512).
 serde_json.workspace = true
 thiserror.workspace = true
-unicode-properties = { workspace = true }
 
 [dev-dependencies]
 # The root locale of the name key's case-mapping tests.
 icu_locale_core.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
+# The Unicode format-character table the tests compare the production const table against.
+unicode-properties = { workspace = true }
 
 [[test]]
 name = "name_key"

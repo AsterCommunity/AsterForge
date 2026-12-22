@@ -96,7 +96,7 @@ lease 本身只是建议性的：续约卡住（数据库慢或被锁、进程�
    - tokio 定时器精度为 1 毫秒。
 2. **fencing token（关闭受保护写入的窗口）**。workload 收到本次获得的 `RuntimeLeaseFence { lease_id, owner_id, generation }`。有破坏性副作用的写入在同一事务里调用 `lease_store.check_fence_in(txn, &fence)`（`RuntimeLeaseDbStore` 的方法），并在写入之前检查、用 `.await?`（或等效方式）传播错误让事务回滚：只要另一次获得已经发生，检查就返回 `Superseded`。方法本身不回滚事务，忽略这个错误继续写入就失去保护。只有经过 fence 检查的写入受保护；没有检查的写入、事务外的副作用（对象存储删除、发邮件、外部 HTTP 调用）不受保护。
 
-产品传给 `run_runtime_lease_supervisor` 的 `start_workload` 与 `stop_workload` 闭包在 panic 隔离下运行：闭包 panic 不再从 supervisor 向外传播，记一条固定文案的 ERROR（不记 panic payload），panic 后不信任闭包内部状态。start 闭包 panic 时没有返回的 workload 可交给 `stop_workload`，但闭包可能在 panic 前已派生持有 token 克隆的工作：supervisor 会取消本次 workload token（部分启动的工作必须观察该 token，或在受保护的写前检查 fence），再用 renew interval 作上限尽力释放刚获得的 lease，并按 standby 间隔退避重试，直到 shutdown。stop 闭包 panic 时仍按上面的规则执行释放（shutdown 或已请求 shutdown 时释放，Lost 与本地 deadline 过后不释放）。正常路径、Lost/DeadlinePassed 与续约重试语义不变（#506）。
+产品传给 `run_runtime_lease_supervisor` 的 `start_workload` 与 `stop_workload` 闭包在 panic 隔离下运行：闭包 panic 不再从 supervisor 向外传播，记一条固定文案的 ERROR（不记 panic payload），panic 后不信任闭包内部状态。start 闭包 panic 时没有返回的 workload 可交给 `stop_workload`，但闭包可能在 panic 前已派生持有 token 克隆的工作：supervisor 会取消本次 workload token（部分启动的工作必须观察该 token，或在受保护的写前检查 fence），再用 renew interval 作上限尽力释放刚获得的 lease，并按 standby 间隔退避重试，直到 shutdown。stop 闭包 panic 时仍按上面的规则执行释放（shutdown 或已请求 shutdown 时释放，Lost 与本地 deadline 过后不释放）。正常路径、Lost/DeadlinePassed 与续约重试语义不变（#506）。`catch_unwind` 不抑制进程级 panic hook：Forge 自己的日志只记固定文案，但 stderr 上的 panic 报告仍由产品安装的 `aster_forge_panic` hook 决定。
 
 lease **不**保证：任意时刻至多一个进程在执行代码；未经 fence 检查的写入只发生一次；滚动升级期间与旧版本实例之间的 fencing（旧版本不递增 generation，release 时还会删除 row 让 generation 归零，见下文“Runtime lease 表”的启用条件）。
 

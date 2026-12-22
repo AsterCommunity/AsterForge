@@ -122,8 +122,9 @@ pub enum SystemConfigStoreError {
     /// [`SystemConfigStore::ensure_system_value_if_missing`]), or an upsert of a key with a
     /// dependency validator whose in-transaction re-check fails
     /// ([`SystemConfigStore::upsert`] / [`SystemConfigStore::upsert_in`]). The source names the
-    /// key and the rule, never the value. Roll the transaction back (or nothing was written): a
-    /// refused write commits nothing.
+    /// key and the rule, never the value. Roll the transaction back: `upsert` rolls its own
+    /// transaction back, and a caller using `upsert_in` must roll back because the insert path
+    /// may already have written the row before its dependency re-check refused it.
     #[error("the config registry refused the value")]
     RefusedValue(#[source] ConfigCoreError),
     /// The clock, read under the row's lock for an update, reads a time no backend stores
@@ -278,8 +279,10 @@ impl SystemConfigStoreConfig {
 /// #613): a value committed before that re-check cannot leave an invalid combination stored on
 /// `SQLite`, `PostgreSQL` or `MySQL`. A shared dependency lock row
 /// (`aster_forge_system_config_lock`), taken before the target row lock, serializes every
-/// dependency-validated write, so writes to two different dependency keys see one another's
-/// committed rows before validating.
+/// dependency-validated write, so writes to two dependency-validated keys see one another's
+/// committed rows before validating. A key whose change can invalidate another key's rule must
+/// declare its own dependency validator to take part in that lock; a key without one takes no
+/// dependency lock and is not re-checked when it changes.
 ///
 /// An unchecked write does not compile:
 ///

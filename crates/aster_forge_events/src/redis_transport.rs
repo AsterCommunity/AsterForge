@@ -215,7 +215,8 @@ impl RedisEventBus {
     /// isolation (the same rule as the connection observer, #903), the first panic of a failure
     /// run logs a fixed WARN, repeats log DEBUG, and the first delivery that completes after a
     /// panic logs the recovery at INFO. Later payloads keep being delivered. The panic payload
-    /// is product text and is never logged.
+    /// is product text and is never logged by Forge; the process panic hook still reports the
+    /// panic to stderr unless the product configured it (`aster_forge_panic`).
     pub async fn run_subscription<F, Fut>(
         &self,
         subscription: &'static str,

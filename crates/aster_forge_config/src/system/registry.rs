@@ -620,9 +620,11 @@ impl<R: 'static> ConfigRegistry<R> {
     /// between this check and the write. It stays the fast refusal for non-writing callers and
     /// the normal case, but it is not the last word for a write: [`SystemConfigStore`] locks the
     /// row and re-validates any key that has a dependency validator against the rows of the
-    /// writing transaction under the shared dependency lock, so neither a stale snapshot nor a
-    /// concurrent write to another dependency key can leave an invalid combination stored on
-    /// `SQLite`, `PostgreSQL` or `MySQL`. Single-value seeding (`ensure_system_value_if_missing`)
+    /// writing transaction under the shared dependency lock, so a stale snapshot cannot pass
+    /// the re-check and concurrent writes to validated keys serialize on `SQLite`,
+    /// `PostgreSQL` or `MySQL`. A cross-key rule must be declared on every key whose change can
+    /// invalidate the combination: a key without its own validator takes no dependency lock and
+    /// does not re-check the keys that depend on it. Single-value seeding (`ensure_system_value_if_missing`)
     /// and repair (`rewrite_value_in`) likewise check in the store's transaction over the stored
     /// rows (`SyncConfigSnapshot::from_configs` of `SystemConfigStore::list_all_in`); default
     /// seeding (`ensure_defaults`) inserts or repairs registry defaults without a dependency
