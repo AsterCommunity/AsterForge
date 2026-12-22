@@ -907,6 +907,7 @@ async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         .expect("split sqlite handles should close after reader query");
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn the_busy_timeout_pragma_sets_the_logged_timeout() {
     assert_eq!(

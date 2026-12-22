@@ -667,6 +667,7 @@ async fn connect_once(
     metrics: Option<SharedDbMetricsRecorder>,
 ) -> std::result::Result<DatabaseConnection, DriverError> {
     let url = normalize_database_url(database_url);
+    #[cfg(feature = "sqlite")]
     let is_sqlite = url.starts_with("sqlite:");
     let backend = backend_from_url(&url);
     let max_connections = max_connections(cfg, backend);
@@ -727,6 +728,7 @@ async fn connect_once(
     let db = sea_orm::Database::connect(opt).await;
     let db = db.map_err(connect_error)?;
 
+    #[cfg(feature = "sqlite")]
     if is_sqlite {
         aster_forge_logging::debug!(
             role = "writer",
@@ -744,6 +746,7 @@ async fn connect_once(
 }
 
 /// A failed session setup statement (a `SQLite` PRAGMA), classified like any statement.
+#[cfg(feature = "sqlite")]
 fn setup_error(error: sea_orm::DbErr) -> DriverError {
     DriverError::new(DriverStage::Operation, error)
 }
@@ -809,10 +812,12 @@ const MIN_CONNECTIONS: u32 = 1;
 
 /// How long a `SQLite` connection waits for a lock another connection holds, on the writer and
 /// every reader connection: [`SQLITE_BUSY_TIMEOUT_PRAGMA`] sets it.
+#[cfg(feature = "sqlite")]
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 15_000;
 
 /// Sets [`SQLITE_BUSY_TIMEOUT_MS`] (a unit test keeps the two equal; sqlx takes only a `'static`
 /// statement).
+#[cfg(feature = "sqlite")]
 const SQLITE_BUSY_TIMEOUT_PRAGMA: &str = "PRAGMA busy_timeout=15000;";
 
 /// The backend a database URL names, from its scheme, before it connects.

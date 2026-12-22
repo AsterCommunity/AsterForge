@@ -13,8 +13,9 @@
 //! `up`.
 //!
 //! Unlike the service entrypoint, which logs operator errors to stderr, this CLI's stdout is
-//! the operator's status output (`status` and `up`); keep `println!` here and do not copy it
-//! into Forge crates, where `print_stdout` is denied.
+//! the operator's status output (`status`); keep `println!` here and do not copy it
+//! into Forge crates, where `print_stdout` is denied. `up` prints nothing on success; its
+//! failures go to `main`'s error return.
 
 use std::sync::Arc;
 

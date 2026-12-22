@@ -20,6 +20,9 @@ use crate::security_headers::{
 };
 
 /// The default security-headers middleware, returned by [`default_headers`].
+///
+/// Its `Transform` impl requires the wrapped service's future to be `'static`, matching the
+/// middleware's `Service` impl.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultSecurityHeaders;
 
@@ -32,6 +35,7 @@ pub fn default_headers() -> DefaultSecurityHeaders {
 impl<S, B> Transform<S, ServiceRequest> for DefaultSecurityHeaders
 where
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = Error> + 'static,
+    S::Future: 'static,
     B: MessageBody + 'static,
 {
     type Response = ServiceResponse<B>;
