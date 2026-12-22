@@ -5,12 +5,6 @@
 //! 400; `Timeout` is a list (`1#TimeType`, RFC 4918 §10.7), so its lines combine in received
 //! order.
 
-#![expect(
-    clippy::indexing_slicing,
-    clippy::wildcard_enum_match_arm,
-    reason = "test code: a panic fails the test"
-)]
-
 use std::time::Duration;
 
 use aster_forge_webdav::{
@@ -83,8 +77,8 @@ fn lockinfo() -> String {
         .to_owned()
 }
 
-fn send_lock(memory: &Memory, headers: HeaderMap, body: &str) -> DavResponse {
-    let head = head_with(DavMethod::Lock, &headers).expect("LOCK head");
+fn send_lock(memory: &Memory, headers: &HeaderMap, body: &str) -> DavResponse {
+    let head = head_with(DavMethod::Lock, headers).expect("LOCK head");
     block_on(async {
         let target = memory
             .resolve(head.target())
@@ -104,8 +98,8 @@ fn send_lock(memory: &Memory, headers: HeaderMap, body: &str) -> DavResponse {
     })
 }
 
-fn send_unlock(memory: &Memory, headers: HeaderMap) -> DavResponse {
-    let head = head_with(DavMethod::Unlock, &headers).expect("UNLOCK head");
+fn send_unlock(memory: &Memory, headers: &HeaderMap) -> DavResponse {
+    let head = head_with(DavMethod::Unlock, headers).expect("UNLOCK head");
     block_on(async {
         let target = memory
             .resolve(head.target())
@@ -175,7 +169,7 @@ fn request_heads_reject_duplicate_depth_when_they_read_it() {
     let memory = Memory::new(&[], &["/a.txt"]);
     let response = send_lock(
         &memory,
-        header_map(&[("Depth", "0"), ("Depth", "infinity")]),
+        &header_map(&[("Depth", "0"), ("Depth", "infinity")]),
         &lockinfo(),
     );
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
@@ -275,7 +269,7 @@ fn duplicate_lock_token_lines_are_bad_request() {
         ][..],
     ] {
         let memory = Memory::new(&[], &["/a.txt"]);
-        let response = send_unlock(&memory, header_map(pairs));
+        let response = send_unlock(&memory, &header_map(pairs));
         assert_eq!(response.status, StatusCode::BAD_REQUEST, "{pairs:?}");
         assert!(
             body_text(&response).contains("Invalid Lock-Token header"),
@@ -336,7 +330,7 @@ fn repeated_timeout_lines_combine_in_received_order() {
         ),
     ] {
         let memory = Memory::new(&[], &["/a.txt"]);
-        let response = send_lock(&memory, header_map(pairs), &lockinfo());
+        let response = send_lock(&memory, &header_map(pairs), &lockinfo());
         assert_eq!(response.status, StatusCode::OK, "{pairs:?}");
         assert!(
             matches!(
@@ -358,7 +352,7 @@ fn repeated_timeout_lines_combine_in_received_order() {
         &[("Timeout", ""), ("Timeout", "Second-")][..],
     ] {
         let memory = Memory::new(&[], &["/a.txt"]);
-        let response = send_lock(&memory, header_map(pairs), &lockinfo());
+        let response = send_lock(&memory, &header_map(pairs), &lockinfo());
         assert_eq!(response.status, StatusCode::BAD_REQUEST, "{pairs:?}");
         assert!(
             body_text(&response).contains("Invalid Timeout header"),
@@ -384,7 +378,7 @@ fn a_non_utf8_timeout_line_is_400_beside_valid_lines() {
             headers.append("Timeout", value);
         }
         let memory = Memory::new(&[], &["/a.txt"]);
-        let response = send_lock(&memory, headers, &lockinfo());
+        let response = send_lock(&memory, &headers, &lockinfo());
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
         assert!(body_text(&response).contains("Invalid Timeout header"));
         assert_eq!(memory.calls(), NO_CALLS);
@@ -434,11 +428,11 @@ fn single_and_absent_method_headers_keep_their_semantics() {
     );
 
     let memory = Memory::new(&[], &["/a.txt"]);
-    let response = send_unlock(&memory, header_map(&[("Lock-Token", "<urn:uuid:alice>")]));
+    let response = send_unlock(&memory, &header_map(&[("Lock-Token", "<urn:uuid:alice>")]));
     // The lock does not exist, so UNLOCK reaches its 409: the header itself parsed.
     assert_eq!(response.status, StatusCode::CONFLICT);
     let missing = Memory::new(&[], &["/a.txt"]);
-    let response = send_unlock(&missing, HeaderMap::new());
+    let response = send_unlock(&missing, &HeaderMap::new());
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert!(body_text(&response).contains("Missing Lock-Token header"));
 }
