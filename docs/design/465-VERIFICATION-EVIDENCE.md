@@ -6,7 +6,8 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| `cargo test -p aster_forge_crypto --all-features` | 72 个单元测试、13 个集成测试、8 个文档测试通过 |
+| `cargo test -p aster_forge_crypto --all-features` | 73 个单元测试、13 个集成测试、8 个文档测试通过 |
+| 独立固定签名向量 | `signature::tests::independent_fixed_vectors_verify_and_remain_tamper_sensitive`：RS256、ES256 使用 RFC 7515 Appendix A.2/A.3，EdDSA 使用 RFC 8037 Appendix A.4，PS256、ES384 使用 Node.js/OpenSSL 生成的固定向量；每种算法同时验证通过、载荷篡改拒绝和签名篡改拒绝 |
 | `cargo test -p aster_forge_oauth --all-features` | 24 个单元测试通过 |
 | `cargo test -p aster_forge_external_auth --all-features` | 101 个单元测试、5 个 registry 集成测试通过（1 个既有性能测试 ignored） |
 | `crate-test-plan.py --run aster_forge_oauth oauth2-only oidc-only all-features` | 通过 |

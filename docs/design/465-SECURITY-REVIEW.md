@@ -31,7 +31,7 @@
 
 ## 未验证
 
-- 没有独立跨实现的 JOSE 固定签名向量；当前 crypto 测试由同一 AWS-LC 实现生成/验证。RSA/ECDSA/EdDSA 互操作性仍需外部向量。
+- 复查时缺少独立跨实现的 JOSE 固定签名向量；后续已加入 RS256、ES256（RFC 7515 A.2/A.3）、EdDSA（RFC 8037 A.4）以及 PS256、ES384（Node.js/OpenSSL 生成）的固定向量与篡改负向测试，覆盖全部五种允许算法。真实 Provider 的端到端互操作仍未验证。
 - 没有 OIDF Conformance、真实 Keycloak/Google/Entra 结果。
 - 没有高并发或 Future 取消场景下 JWKS 刷新与轮换压力证据。
 - TLS 证书与代理链依赖产品选定的 HTTP 后端；本轮未做企业代理/公网端到端验证。
