@@ -24,7 +24,7 @@ CRYPTO_BASE = [
     "secret-envelope-format",
     "secret-envelope",
 ]
-CRYPTO = CRYPTO_BASE + ["sha384", "random", "signature"]
+CRYPTO = [*CRYPTO_BASE, "sha384", "random", "signature"]
 
 
 def cargo(path, args, features=(), failure=None):
@@ -329,7 +329,7 @@ def crypto_consumers(base):
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::TokenHash::of("t")', "TokenHash")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::Sha256Hasher::new()", "Sha256Hasher")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::Sha384Hasher::new()", "Sha384Hasher")
-    negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SignatureAlgorithm::Rs256', "SignatureAlgorithm")
+    negative(crypto, crypto_source, "let _ = aster_forge_crypto::SignatureAlgorithm::Rs256", "SignatureAlgorithm")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::fill_random(&mut [0; 1])", "fill_random")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::HmacSha256Key::new(&[0; 32])", "HmacSha256Key")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")

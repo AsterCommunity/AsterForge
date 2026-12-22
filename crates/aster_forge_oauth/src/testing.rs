@@ -9,9 +9,7 @@ use crate::oidc::{UnverifiedIdToken, jose};
 /// Parses a compact JWS structure without validating its signature or returning claims.
 #[must_use]
 pub fn accepts_compact_jws(input: &[u8]) -> bool {
-    std::str::from_utf8(input)
-        .ok()
-        .is_some_and(|token| UnverifiedIdToken::parse(token).is_ok())
+    std::str::from_utf8(input).is_ok_and(|token| UnverifiedIdToken::parse(token).is_ok())
 }
 
 /// Parses a protected JOSE header with the production duplicate, depth and allow-list rules.
