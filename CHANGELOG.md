@@ -2524,7 +2524,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   via `protocol_error_response`). Product adoption: replace removed wrappers with their neutral
   counterparts composed with `into_response`, borrow the error in `protocol_error_response`, and
   pass the product's `DavPropfindDepthPolicy` to `request_head`/`parse_known_method` (add the
-  `PropfindFiniteDepth` arm to exhaustive `DavProtocolErrorKind` matches).
+  `PropfindFiniteDepth` arm to exhaustive `DavProtocolErrorKind` matches). A request with more
+  than one `Host` header line is refused with 400 even when the target is absolute-form (RFC 9112
+  §3.2), aligning `request_origin` with the middleware.
 - **The migration lock timeout is backend-neutral and bounds the PostgreSQL wait
   (`aster_forge_db_migration`, breaking)** — `MigrationLockOptions` renames
   `with_mysql_timeout_seconds` to `with_lock_timeout_seconds` and `mysql_timeout_seconds` to
