@@ -7,7 +7,7 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "aster_forge_system_config_lock")]
 pub(crate) struct Model {
-    /// Generated id; a MySQL generated-key insert on an existing row locks it exclusively.
+    /// Generated id; a `MySQL` generated-key insert on an existing row locks it exclusively.
     #[sea_orm(primary_key)]
     pub(crate) id: i64,
     /// The lock's stable name.
