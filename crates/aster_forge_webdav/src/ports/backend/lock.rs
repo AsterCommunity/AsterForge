@@ -355,7 +355,8 @@ pub trait DavLockSystem: Send + Sync {
     /// The lock can expire between that decision and the transaction, and another principal may
     /// have changed the resource since. In its transaction, after the row locks, the backend
     /// therefore checks again that the lock has not expired and covers the target, and returns
-    /// [`DavLockError::TokenMismatch`] if not. An expired lock never comes back.
+    /// [`DavLockError::TokenMismatch`] if not. An expired lock never comes back. Product tests
+    /// check this with `testing::assert_refresh_refuses_expired_lock` (feature `test-support`).
     fn refresh<'a>(
         &'a self,
         renewal: DavLockRenewal<'a, Self::Target>,

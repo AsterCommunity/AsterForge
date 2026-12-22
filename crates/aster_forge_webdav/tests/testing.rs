@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use aster_forge_webdav::{
     path::DavPath,
-    ports::backend::{DavLockError, DavLockScope, DavLockSystem},
+    ports::backend::{DavBackendErrorKind, DavLockError, DavLockScope, DavLockSystem},
     ports::credential::{DavPrincipal, DavPrincipalId},
     testing,
     wire::headers::DavTreeDepth,
@@ -80,6 +80,89 @@ fn an_anonymous_principal_gets_no_acquisition() {
         )
         .is_none()
     );
+}
+
+/// A backend that re-checks expiry in its refresh transaction refuses with `TokenMismatch` and
+/// leaves the expired lock where it was: `timeout_at == now` is already expired (RFC 4918 §6.6).
+#[test]
+fn the_expired_refresh_check_passes_for_a_compliant_backend() {
+    let memory = Memory::new(&[], &["/a.txt"]);
+    let mut expired = memory::held(
+        "urn:uuid:expired",
+        "/a.txt",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    );
+    expired.timeout_at = Some(memory::NOW);
+    memory.hold(expired);
+    let target = target("/a.txt");
+
+    block_on(testing::assert_refresh_refuses_expired_lock(
+        &memory,
+        &target,
+        "urn:uuid:expired",
+        Duration::from_mins(1),
+    ));
+
+    assert!(
+        memory
+            .locks()
+            .iter()
+            .all(|lock| lock.timeout_at == Some(memory::NOW)),
+        "the refused refresh must not extend the lock"
+    );
+}
+
+/// The reference product backend's bug: refreshing an expired lock without re-checking expiry
+/// lets it come back, and the check fails on that backend.
+#[test]
+#[should_panic(expected = "an expired lock must not be refreshed: expected TokenMismatch")]
+fn the_expired_refresh_check_rejects_a_backend_that_revives_the_lock() {
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.refresh_rechecks_lock = false;
+    let mut expired = memory::held(
+        "urn:uuid:expired",
+        "/a.txt",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    );
+    expired.timeout_at = Some(memory::NOW);
+    memory.hold(expired);
+    let target = target("/a.txt");
+
+    block_on(testing::assert_refresh_refuses_expired_lock(
+        &memory,
+        &target,
+        "urn:uuid:expired",
+        Duration::from_mins(1),
+    ));
+}
+
+/// The contract asks for `TokenMismatch` itself; a backend error does not satisfy the check.
+#[test]
+#[should_panic(expected = "expected TokenMismatch")]
+fn the_expired_refresh_check_rejects_another_failure() {
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.failure = Some(DavBackendErrorKind::Internal);
+    let mut expired = memory::held(
+        "urn:uuid:expired",
+        "/a.txt",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    );
+    expired.timeout_at = Some(memory::NOW);
+    memory.hold(expired);
+    let target = target("/a.txt");
+
+    block_on(testing::assert_refresh_refuses_expired_lock(
+        &memory,
+        &target,
+        "urn:uuid:expired",
+        Duration::from_mins(1),
+    ));
 }
 
 /// Credentials carry the tokens a test names, so a port's parent check can be exercised.

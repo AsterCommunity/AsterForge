@@ -161,6 +161,10 @@ pub struct Memory {
     pub lock_failure: Option<DavLockError>,
     /// When the lock port's clock fails.
     pub clock_failure: Option<ClockFailure>,
+    /// Whether `refresh` re-checks, in its transaction, that the lock has not expired and covers
+    /// the target, as the port requires. A test sets this false to model a backend that lets an
+    /// expired lock come back.
+    pub refresh_rechecks_lock: bool,
     /// A failure `create_dir` returns after it recorded its call, as its transaction would.
     pub create_failure: Option<DavWriteError>,
     /// A failure `finish` returns, as the transaction that commits a write would.
@@ -212,6 +216,7 @@ impl Memory {
             failure: None,
             lock_failure: None,
             clock_failure: None,
+            refresh_rechecks_lock: true,
             create_failure: None,
             finish_failure: None,
             concurrent_commit: None,
@@ -461,7 +466,12 @@ impl Memory {
         let mut locks = self.locks.lock().expect("locks");
         let lock = locks
             .iter_mut()
-            .find(|lock| lock.token == renewal.token())
+            .find(|lock| {
+                lock.token == renewal.token()
+                    && (!self.refresh_rechecks_lock
+                        || (lock.covers(renewal.target().path())
+                            && !lock.timeout_at.is_some_and(|timeout_at| timeout_at <= NOW)))
+            })
             .ok_or(DavLockError::TokenMismatch)?;
         lock.timeout_at = Some(NOW + renewal.timeout());
         Ok(lock.clone())

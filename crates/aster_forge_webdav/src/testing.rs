@@ -6,11 +6,16 @@
 //! `If` header that held. A test that calls a product's [`DavLockSystem`](crate::ports::backend::DavLockSystem)
 //! directly builds them here, from a target it resolved itself, without a request head. Enable
 //! the feature in `[dev-dependencies]` only: production code never makes these values.
+//!
+//! [`assert_refresh_refuses_expired_lock`] checks the port's refresh contract for an expired lock.
 
 use std::time::Duration;
 
 use crate::{
-    ports::backend::{DavLockAcquireRequest, DavLockRemoval, DavLockRenewal, DavLockScope},
+    ports::backend::{
+        DavLockAcquireRequest, DavLockError, DavLockRemoval, DavLockRenewal, DavLockScope,
+        DavLockSystem,
+    },
     ports::credential::{DavMutationCredentials, DavPrincipal},
     wire::headers::DavTreeDepth,
     wire::xml::DavXmlFragment,
@@ -47,6 +52,47 @@ pub const fn lock_renewal<'a, T>(
         token,
         timeout,
     }
+}
+
+/// Asserts that `lock_system` refuses to refresh the expired lock `token` on `target`.
+///
+/// [`DavLockSystem::refresh`] must re-check in its transaction, after the row locks, that the
+/// lock has not expired and still covers the target, and return [`DavLockError::TokenMismatch`]
+/// otherwise: "An expired lock never comes back." A product test prepares the lock in the
+/// product's own store — acquired with `token`, then expired, for example by moving `timeout_at`
+/// into the past or advancing the store's clock — and calls this with the renewal timeout the
+/// refresh would carry.
+///
+/// # Panics
+///
+/// Panics unless the refresh returns [`DavLockError::TokenMismatch`].
+///
+/// ```text
+/// // In the product's test, after acquiring `token` and expiring it in the product store:
+/// let target = db.resolve(&path).await?;
+/// testing::assert_refresh_refuses_expired_lock(
+///     &db_lock_system,
+///     &target,
+///     &token,
+///     Duration::from_mins(1),
+/// )
+/// .await;
+/// ```
+pub async fn assert_refresh_refuses_expired_lock<L>(
+    lock_system: &L,
+    target: &L::Target,
+    token: &str,
+    timeout: Duration,
+) where
+    L: DavLockSystem,
+{
+    let result = lock_system
+        .refresh(lock_renewal(target, token, timeout))
+        .await;
+    assert!(
+        matches!(result, Err(DavLockError::TokenMismatch)),
+        "an expired lock must not be refreshed: expected TokenMismatch, got {result:?}"
+    );
 }
 
 /// Credentials of `principal` that submitted `lock_tokens`, as if an `If` header naming them held.
