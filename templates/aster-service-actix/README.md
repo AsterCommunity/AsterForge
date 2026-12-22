@@ -182,7 +182,9 @@ The template exposes:
 - `/api/v1/*`: versioned product API scope. Unknown API paths return a JSON
   `endpoint_not_found` response instead of the frontend SPA fallback.
 - `/health`: lightweight liveness response.
-- `/health/ready`: database and cache readiness check.
+- `/health/ready`: database, cache and log-sink readiness check. The entrypoint passes the
+  `LoggingGuard::sink_health()` counters into `AppState`; any dropped log line or refused write
+  reports the `logging` component as degraded and the route answers 503.
 - `/health/metrics`: Prometheus text export when the `metrics` feature is enabled.
 
 ## CI and Container Image

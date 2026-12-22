@@ -109,6 +109,29 @@ pub fn client(
     redis::Client::open(url).map_err(|error| RedisClientError::InvalidUrl(error.into()))
 }
 
+/// Refuses a client built outside this crate that would connect with TLS when this build has no
+/// Redis TLS backend. [`client`] makes the same check on the endpoint URL; escape hatches that
+/// accept a caller-built [`redis::Client`] call this to fail at construction like [`client`].
+///
+/// # Errors
+///
+/// [`RedisClientError::Tls`] when the client's address uses TLS (`rediss://`, `valkeys://`) and
+/// this crate was built without a TLS backend. Nothing connects.
+pub fn validate_client_tls(client: &redis::Client) -> Result<(), RedisClientError> {
+    if !TLS_COMPILED
+        && matches!(
+            client.get_connection_info().addr(),
+            redis::ConnectionAddr::TcpTls { .. }
+        )
+    {
+        return Err(RedisClientError::Tls(TlsNotCompiled {
+            krate: "aster_forge_redis",
+            what: "a TLS Redis endpoint",
+        }));
+    }
+    Ok(())
+}
+
 /// What requires TLS when `url` starts with a TLS scheme, if it does. Like the URL parser, it
 /// ignores leading C0 controls and spaces, and compares the scheme case-insensitively.
 fn tls_scheme(url: &str) -> Option<&'static str> {

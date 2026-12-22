@@ -16,7 +16,8 @@
 //! Migrations apply in the declared order, each to the result of the ones before it, and only
 //! where they match: a file that already has the new shape is read and left alone, so the step
 //! runs on every start. When something applies, the previous content is first saved to
-//! `<file>.bak-<UTC timestamp>` (private, next to the file), then the file is rewritten through
+//! `<file>.bak-<UTC timestamp>` (private, next to the file; `-N` is appended when a backup with
+//! that name already exists), then the file is rewritten through
 //! [`write`](mod@write)'s write path (comments kept, sidecar lock, atomic and
 //! durable replace, links and read-only files refused).
 //!

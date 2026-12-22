@@ -6,6 +6,8 @@
 pub(super) mod component;
 #[cfg(feature = "runtime")]
 pub(super) mod loops;
+#[cfg(feature = "runtime")]
+pub(super) mod shutdown;
 pub(super) mod temp;
 #[cfg(feature = "runtime")]
 pub(super) mod wakeup;

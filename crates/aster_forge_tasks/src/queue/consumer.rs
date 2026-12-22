@@ -89,8 +89,8 @@ impl aster_forge_config::ValidatableConfig for TaskConsumerConfig {
 impl Default for TaskConsumerConfig {
     fn default() -> Self {
         Self {
-            drain_timeout: Duration::from_secs(20),
-            cancellation_timeout: Duration::from_secs(5),
+            drain_timeout: crate::runtime::shutdown::DEFAULT_CONSUMER_DRAIN_TIMEOUT,
+            cancellation_timeout: crate::runtime::shutdown::DEFAULT_CONSUMER_CANCELLATION_TIMEOUT,
         }
     }
 }

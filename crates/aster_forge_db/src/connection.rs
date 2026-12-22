@@ -689,11 +689,26 @@ async fn connect_once(
     opt.max_connections(max_connections)
         .min_connections(MIN_CONNECTIONS)
         .sqlx_logging(false)
-        .test_before_acquire(true);
+        .test_before_acquire(true)
+        .acquire_timeout(ACQUIRE_TIMEOUT);
     // A `PostgreSQL` or `MySQL` pool checks that the server accepts writes instead of pinging.
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     if let Some(backend) = backend {
         writable::probe_before_acquire(&mut opt, backend);
+    }
+    #[cfg(feature = "sqlite")]
+    if is_sqlite {
+        // Connection-local PRAGMAs must be applied to every writer connection, not only the
+        // first one: a dropped and reopened connection would otherwise run with SQLite's
+        // defaults (no busy timeout, foreign keys off, full sync).
+        opt.map_sqlx_sqlite_pool_opts(|pool_options| {
+            pool_options.after_connect(|conn, _meta| {
+                Box::pin(async move {
+                    apply_sqlite_connection_pragmas(conn).await?;
+                    Ok(())
+                })
+            })
+        });
     }
 
     // SeaORM's generic Database::connect() pre-validates URLs with url::Url::parse(),
@@ -713,7 +728,9 @@ async fn connect_once(
     if is_sqlite {
         // PRAGMA failures classify like statement failures: transient lock contention
         // (SQLITE_BUSY while another process initializes the file) stays retryable,
-        // persistent failures (permissions, corrupt file) fail fast.
+        // persistent failures (permissions, corrupt file) fail fast. `journal_mode=WAL` is a
+        // file property and is set on this first connection; the connection-local PRAGMAs also
+        // run in `after_connect` above on every reconnect.
         db.execute_sql("PRAGMA journal_mode=WAL;")
             .await
             .map_err(setup_error)?;
@@ -744,6 +761,22 @@ async fn connect_once(
 /// A failed session setup statement (a `SQLite` PRAGMA), classified like any statement.
 fn setup_error(error: sea_orm::DbErr) -> DriverError {
     DriverError::new(DriverStage::Operation, error)
+}
+
+/// How long a pool acquisition waits for a free connection, matching sqlx's default explicitly
+/// so a change to that default cannot change Forge's timeout unnoticed.
+const ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The connection-local PRAGMAs every `SQLite` pool connection runs in `after_connect`.
+#[cfg(feature = "sqlite")]
+async fn apply_sqlite_connection_pragmas(
+    conn: &mut sea_orm::sqlx::SqliteConnection,
+) -> std::result::Result<(), sea_orm::sqlx::Error> {
+    use sea_orm::sqlx::Executor as _;
+    conn.execute(SQLITE_BUSY_TIMEOUT_PRAGMA).await?;
+    conn.execute("PRAGMA synchronous=NORMAL;").await?;
+    conn.execute("PRAGMA foreign_keys=ON;").await?;
+    Ok(())
 }
 
 /// The fewest connections a Forge pool keeps open.

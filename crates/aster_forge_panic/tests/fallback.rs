@@ -29,6 +29,7 @@ const SUMMARY_UNAVAILABLE: &str = "FallbackTest encountered an unexpected intern
 const LOCATABLE_HEADER: &str = "=== FallbackTest Panic Diagnostic ===";
 const FULL_HEADER: &str = "=== FallbackTest Panic Report ===";
 const BLOCK_END: &str = "===============================";
+const SUPPRESSED: &str = "panic report suppressed: another panic is being reported";
 
 fn fixed_time() -> String {
     "2030-01-02T03:04:05.000Z".into()
@@ -277,10 +278,12 @@ fn frame_headers(text: &str) -> usize {
 }
 
 /// Splits stderr into the summary line and the following block, checking the
-/// block is whole: one header, one end marker, then a blank line.
-fn summaries_and_blocks<'a>(stderr: &'a str, header: &str) -> Vec<(&'a str, &'a str)> {
+/// block is whole: one header, one end marker, then a blank line. Suppressed-panic
+/// lines are removed first; their own assertions check where they are expected.
+fn summaries_and_blocks(stderr: &str, header: &str) -> Vec<(String, String)> {
+    let normalized = stderr.replace(&format!("{SUPPRESSED}\n"), "");
     let mut events = Vec::new();
-    let mut rest = stderr;
+    let mut rest = normalized.as_str();
     while !rest.is_empty() {
         let (summary, after) = rest.split_once('\n').unwrap();
         assert_eq!(summary, SUMMARY_UNAVAILABLE, "{stderr}");
@@ -291,7 +294,7 @@ fn summaries_and_blocks<'a>(stderr: &'a str, header: &str) -> Vec<(&'a str, &'a 
         let block = &after[..end];
         assert!(block.starts_with(header), "{stderr}");
         assert_eq!(block.matches(header).count(), 1, "{stderr}");
-        events.push((summary, block));
+        events.push((summary.to_owned(), block.to_owned()));
         rest = &after[end..];
     }
     events
@@ -346,7 +349,7 @@ fn default_writer_falls_back_where_the_platform_fails_closed() {
         assert!(run.report.is_none());
         let events = summaries_and_blocks(&run.stderr, LOCATABLE_HEADER);
         assert_eq!(events.len(), 1, "{}", run.stderr);
-        assert_locatable(events[0].1);
+        assert_locatable(&events[0].1);
     }
 }
 
@@ -358,14 +361,14 @@ fn preopen_failure_emits_only_the_selected_fallback() {
     let locatable = run("locatable", "preopen", "once");
     let events = summaries_and_blocks(&locatable.stderr, LOCATABLE_HEADER);
     assert_eq!(events.len(), 1, "{}", locatable.stderr);
-    assert_locatable(events[0].1);
+    assert_locatable(&events[0].1);
     assert_no_runtime_input(&locatable.stderr);
 
     // Only the explicit full fallback carries the raw payload and thread name.
     let full = run("full", "preopen", "once");
     let events = summaries_and_blocks(&full.stderr, FULL_HEADER);
     assert_eq!(events.len(), 1, "{}", full.stderr);
-    let block = events[0].1;
+    let block = &events[0].1;
     assert!(block.contains(&format!("Thread:    {THREAD_MARKER}\n")));
     assert!(block.contains(&format!(
         "Message:   first line\n{PAYLOAD_MARKER}\nlast line\n"
@@ -383,7 +386,7 @@ fn write_failing_mid_run_switches_to_the_fallback() {
     assert_eq!(first, SUMMARY_WRITTEN, "{}", run.stderr);
     let events = summaries_and_blocks(rest, LOCATABLE_HEADER);
     assert_eq!(events.len(), 1, "{}", run.stderr);
-    assert_locatable(events[0].1);
+    assert_locatable(&events[0].1);
     let report = run.report.unwrap();
     assert_eq!(report.matches(FULL_HEADER).count(), 1);
     assert!(report.contains(PAYLOAD_MARKER));
@@ -413,7 +416,7 @@ fn real_backtrace_is_bounded_to_the_frame_limit() {
     let run = run("locatable", "failed", "deep");
     let events = summaries_and_blocks(&run.stderr, LOCATABLE_HEADER);
     assert_eq!(events.len(), 1, "{}", run.stderr);
-    let block = events[0].1;
+    let block = &events[0].1;
     assert_locatable(block);
     assert_eq!(frame_headers(block), LOCATABLE_BACKTRACE_FRAMES, "{block}");
     assert!(block.contains(" more frame(s) omitted\n"), "{block}");
@@ -423,9 +426,15 @@ fn real_backtrace_is_bounded_to_the_frame_limit() {
 fn concurrent_panics_keep_each_fallback_whole() {
     // Deterministic: the second panic arrives while the first is in the writer.
     let busy = run("locatable", "gate", "busy");
+    assert_eq!(
+        busy.stderr.matches(SUPPRESSED).count(),
+        1,
+        "{}",
+        busy.stderr
+    );
     let events = summaries_and_blocks(&busy.stderr, LOCATABLE_HEADER);
     assert_eq!(events.len(), 1, "{}", busy.stderr);
-    assert_locatable(events[0].1);
+    assert_locatable(&events[0].1);
     assert!(!busy.stderr.contains("FORGE-SKIPPED"));
     assert!(!busy.stderr.contains("FORGE-FIRST"));
 

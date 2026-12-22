@@ -92,6 +92,50 @@ fn message_headers_and_envelope_do_not_redirect_quoted_addresses() {
     assert!(headers.contains("Subject: subject"));
 }
 
+/// A rendered subject with CR, LF or CRLF cannot add a header: lettre encodes the line breaks
+/// into the Subject value, so the header block keeps one Subject line (pin for lettre 0.11.26).
+#[test]
+fn subject_line_breaks_cannot_add_message_headers() {
+    for subject in [
+        "subject\r\nX-Injected: yes",
+        "subject\nBcc: evil@example.com",
+        "subject\rX-Injected: yes",
+        "subject\r\n\r\nX-Injected: yes",
+    ] {
+        let message = build_lettre_message(MailMessage {
+            from: MailRecipient {
+                address: "sender@example.com".into(),
+                display_name: None,
+            },
+            to: MailRecipient {
+                address: "recipient@example.com".into(),
+                display_name: None,
+            },
+            subject: subject.into(),
+            text_body: "body".into(),
+            html_body: "<p>body</p>".into(),
+            idempotency_key: None,
+        })
+        .unwrap();
+        let wire = String::from_utf8(message.formatted()).unwrap();
+        let headers = wire.split("\r\n\r\n").next().unwrap();
+        assert_eq!(
+            headers
+                .lines()
+                .filter(|line| line.starts_with("Subject:"))
+                .count(),
+            1,
+            "{subject:?}: {headers}"
+        );
+        for injected in ["X-Injected:", "Bcc:"] {
+            assert!(
+                !headers.lines().any(|line| line.starts_with(injected)),
+                "{subject:?} injected {injected}: {headers}"
+            );
+        }
+    }
+}
+
 fn handshake(listener: &TcpListener, extensions: &[u8]) -> BufReader<TcpStream> {
     let (stream, _) = listener.accept().unwrap();
     stream

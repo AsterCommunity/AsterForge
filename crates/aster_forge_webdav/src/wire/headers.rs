@@ -236,9 +236,14 @@ pub fn parse_move_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError> 
 ///
 /// # Errors
 ///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
+/// Returns an error when the `WebDAV` header is malformed or its condition fails. `Depth: 1` is
+/// refused with 400 like `COPY`: DELETE has no recursive-one-level meaning.
 pub fn parse_delete_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError> {
-    Ok(parse_depth_header(headers)?.unwrap_or(Depth::Infinity))
+    match parse_depth_header(headers)? {
+        Some(Depth::Zero) => Ok(Depth::Zero),
+        Some(Depth::Infinity) | None => Ok(Depth::Infinity),
+        Some(Depth::One) => Err(DavProtocolError::bad_request("Invalid Depth header")),
+    }
 }
 
 /// Parses the `Depth` header (RFC 4918 §10.2), `None` when it is absent. Each method decides what
@@ -698,6 +703,11 @@ fn normalize_lock_token(value: &str) -> String {
         .to_string()
 }
 
+/// Maximum tagged resource groups accepted in one `If` header. Transport header limits already
+/// bound the bytes; this bounds the group count before evaluation allocates a per-resource entry
+/// for each group.
+const MAX_IF_GROUPS: usize = 1_024;
+
 struct IfHeaderParser<'a> {
     /// The input not consumed yet.
     rest: &'a str,
@@ -718,6 +728,9 @@ impl<'a> IfHeaderParser<'a> {
         let mut groups = Vec::new();
         if tagged {
             while !self.is_eof() {
+                if groups.len() >= MAX_IF_GROUPS {
+                    return Err(DavProtocolError::bad_request("Invalid If header"));
+                }
                 let tagged_path = self.parse_angle_value()?;
                 let mut lists = Vec::new();
                 loop {
@@ -810,14 +823,15 @@ impl<'a> IfHeaderParser<'a> {
         Ok(value.to_string())
     }
 
-    /// An entity-tag condition: `[` entity-tag `]`, with no linear whitespace between the
-    /// bracket, the tag and the closing bracket (RFC 4918 §10.4.1). The tag is
-    /// `[ weak ] DQUOTE *etagc DQUOTE` (RFC 9110 §8.8.3), so a `]` inside the quotes is a value
-    /// character: scanning to the closing DQUOTE is what keeps `["abc]def"]` one condition
-    /// instead of a truncated, always-failing one (#907), and the weak `W/` prefix is accepted
-    /// and kept (`%s"W/"`, case-sensitive). The value keeps the prefix and the quotes — that is
-    /// the name the evaluation compares, through the weak comparison function (RFC 9110
-    /// §8.8.1), which is what RFC 4918 §10.4.4 leaves to the server (#917).
+    /// An entity-tag condition: `[` entity-tag `]` (RFC 4918 §10.4.1). Linear whitespace
+    /// between a bracket and the tag is accepted (the parser skips it), a deliberate relaxation
+    /// of the grammar. The tag is `[ weak ] DQUOTE *etagc DQUOTE` (RFC 9110 §8.8.3), so a `]`
+    /// inside the quotes is a value character: scanning to the closing DQUOTE is what keeps
+    /// `["abc]def"]` one condition instead of a truncated, always-failing one (#907), and the
+    /// weak `W/` prefix is accepted and kept (`%s"W/"`, case-sensitive). The value keeps the
+    /// prefix and the quotes — that is the name the evaluation compares, through the weak
+    /// comparison function (RFC 9110 §8.8.1), which is what RFC 4918 §10.4.4 leaves to the server
+    /// (#917).
     fn parse_bracket_value(&mut self) -> Result<String, DavProtocolError> {
         self.expect_char('[')?;
         self.skip_linear_whitespace();

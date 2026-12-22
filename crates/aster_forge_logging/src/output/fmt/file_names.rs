@@ -7,6 +7,19 @@ use std::num::NonZeroU64;
 
 use crate::Rotation;
 
+/// A `NonZeroU64` from a nonzero literal; an invalid literal fails const evaluation at compile
+/// time.
+#[expect(
+    clippy::panic,
+    reason = "an invalid literal must fail const evaluation; the callers pass nonzero constants"
+)]
+const fn non_zero_seconds(value: u64) -> NonZeroU64 {
+    match NonZeroU64::new(value) {
+        Some(seconds) => seconds,
+        None => panic!("a rotation period must be nonzero"),
+    }
+}
+
 /// The names a rotating output writes, and how its dates are spelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RotatedName {
@@ -74,8 +87,8 @@ impl RotatedName {
 
     /// The seconds in one rotation period (UTC).
     pub(crate) const fn period_seconds(&self) -> NonZeroU64 {
-        const HOUR: NonZeroU64 = NonZeroU64::new(3_600).unwrap();
-        const DAY: NonZeroU64 = NonZeroU64::new(86_400).unwrap();
+        const HOUR: NonZeroU64 = non_zero_seconds(3_600);
+        const DAY: NonZeroU64 = non_zero_seconds(86_400);
         match self.precision {
             DatePrecision::Hour => HOUR,
             DatePrecision::Day => DAY,

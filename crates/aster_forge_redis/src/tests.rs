@@ -82,13 +82,28 @@ fn a_tls_endpoint_without_a_backend_is_the_shared_error_naming_the_features() {
     let error = client(&credentials).expect_err("credentials over TLS");
     assert!(matches!(error, RedisClientError::Tls(_)), "{error:?}");
     assert!(!format!("{error} {error:?}").contains("secret"));
+
+    // A client built outside this crate gets the same fail-fast check. Build the TLS address
+    // explicitly: redis-rs refuses its own URL parser for TLS schemes without its TLS feature.
+    let outside = redis::Client::open(redis::ConnectionAddr::TcpTls {
+        host: "cache.example".into(),
+        port: 6380,
+        insecure: false,
+        tls_params: None,
+    })
+    .expect("redis-rs accepts an explicit TLS address");
+    let error = super::validate_client_tls(&outside).expect_err("TLS address without backend");
+    assert!(matches!(error, RedisClientError::Tls(_)), "{error:?}");
+    let plaintext = redis::Client::open("redis://cache.example:6379").expect("plaintext URL");
+    super::validate_client_tls(&plaintext).expect("plaintext client");
 }
 
 #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 #[test]
 fn a_tls_endpoint_builds_with_a_backend() {
-    client(&url("rediss://cache.example:6380")).expect("rediss");
+    let tls = client(&url("rediss://cache.example:6380")).expect("rediss");
     client(&url("valkeys://cache.example")).expect("valkeys");
+    super::validate_client_tls(&tls).expect("TLS backend is compiled");
 }
 
 /// Raw credentials reach redis-rs exactly, reserved characters and `%XX` sequences included.

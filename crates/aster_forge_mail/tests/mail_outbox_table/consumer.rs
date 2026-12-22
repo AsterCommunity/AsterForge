@@ -364,22 +364,26 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
     })
     .await;
     until("the runner stopped claiming", || !status.ready()).await;
-    // The woken runner does not claim the last mail after its stop, and the drain waits for the
-    // held delivery's join: one delivery in flight, nothing sent, nothing after mail has run.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // Once draining is observed the runner cannot claim again, and the held delivery keeps the
+    // component from finishing; nothing was sent and no later component ran yet.
     assert_eq!(most_in_flight.load(Ordering::SeqCst), 1);
     assert_eq!(captured(&sender).len(), 0, "nothing sent");
     assert_eq!(*events.lock().unwrap(), ["producer stopped"]);
     hold.notify_one();
-    // Still held: the drain waits for the runner's join, which waits for the held delivery.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(most_in_flight.load(Ordering::SeqCst), 1);
     gate.add_permits(2);
     stopping
         .await
         .expect("shutdown task")
         .expect("clean shutdown");
 
+    // The last mail ran only in the drain after the holder joined: a runner that claimed it
+    // after its stop or a drain that ran beside the held delivery would have reached two in
+    // flight while the gate was closed.
+    assert_eq!(
+        most_in_flight.load(Ordering::SeqCst),
+        1,
+        "the last mail must wait for the held delivery's join, not run beside it"
+    );
     assert_eq!(
         *events.lock().unwrap(),
         [
@@ -423,10 +427,10 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
         in_flight.load(Ordering::SeqCst) == 2
     })
     .await;
-    // The third stays unstarted while both slots are taken.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The third stays unstarted while both slots are taken: the runner claimed only what its
+    // free capacity allowed, and the third row is still pending.
+    until("the runner reports two active", || status.active() == 2).await;
     assert_eq!(in_flight.load(Ordering::SeqCst), 2);
-    assert_eq!(status.active(), 2);
     // The runner claimed only what it had slots for: the third row is still pending.
     let mut statuses = Vec::new();
     for id in &ids {

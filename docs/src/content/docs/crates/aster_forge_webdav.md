@@ -528,6 +528,7 @@ Forge 负责：
 - PROPFIND、PROPPATCH、LOCK、REPORT、VERSION-CONTROL 的 XML 安全校验、QName 语法和未知扩展处理。
 - PROPFIND 的 allprop/include/propname/prop selector、去重和 200/404 propstat 分组。
 - PROPFIND 的 `Depth: infinity` 策略：`parse_propfind_depth(headers, policy)` 与 `parse_known_method(..., propfind_depth)` 要求调用方显式传 `DavPropfindDepthPolicy::{FiniteOnly, AllowInfinity}`；`FiniteOnly`（推荐的默认选择）把 `Depth: infinity` 和缺省 `Depth`（RFC 4918 §9.1 视为 infinity）拒绝为 `DavProtocolErrorKind::PropfindFiniteDepth`（403，`protocol_error_response` 生成 RFC 4918 §9.1.1 的 `DAV:propfind-finite-depth` XML error body）；`AllowInfinity` 照常解析。产品按部署选择策略。
+- 解析边界：`parse_if_header` 最多接受 1,024 个 tagged resource group，超出返回 400；`parse_delete_depth` 与 `parse_copy_depth` 一样拒绝 `Depth: 1`（400），DELETE 只接受 `0`、`infinity` 或缺省。`DavLockRefusal` 的 `Display` 是固定文本，不含客户端可影响的 lock root（root 经 `lock_root()` 与 423 的 `DAV:lock-token-submitted` href 给出）；锁 token 提交的比较使用 `aster_forge_crypto::constant_time_eq`。
 - PROPPATCH 的状态分组、PROPFIND/PROPPATCH XML error mapping、finite-depth 与 207 response composition。`plan_atomic_proppatch` 按每个属性的 `DavPropertyProtection`（标准 live 属性用 `live_property_protection` 判断）给出 typed `DavProppatchOutcome`：受保护属性是 `Protected`，在它的 `propstat` 里、status 之后带 `<D:error><D:cannot-modify-protected-property/></D:error>`（RFC 4918 §9.2.1、§14.22、§16；RFC 4331 §3/§4 用于 quota 属性）；其他结果是 `Status(..)`，产品自己的 403 也不带前置条件，并单独成一个 `propstat`。
 - typed REPORT AST、Depth 默认/显式值、snapshot gate、requested-property-driven `version-tree`
   propstat、bounded `expand-property` traversal 与 VERSION-CONTROL plan/port/response。

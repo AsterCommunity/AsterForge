@@ -88,10 +88,9 @@ pub use queue::view::TaskView;
 #[cfg(feature = "runtime-component")]
 pub use runtime::component::{BACKGROUND_TASKS_SHUTDOWN_PHASE, BackgroundTaskComponent};
 #[cfg(feature = "runtime")]
-pub use runtime::loops::{
-    BACKGROUND_TASK_SHUTDOWN_GRACE, BackgroundTasks, PeriodicTask, RecordedTaskHooks,
-    run_periodic_task,
-};
+pub use runtime::loops::{BackgroundTasks, PeriodicTask, RecordedTaskHooks, run_periodic_task};
+#[cfg(feature = "runtime")]
+pub use runtime::shutdown::BACKGROUND_TASK_SHUTDOWN_GRACE;
 pub use runtime::temp::{cleanup_task_temp_dir_for_task, task_temp_dir};
 #[cfg(feature = "runtime")]
 pub use runtime::wakeup::TaskWakeup;

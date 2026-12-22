@@ -5,7 +5,7 @@
 use sea_orm::{ConnectOptions, DatabaseConnection};
 
 use super::{
-    DatabaseConfig, MIN_CONNECTIONS, SQLITE_BUSY_TIMEOUT_MS, SQLITE_BUSY_TIMEOUT_PRAGMA,
+    DatabaseConfig, MIN_CONNECTIONS, SQLITE_BUSY_TIMEOUT_MS, apply_sqlite_connection_pragmas,
     connect_error, install_db_metrics, normalize_database_url,
 };
 use crate::metrics::SharedDbMetricsRecorder;
@@ -95,11 +95,9 @@ async fn connect_reader_once(
         .map_sqlx_sqlite_pool_opts(|pool_options| {
             pool_options.after_connect(|conn, _meta| {
                 Box::pin(async move {
-                    use sea_orm::sqlx::Executor;
+                    use sea_orm::sqlx::Executor as _;
 
-                    conn.execute(SQLITE_BUSY_TIMEOUT_PRAGMA).await?;
-                    conn.execute("PRAGMA synchronous=NORMAL;").await?;
-                    conn.execute("PRAGMA foreign_keys=ON;").await?;
+                    apply_sqlite_connection_pragmas(conn).await?;
                     conn.execute("PRAGMA query_only=ON;").await?;
                     Ok(())
                 })

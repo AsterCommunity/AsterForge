@@ -129,12 +129,21 @@ async fn both_transports_preserve_product_security_policy_and_share_defaults() {
             "referrer-policy",
             "x-frame-options",
             "x-content-type-options",
+            "content-security-policy",
         ] {
             assert_eq!(
                 left.headers().get(name).unwrap().as_bytes(),
                 right.headers()[name].as_bytes()
             );
         }
+        assert_eq!(
+            left.headers()
+                .get("content-security-policy")
+                .unwrap()
+                .as_bytes(),
+            b"frame-ancestors 'self'",
+            "both transports add the framing CSP default"
+        );
     }
 }
 

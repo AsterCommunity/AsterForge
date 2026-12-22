@@ -7,6 +7,9 @@ pub mod axum;
 
 /// Default frame policy.
 pub const X_FRAME_OPTIONS_VALUE: &str = "SAMEORIGIN";
+/// Default Content-Security-Policy: the modern framing equivalent of `X-Frame-Options:
+/// SAMEORIGIN`; script/style directives stay product-owned.
+pub const CONTENT_SECURITY_POLICY_VALUE: &str = "frame-ancestors 'self'";
 /// Default referrer policy.
 pub const REFERRER_POLICY_VALUE: &str = "strict-origin-when-cross-origin";
 /// Default MIME-sniffing policy.

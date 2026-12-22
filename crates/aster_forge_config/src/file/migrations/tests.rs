@@ -131,6 +131,41 @@ fn rename_moves_the_value_and_backs_up_the_file() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
 }
 
+/// Two migrations in the same second must not collide on the timestamped backup name; the
+/// second gets a numbered suffix and both backups keep their own contents.
+#[test]
+fn same_second_backups_take_a_numbered_suffix() {
+    let directory = TestTempDir::new("config-migrations-same-second-backup");
+    let before = "[auth]\nmfa_secret_key = \"k\"\n\n[config_sync]\ntopic = \"t\"\n";
+    let path = config(&directory, before);
+    let first = migrate(&path, &[RENAME]).unwrap();
+    let after_first = std::fs::read_to_string(&path).unwrap();
+    let second = migrate(&path, &[REMOVE_TOPIC]).unwrap();
+
+    let first_backup = first.backup.expect("first backup");
+    let second_backup = second.backup.expect("second backup");
+    assert_eq!(
+        first_backup,
+        directory.join(format!("config.toml{BACKUP_SUFFIX}"))
+    );
+    assert_eq!(
+        second_backup,
+        directory.join(format!("config.toml{BACKUP_SUFFIX}-1"))
+    );
+    assert_eq!(std::fs::read_to_string(&first_backup).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(&second_backup).unwrap(),
+        after_first
+    );
+    assert_eq!(
+        backups(&directory),
+        [
+            format!("config.toml{BACKUP_SUFFIX}"),
+            format!("config.toml{BACKUP_SUFFIX}-1")
+        ]
+    );
+}
+
 /// Where the filesystem ignores modes, the backup would keep the old file (and its secrets)
 /// readable by others: the migration is refused before the old content is copied, the backup is
 /// removed, and the configuration is left as it was (#497).

@@ -5,4 +5,4 @@ pub mod entrypoint;
 pub mod metrics;
 pub mod state;
 
-pub use state::AppState;
+pub use state::{AppState, LoggingHealth};

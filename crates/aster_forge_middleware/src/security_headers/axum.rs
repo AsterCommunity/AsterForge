@@ -1,6 +1,7 @@
 //! Axum security-header adapter.
 use crate::security_headers::{
-    REFERRER_POLICY_VALUE, X_CONTENT_TYPE_OPTIONS_VALUE, X_FRAME_OPTIONS_VALUE,
+    CONTENT_SECURITY_POLICY_VALUE, REFERRER_POLICY_VALUE, X_CONTENT_TYPE_OPTIONS_VALUE,
+    X_FRAME_OPTIONS_VALUE,
 };
 use axum::{extract::Request, middleware::Next, response::Response};
 use http::header::{HeaderName, HeaderValue};
@@ -10,6 +11,7 @@ pub async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     for (name, value) in [
         ("x-frame-options", X_FRAME_OPTIONS_VALUE),
+        ("content-security-policy", CONTENT_SECURITY_POLICY_VALUE),
         ("referrer-policy", REFERRER_POLICY_VALUE),
         ("x-content-type-options", X_CONTENT_TYPE_OPTIONS_VALUE),
     ] {
@@ -42,22 +44,34 @@ mod tests {
                     response
                         .headers_mut()
                         .insert("x-frame-options", HeaderValue::from_static("DENY"));
+                    response.headers_mut().insert(
+                        "content-security-policy",
+                        HeaderValue::from_static("default-src 'self'"),
+                    );
                     response
                 }),
             )
             .layer(middleware::from_fn(security_headers));
-        for (path, referrer, frame, status) in [
+        for (path, referrer, frame, security_policy, status) in [
             (
                 "/",
                 REFERRER_POLICY_VALUE,
                 X_FRAME_OPTIONS_VALUE,
+                "frame-ancestors 'self'",
                 StatusCode::OK,
             ),
-            ("/strict", "no-referrer", "DENY", StatusCode::BAD_REQUEST),
+            (
+                "/strict",
+                "no-referrer",
+                "DENY",
+                "default-src 'self'",
+                StatusCode::BAD_REQUEST,
+            ),
             (
                 "/missing",
                 REFERRER_POLICY_VALUE,
                 X_FRAME_OPTIONS_VALUE,
+                "frame-ancestors 'self'",
                 StatusCode::NOT_FOUND,
             ),
         ] {
@@ -74,6 +88,10 @@ mod tests {
             assert_eq!(response.status(), status);
             assert_eq!(response.headers()["referrer-policy"], referrer);
             assert_eq!(response.headers()["x-frame-options"], frame);
+            assert_eq!(
+                response.headers()["content-security-policy"],
+                security_policy
+            );
             assert_eq!(
                 response.headers()["x-content-type-options"],
                 X_CONTENT_TYPE_OPTIONS_VALUE

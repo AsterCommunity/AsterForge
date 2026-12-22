@@ -191,7 +191,19 @@ where
                 crate::cors::evaluate(req.method().as_str(), &headers, &policy, &config.settings)
                     .map_err(|error| (config.map_error)(error))?;
             match decision {
-                CorsDecision::Pass => Ok(svc.call(req).await?.map_into_left_body()),
+                CorsDecision::Pass => {
+                    let mut response = svc.call(req).await?.map_into_left_body();
+                    let mut headers = to_http_headers(
+                        response.headers(),
+                        CorsMiddlewareErrorKind::InvalidResponse,
+                    )
+                    .map_err(|error| (config.map_error)(error))?;
+                    crate::cors::apply_pass_headers(&mut headers)
+                        .map_err(|error| (config.map_error)(error))?;
+                    replace_headers(response.headers_mut(), &headers)
+                        .map_err(|error| (config.map_error)(error))?;
+                    Ok(response)
+                }
                 CorsDecision::Reject(reason) => {
                     let mut response = (config.rejection_response)(reason);
                     let mut headers = to_http_headers(

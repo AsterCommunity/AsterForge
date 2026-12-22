@@ -458,10 +458,11 @@ enum CallbackOutcome<T> {
 }
 
 /// Runs `callback` with its panics isolated: a panic during any poll becomes
-/// [`CallbackOutcome::Panicked`], and the dropped future is simply gone — the callback reruns
-/// from scratch on the next retry or periodic check.
+/// [`CallbackOutcome::Panicked`], a panic while dropping the future is caught too, and the
+/// dropped future is simply gone — the callback reruns from scratch on the next retry or
+/// periodic check.
 struct IsolatedCallback<F> {
-    inner: Pin<Box<F>>,
+    inner: Option<Pin<Box<F>>>,
 }
 
 impl<F: Future> Future for IsolatedCallback<F> {
@@ -469,11 +470,21 @@ impl<F: Future> Future for IsolatedCallback<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            this.inner.as_mut().poll(cx)
-        })) {
+        let Some(inner) = this.inner.as_mut() else {
+            return Poll::Ready(CallbackOutcome::Panicked);
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.as_mut().poll(cx))) {
             Ok(poll) => poll.map(CallbackOutcome::Value),
             Err(_) => Poll::Ready(CallbackOutcome::Panicked),
+        }
+    }
+}
+
+impl<F> Drop for IsolatedCallback<F> {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            let _caught_drop_panic =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(inner)));
         }
     }
 }
@@ -483,7 +494,7 @@ async fn await_config_callback<T>(
     callback: impl Future<Output = T>,
 ) -> CallbackOutcome<T> {
     let isolated = IsolatedCallback {
-        inner: Box::pin(callback),
+        inner: Some(Box::pin(callback)),
     };
     tokio::select! {
         biased;

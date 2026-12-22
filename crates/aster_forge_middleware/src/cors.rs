@@ -150,7 +150,7 @@ mod engine;
 
 #[cfg(any(feature = "actix", feature = "axum"))]
 pub(crate) use engine::{
-    CorsDecision, CorsSettings, apply_actual_headers, apply_origin_headers,
+    CorsDecision, CorsSettings, apply_actual_headers, apply_origin_headers, apply_pass_headers,
     apply_rejection_headers, evaluate,
 };
 

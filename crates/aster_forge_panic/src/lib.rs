@@ -211,10 +211,20 @@ pub fn install_panic_hook(config: PanicHookConfig) -> InstallOutcome {
             Arc::new(PrivateReportWriter::new(&config.crash_log_path)) as Arc<dyn ReportWriter>
         });
         // Serialize the complete hook without waiting. Concurrent panics are
-        // dropped while a report/sink is active, without waiting for this gate.
+        // dropped while a report/sink is active, without waiting for this gate;
+        // Human output still writes a fixed summary line for the dropped panic.
         let gate = Mutex::new(());
         panic::set_hook(Box::new(move |info| {
             let Ok(_guard) = gate.try_lock() else {
+                if matches!(&config.output, PanicOutput::Human(_)) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "inside the panic hook a closed or broken stderr is ignored and \
+                                  never changes the exit path"
+                    )]
+                    let _ = io::stderr()
+                        .write_all(b"panic report suppressed: another panic is being reported\n");
+                }
                 return;
             };
             let thread = std::thread::current();

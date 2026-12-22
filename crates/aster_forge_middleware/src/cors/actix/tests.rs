@@ -214,6 +214,53 @@ async fn cors_middleware_does_not_parse_origins_when_policy_is_inactive() {
 }
 
 #[actix_web::test]
+async fn cors_middleware_adds_vary_origin_to_public_origin_pass() {
+    let config = RuntimeCorsConfig::new(
+        |_req| {
+            Ok(Arc::new(RuntimeCorsPolicy {
+                enabled: true,
+                allowed_origins: CorsAllowedOrigins::List(vec![
+                    "https://panel.example.com".to_string(),
+                ]),
+                allow_credentials: true,
+                max_age_secs: 60,
+                public_origins: r#"["http://api.example.com"]"#.parse().expect("origins"),
+            }))
+        },
+        |_| false,
+        |error| actix_web::error::ErrorBadRequest(error.to_string()),
+    );
+    let app = test::init_service(
+        App::new()
+            .wrap(RuntimeCors::new(config))
+            .route("/api/demo", web::get().to(HttpResponse::Ok)),
+    )
+    .await;
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/demo")
+            .insert_header((header::ORIGIN, "http://api.example.com"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
+    let vary = response
+        .headers()
+        .get(header::VARY)
+        .expect("a Pass response carries Vary")
+        .to_str()
+        .expect("ASCII Vary");
+    assert!(vary.to_ascii_lowercase().contains("origin"), "{vary}");
+}
+
+#[actix_web::test]
 async fn cors_middleware_accepts_configured_additional_origin_scheme() {
     const EXTENSION_ORIGIN: &str = "chrome-extension://iikmkjmpaadaobahmlepeloendndfphd";
 

@@ -225,6 +225,13 @@ pub(crate) fn apply_actual_headers(
     Ok(())
 }
 
+/// Adds `Vary: Origin` to a response that passed without a CORS grant. The same URL answers
+/// differently for an allowed origin (CORS headers or rejection), so a shared cache must key on
+/// `Origin` even when this request got none.
+pub(crate) fn apply_pass_headers(headers: &mut HeaderMap) -> Result<(), CorsMiddlewareError> {
+    ensure_vary(headers, "Origin")
+}
+
 /// Keeps product response headers while ensuring a denied request receives no CORS grant.
 pub(crate) fn apply_rejection_headers(headers: &mut HeaderMap) -> Result<(), CorsMiddlewareError> {
     for name in [

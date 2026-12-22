@@ -26,9 +26,8 @@ as authoritative for migration coordination and schema helpers.
   Products never list Forge entries. Domain crates build their sets from `CreateForgeTable`, the
   frozen `ddl` helpers and `LegacyImport::new`, and run `testing` (feature `test-support`,
   dev-dependencies only) for the identifier and schema-equals-entity checks; `aster_forge_audit`
-  is the template. Until phase 3 moves the remaining tables, this crate also holds one set
-  function per table it still has (`TODO(RFC-0001): moves to <crate>`); new tables go straight to
-  their owning crate.
+  is the template. All Forge tables live in their domain crates' sets (phase 3 is complete; this
+  crate holds none); new tables go straight to their owning crate.
 - It owns `legacy`: the frozen pre-prefix builders products' shipped migrations call, and the
   import helpers (`LegacyImport`) products use to adopt the Forge tables. TODO(1.0): delete it
   once the products have squashed their histories.

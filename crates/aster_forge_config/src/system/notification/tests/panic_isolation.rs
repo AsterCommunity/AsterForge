@@ -358,3 +358,96 @@ async fn a_panicking_connection_observer_does_not_hide_the_next_reload() {
     let text = logs.text();
     assert!(text.contains("callback_panicked"), "{text}");
 }
+
+/// A callback future whose destructor panics while it is pending must not unwind through the
+/// supervisor task when a shutdown cancels it.
+#[tokio::test]
+async fn a_panicking_callback_future_drop_is_isolated() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct PanicsOnDrop {
+        polled: Arc<AtomicUsize>,
+        started: bool,
+    }
+
+    impl Future for PanicsOnDrop {
+        type Output = crate::Result<()>;
+
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let this = self.get_mut();
+            this.started = true;
+            this.polled.fetch_add(1, Ordering::SeqCst);
+            Poll::Pending
+        }
+    }
+
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            assert!(
+                !self.started,
+                "the pending callback future panics while being dropped"
+            );
+        }
+    }
+
+    let (sender, _) = broadcast::channel(8);
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Channel(
+        sender.clone(),
+    )]));
+    let shutdown = CancellationToken::new();
+    let polled = Arc::new(AtomicUsize::new(0));
+    let worker_notifier = notifier.clone();
+    let worker_shutdown = shutdown.clone();
+    let worker_polled = polled.clone();
+    let worker = tokio::spawn(async move {
+        let mut reload = move |message| {
+            let _ = message;
+            let polled = worker_polled.clone();
+            PanicsOnDrop {
+                polled,
+                started: false,
+            }
+        };
+        let mut reconcile = || async { Ok(()) };
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .run(worker_shutdown)
+        .await
+    });
+
+    timeout(Duration::from_secs(1), async {
+        while notifier.subscribe_attempts() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the worker should subscribe before the reload");
+    sender
+        .send(ConfigReloadMessage::new(
+            TEST_NAMESPACE,
+            rid("node-b"),
+            ["feature"],
+        ))
+        .expect("the subscription should exist for the reload");
+    timeout(Duration::from_secs(1), async {
+        while polled.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the callback future is polled before shutdown");
+
+    shutdown.cancel();
+    timeout(Duration::from_secs(1), worker)
+        .await
+        .expect("worker should finish after shutdown")
+        .expect("the callback's drop panic must not take the supervisor task down")
+        .expect("the supervisor run should end cleanly");
+}

@@ -77,6 +77,25 @@ async fn health_and_ready_routes_return_ok() {
 }
 
 #[actix_web::test]
+async fn dropped_log_lines_degrade_readiness() {
+    let (state, _database) = common::setup_with_logging_health(aster_forge_logging::SinkHealth {
+        dropped_lines: 1,
+        write_errors: 0,
+    })
+    .await;
+    let app = create_test_app!(state);
+
+    let ready = test::call_service(
+        &app,
+        test::TestRequest::get().uri("/health/ready").to_request(),
+    )
+    .await;
+    assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let ready_body: serde_json::Value = test::read_body_json(ready).await;
+    assert_eq!(ready_body["status"], "not_ready");
+}
+
+#[actix_web::test]
 async fn health_head_routes_return_probe_status_without_body() {
     let (state, _database) = common::setup().await;
     let app = create_test_app!(state);

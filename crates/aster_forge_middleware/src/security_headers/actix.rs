@@ -7,7 +7,8 @@
 use actix_web::middleware::DefaultHeaders;
 
 use crate::security_headers::{
-    REFERRER_POLICY_VALUE, X_CONTENT_TYPE_OPTIONS_VALUE, X_FRAME_OPTIONS_VALUE,
+    CONTENT_SECURITY_POLICY_VALUE, REFERRER_POLICY_VALUE, X_CONTENT_TYPE_OPTIONS_VALUE,
+    X_FRAME_OPTIONS_VALUE,
 };
 
 /// Builds the default security headers middleware.
@@ -15,6 +16,7 @@ use crate::security_headers::{
 pub fn default_headers() -> DefaultHeaders {
     DefaultHeaders::new()
         .add(("X-Frame-Options", X_FRAME_OPTIONS_VALUE))
+        .add(("Content-Security-Policy", CONTENT_SECURITY_POLICY_VALUE))
         .add(("Referrer-Policy", REFERRER_POLICY_VALUE))
         .add(("X-Content-Type-Options", X_CONTENT_TYPE_OPTIONS_VALUE))
 }
@@ -41,6 +43,10 @@ mod tests {
         assert_eq!(
             response.headers().get("x-frame-options"),
             Some(&header::HeaderValue::from_static(X_FRAME_OPTIONS_VALUE))
+        );
+        assert_eq!(
+            response.headers().get("content-security-policy"),
+            Some(&header::HeaderValue::from_static("frame-ancestors 'self'"))
         );
         assert_eq!(
             response.headers().get("referrer-policy"),
