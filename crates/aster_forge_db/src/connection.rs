@@ -17,7 +17,7 @@ mod writable;
 pub use server::{ServerVersion, UnsupportedServer, check_server};
 
 /// The default [`DatabaseConfig::pool_size`] and [`DatabaseConfigInput::pool_size`].
-pub const DEFAULT_POOL_SIZE: u32 = 10;
+pub(crate) const DEFAULT_POOL_SIZE: u32 = 10;
 
 /// The default [`DatabaseConfig::retry_count`] and [`DatabaseConfigInput::retry_count`].
 pub const DEFAULT_RETRY_COUNT: u32 = 3;
@@ -79,7 +79,7 @@ pub struct DatabaseConfigInput {
 }
 
 impl Default for DatabaseConfigInput {
-    /// No URL, [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
+    /// No URL, the default pool size (10) and [`DEFAULT_RETRY_COUNT`].
     fn default() -> Self {
         Self {
             url: None,

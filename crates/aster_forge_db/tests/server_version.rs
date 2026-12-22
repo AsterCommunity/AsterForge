@@ -62,7 +62,7 @@ async fn refusal(url: &str) -> ServerProblem {
 fn config(url: &str) -> DatabaseConfig {
     DatabaseConfig {
         url: url.into(),
-        pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+        pool_size: aster_forge_db::DatabaseConfigInput::default().pool_size,
         retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
     }
 }

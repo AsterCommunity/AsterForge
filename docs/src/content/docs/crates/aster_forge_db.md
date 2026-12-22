@@ -203,7 +203,7 @@ db.execute_unprepared_sql(
 ```rust
 let config = aster_forge_db::DatabaseConfig {
     url: "postgres://user:encoded-password@db.example/app".into(),
-    pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+    pool_size: 10,
     retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
 };
 let writer = config.opener().open().await?;
@@ -227,10 +227,10 @@ let url = aster_forge_utils::url::CredentialedUrl::Credentials {
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `url` | `None` | `Option<aster_forge_utils::url::CredentialedUrl>`；默认值属于产品（各自的 SQLite 路径） |
-| `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
+| `pool_size` | `10` | 非 SQLite 连接池和 SQLite reader 池的上限 |
 | `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
 
-整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `CredentialedUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `CredentialedUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 10 和 `DEFAULT_RETRY_COUNT`（3）。
 
 ```rust
 // config.database: aster_forge_db::DatabaseConfigInput, validated by load_config

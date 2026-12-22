@@ -64,7 +64,7 @@ async fn postgres_connects_with_raw_reserved_password() {
             username: Some(username.clone()),
             password: Some(RAW_PASSWORD.to_string()),
         },
-        pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+        pool_size: aster_forge_db::DatabaseConfigInput::default().pool_size,
         retry_count: 0,
     };
     let database = connect(&config)
@@ -86,7 +86,7 @@ async fn postgres_connects_with_raw_reserved_password() {
             username: Some(username.clone()),
             password: Some(wrong_password.to_string()),
         },
-        pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+        pool_size: aster_forge_db::DatabaseConfigInput::default().pool_size,
         retry_count: 0,
     };
     let error = connect(&wrong_config)
@@ -123,7 +123,7 @@ async fn mysql_connects_with_raw_reserved_password() {
             username: Some(username.clone()),
             password: Some(RAW_PASSWORD.to_string()),
         },
-        pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+        pool_size: aster_forge_db::DatabaseConfigInput::default().pool_size,
         retry_count: 0,
     };
     let database = connect(&config)
@@ -142,7 +142,7 @@ async fn mysql_connects_with_raw_reserved_password() {
             username: Some(username.clone()),
             password: Some(wrong_password.to_string()),
         },
-        pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+        pool_size: aster_forge_db::DatabaseConfigInput::default().pool_size,
         retry_count: 0,
     };
     let error = connect(&wrong_config)

@@ -46,8 +46,8 @@ pub mod testing;
 pub mod transaction;
 
 pub use connection::{
-    DEFAULT_POOL_SIZE, DEFAULT_RETRY_COUNT, DatabaseConfig, DatabaseConfigInput, DatabaseOpen,
-    DbHandles, DbWriter, ServerVersion, UnsupportedServer, check_server,
+    DEFAULT_RETRY_COUNT, DatabaseConfig, DatabaseConfigInput, DatabaseOpen, DbHandles, DbWriter,
+    ServerVersion, UnsupportedServer, check_server,
 };
 pub use driver::{DriverCode, DriverError, DriverStage, SqlState};
 pub use metrics::{

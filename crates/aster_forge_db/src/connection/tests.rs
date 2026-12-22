@@ -73,7 +73,7 @@ fn defaults_are_shared() {
     let configs = [
         DatabaseConfig {
             url: "sqlite::memory:".into(),
-            pool_size: crate::DEFAULT_POOL_SIZE,
+            pool_size: super::DEFAULT_POOL_SIZE,
             retry_count: crate::DEFAULT_RETRY_COUNT,
         },
         DatabaseConfig {
@@ -82,7 +82,7 @@ fn defaults_are_shared() {
                 username: None,
                 password: None,
             },
-            pool_size: crate::DEFAULT_POOL_SIZE,
+            pool_size: super::DEFAULT_POOL_SIZE,
             retry_count: crate::DEFAULT_RETRY_COUNT,
         },
         DatabaseConfigInput::default()
@@ -214,7 +214,7 @@ fn supported_schemes_of_compiled_backends_pass_validation() {
     {
         DatabaseConfig {
             url: url.into(),
-            pool_size: crate::DEFAULT_POOL_SIZE,
+            pool_size: super::DEFAULT_POOL_SIZE,
             retry_count: crate::DEFAULT_RETRY_COUNT,
         }
         .validate()
@@ -254,7 +254,7 @@ async fn uncompiled_backends_are_refused_before_connecting() {
         assert!(expected(&error), "{url}: {error:?}");
         let config = DatabaseConfig {
             url: url.into(),
-            pool_size: crate::DEFAULT_POOL_SIZE,
+            pool_size: super::DEFAULT_POOL_SIZE,
             retry_count: 10,
         };
         let started = std::time::Instant::now();
@@ -414,7 +414,7 @@ async fn invalid_credentialed_database_url_is_a_typed_configuration_error() {
             username: Some("replacement".to_string()),
             password: Some(raw_password.to_string()),
         },
-        pool_size: crate::DEFAULT_POOL_SIZE,
+        pool_size: super::DEFAULT_POOL_SIZE,
         retry_count: crate::DEFAULT_RETRY_COUNT,
     };
     config.retry_count = 10;

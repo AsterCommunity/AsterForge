@@ -388,3 +388,70 @@ async fn buses_on_different_databases_do_not_hear_each_other() {
         );
     }
 }
+
+/// A panicking payload handler is isolated like the connection observer (#903): the subscriber
+/// task does not die, and payloads published after the panic are still delivered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_payload_handler_does_not_end_the_subscription() {
+    let _guard = redis_lock().lock().await;
+    let redis = RedisTestContainer::start(test_suite()).await;
+    let topic = unique_topic("com.asterforge.events");
+    let bus = RedisEventBus::open(
+        &CredentialedUrl::from(redis.url()),
+        "events.endpoint",
+        topic,
+    )
+    .expect("create Redis event bus")
+    .with_reconnect_policy(test_policy());
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let observer_values = observations.clone();
+    let observer = move |observation| {
+        observer_values
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(observation);
+    };
+    let (payload_tx, mut payload_rx) = mpsc::unbounded_channel();
+    let shutdown = CancellationToken::new();
+    let subscriber_bus = bus.clone();
+    let subscriber_shutdown = shutdown.clone();
+    let subscriber = tokio::spawn(async move {
+        subscriber_bus
+            .run_subscription(
+                "test_events",
+                subscriber_shutdown,
+                Some(&observer),
+                move |payload| {
+                    let payload_tx = payload_tx.clone();
+                    async move {
+                        if payload == "panic" {
+                            panic!("product payload handler panicked");
+                        }
+                        payload_tx
+                            .send(payload)
+                            .expect("payload receiver stays open");
+                    }
+                },
+            )
+            .await;
+    });
+
+    wait_for_ready(&observations).await;
+    for payload in ["first", "panic", "after"] {
+        bus.publish(payload).await.expect("publish payload");
+    }
+    for expected in ["first", "after"] {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), payload_rx.recv())
+                .await
+                .expect("payload after a handler panic arrives"),
+            Some(expected.to_string())
+        );
+    }
+
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(1), subscriber)
+        .await
+        .expect("subscriber shutdown should interrupt promptly")
+        .expect("subscriber task should not panic");
+}

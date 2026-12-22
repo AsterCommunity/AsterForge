@@ -52,9 +52,12 @@ pub use envelope::{
 #[cfg(feature = "hmac")]
 pub use hmac::{HmacAlgorithm, HmacSha256Key, HmacTag, hmac_sign, hmac_verify};
 #[cfg(feature = "password")]
+#[doc(hidden)]
+pub use password::validate_password_hash;
+#[cfg(feature = "password")]
 pub use password::{
     PasswordHashPolicy, PasswordHashVerification, PasswordHashVerificationLimits,
-    PasswordHashWorkFactor, hash_password, validate_password_hash, verify_password,
+    PasswordHashWorkFactor, hash_password, verify_password,
 };
 
 pub use error::{CryptoError, LibraryError, PasswordHashPolicyProblem, UnsupportedPasswordHash};

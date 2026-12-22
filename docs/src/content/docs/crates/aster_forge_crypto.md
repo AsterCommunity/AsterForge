@@ -81,8 +81,6 @@ salt = 16 random bytes
 `m=19456 KiB, t=2, p=1` 仍可验证，并会被标记为需要重哈希；超过验证上限的 PHC
 参数会在 Argon2 分配工作内存前被拒绝。
 
-`validate_password_hash(hash, limits)` 只解析并验证 PHC、算法、参数及预算，不执行 Argon2，可用于启动校验。
-
 返回错误类型是 `CryptoError`。密码不匹配返回 `PasswordHashVerification::Mismatch`（三态枚举 `Mismatch` / `Match` / `MatchNeedsRehash`，`is_valid()`、`needs_rehash()` 读取，#614）；格式错误、不支持的算法或版本、非法参数和超出资源上限返回错误。产品侧应该把错误映射成内部错误，不要把底层失败细节直接暴露给用户。
 
 ## 自定义工作因子与验证上限

@@ -2,7 +2,8 @@ use std::error::Error as _;
 
 use aster_forge_utils::reverse_dns::ReverseDns;
 
-use super::{RedisEventBus, RedisEventBusError, redis_channel};
+use super::{RedisEventBus, RedisEventBusError, dispatch_payload, redis_channel};
+use aster_forge_logging::{FailureEdge, FailureRun};
 use aster_forge_utils::url::CredentialedUrl;
 
 const EVENTS: ReverseDns = ReverseDns::new("com.astercosm.test.events");
@@ -247,4 +248,65 @@ fn a_blank_endpoint_is_refused_naming_the_field() {
         };
         assert!(source.to_string().contains("events.endpoint"), "{source}");
     }
+}
+
+/// A panicking payload handler future is isolated: the panic does not escape the dispatch,
+/// the failure edge records its start once, and the next payload is still handled.
+#[tokio::test]
+async fn a_panicking_payload_handler_future_is_isolated() {
+    let panics = FailureEdge::new();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut handler = {
+        let seen = std::sync::Arc::clone(&seen);
+        move |payload: String| {
+            let seen = std::sync::Arc::clone(&seen);
+            async move {
+                if payload == "panic" {
+                    panic!("handler future panicked");
+                }
+                seen.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(payload);
+            }
+        }
+    };
+
+    dispatch_payload(&mut handler, "panic".to_owned(), &panics).await;
+    assert_eq!(panics.failed(), FailureRun::Continued);
+    dispatch_payload(&mut handler, "after".to_owned(), &panics).await;
+    assert_eq!(
+        *seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec!["after".to_owned()]
+    );
+}
+
+/// A panic raised while the handler call builds its future (synchronously in the closure body)
+/// is inside the same boundary: the subscription keeps delivering.
+#[tokio::test]
+async fn a_panicking_handler_call_is_isolated() {
+    let panics = FailureEdge::new();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut handler = {
+        let seen = std::sync::Arc::clone(&seen);
+        move |payload: String| {
+            if payload == "build" {
+                panic!("handler body panicked");
+            }
+            seen.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(payload);
+            std::future::ready(())
+        }
+    };
+
+    dispatch_payload(&mut handler, "build".to_owned(), &panics).await;
+    dispatch_payload(&mut handler, "after".to_owned(), &panics).await;
+    assert_eq!(
+        *seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec!["after".to_owned()]
+    );
 }
