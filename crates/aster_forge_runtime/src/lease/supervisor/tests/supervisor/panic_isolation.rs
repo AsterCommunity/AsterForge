@@ -2,11 +2,7 @@
 //! never unwinds out of the supervisor, is logged without its payload, and still gives the lease
 //! back where the release rule applies (A03-2).
 
-#![expect(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    reason = "test code: a panic fails the test"
-)]
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
 use aster_forge_logging::{Instrument as _, Level};
@@ -56,9 +52,7 @@ async fn start_panic_is_isolated_releases_the_lease_and_backs_off_until_shutdown
                     let attempt = starts_in.fetch_add(1, Ordering::SeqCst) + 1;
                     // Stop panicking after a handful of attempts so a missing backoff fails the
                     // attempt-count assertion instead of spinning forever at one paused instant.
-                    if attempt <= 8 {
-                        panic!("{PAYLOAD_MARKER}");
-                    }
+                    assert!(attempt > 8, "{PAYLOAD_MARKER}");
                 },
                 move |()| {
                     stops_in.fetch_add(1, Ordering::SeqCst);
@@ -151,7 +145,7 @@ async fn start_panic_release_is_bounded_and_shutdown_interrupts_the_backoff() {
         .release_delays
         .lock()
         .await
-        .push_back(Duration::from_secs(60));
+        .push_back(Duration::from_mins(1));
     let shutdown = CancellationToken::new();
     let logs = CapturedLogs::new();
     let started = Instant::now();

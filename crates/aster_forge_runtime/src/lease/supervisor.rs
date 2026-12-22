@@ -749,23 +749,21 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     StopFut: Future<Output = ()> + Send,
 {
     let workload_token = CancellationToken::new();
-    let workload = match std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let workload = std::panic::catch_unwind(AssertUnwindSafe(|| {
         start_workload(workload_token.clone(), fence.clone())
-    })) {
-        Ok(workload) => workload,
-        Err(_) => {
-            aster_forge_logging::error!(
-                reason = "start_panicked",
-                "runtime lease workload start panicked"
-            );
-            // No workload exists to stop and the closure's state is not trusted.
-            // Give the lease back (bounded, best effort) so standbys do not wait a
-            // full TTL, then back off like a standby so a start closure that keeps
-            // panicking cannot spin hot.
-            release_bounded(store, config, &fence, "start_panicked").await;
-            sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
-            return;
-        }
+    }));
+    let Ok(workload) = workload else {
+        aster_forge_logging::error!(
+            reason = "start_panicked",
+            "runtime lease workload start panicked"
+        );
+        // No workload exists to stop and the closure's state is not trusted.
+        // Give the lease back (bounded, best effort) so standbys do not wait a
+        // full TTL, then back off like a standby so a start closure that keeps
+        // panicking cannot spin hot.
+        release_bounded(store, config, &fence, "start_panicked").await;
+        sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
+        return;
     };
     let exit = renew_until_exit(store, config, &fence, acquire_sent_at, &shutdown_token).await;
 
@@ -781,10 +779,6 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     // The owning async block runs the product closure and drops its future inside
     // the unwind boundary, so neither construction nor polling can skip the release
     // rule below.
-    #[expect(
-        clippy::redundant_async_block,
-        reason = "the owning async block runs the stop closure and drops its future inside catch_unwind"
-    )]
     let stopped = AssertUnwindSafe(async { stop_workload(workload).await })
         .catch_unwind()
         .await;
