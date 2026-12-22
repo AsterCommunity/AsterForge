@@ -19,7 +19,7 @@ use crate::output::fmt::file_names::RotatedName;
 
 /// How long a failed rotation waits before scanning retention again; the open is retried on every
 /// write, but a directory scan per log line while the next period stays unopenable is waste.
-const FAILED_PRUNE_COOLDOWN: Duration = Duration::from_secs(60);
+const FAILED_PRUNE_COOLDOWN: Duration = Duration::from_mins(1);
 
 /// Opens `path` for appending, creating it, and its directory when missing, as the appender did.
 pub(crate) fn open_append(path: &Path) -> io::Result<File> {

@@ -505,7 +505,7 @@ impl AuditWriter {
                     );
                 }
             }
-        } else if matches!(result, Ok(_))
+        } else if result.is_ok()
             && self.not_running.recovered() == aster_forge_logging::Recovery::RunEnded
         {
             aster_forge_logging::info!(

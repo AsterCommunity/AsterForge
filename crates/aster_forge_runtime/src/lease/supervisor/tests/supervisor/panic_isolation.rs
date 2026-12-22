@@ -456,7 +456,7 @@ async fn start_panic_cancels_the_workload_token() {
     use std::sync::atomic::AtomicBool;
 
     let store = Arc::new(TestLeaseStore::default());
-    let config = deadline_config().standby_retry_interval(Duration::from_secs(60));
+    let config = deadline_config().standby_retry_interval(Duration::from_mins(1));
     let shutdown = CancellationToken::new();
     let cancelled = Arc::new(AtomicBool::new(false));
     let logs = CapturedLogs::new();
