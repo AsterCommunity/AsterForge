@@ -202,17 +202,13 @@ fn expiry_derives_duration_from_absolute_expires_at() {
 /// Polls until `key` is gone, within a bounded deadline, so expiry waits observe the
 /// transition instead of sleeping a guessed duration on the real moka clock.
 async fn wait_until_gone(cache: &MemoryCache, key: &str) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if cache.get_bytes(key).await.is_none() {
-            return;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cache.get_bytes(key).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{key} did not expire before the deadline"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{key} did not expire before the deadline"));
 }
 
 #[tokio::test]

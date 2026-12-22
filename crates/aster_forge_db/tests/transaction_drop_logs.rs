@@ -3,8 +3,6 @@
 //! with INFO. One test in its own binary so no other transaction finishes can end the runs it
 //! asserts on.
 
-#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
-
 use std::sync::Arc;
 
 use aster_forge_db::transaction::{
@@ -47,6 +45,10 @@ fn has_info(logs: &CapturedLogs, message: &str) -> bool {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one serialized scenario: each phase depends on the failure-edge state left by the previous phase"
+)]
 async fn drop_warnings_are_edge_triggered_and_recover() {
     let opened = DatabaseConfig {
         url: "sqlite::memory:".into(),
@@ -82,8 +84,7 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
             let mut future = Box::pin(with_transaction_effects(
                 &db,
                 effects,
-                async |_txn, effects| {
-                    effects.record(1);
+                async |_txn, _effects| {
                     entered.notify_one();
                     std::future::pending::<()>().await;
                     Ok::<_, DbError>(())
@@ -252,10 +253,6 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
 
 /// Minimal effects implementation; the drop tests only need a live `TransactionEffects` value.
 struct Recorder;
-
-impl Recorder {
-    fn record(&mut self, _item: i64) {}
-}
 
 impl TransactionEffects for Recorder {
     async fn finish(self, _outcome: TransactionOutcome) {}

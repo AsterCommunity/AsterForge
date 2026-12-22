@@ -7,7 +7,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, MAX_COUNTER_VALUE};
-use tokio::time::{Duration, Instant, sleep};
+use tokio::time::{Duration, sleep};
 
 /// Long enough that no scenario sees it expire.
 const LONG_TTL: Option<u64> = Some(3_600);
@@ -149,17 +149,13 @@ pub async fn zero_ttl_retains_nothing_on_create(cache: Arc<dyn CacheBackend>, pr
 /// own clock (moka's real-time expiry timer, or the Redis server clock), so a test waits for the
 /// observable transition instead of sleeping a guessed duration and asserting on a real clock.
 async fn wait_until_expired(cache: &dyn CacheBackend, key: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if cache.get_bytes(key).await.is_none() {
-            return;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cache.get_bytes(key).await.is_some() {
+            sleep(Duration::from_millis(10)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "key {key} did not expire before the deadline"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("key {key} did not expire before the deadline"));
 }
 
 /// The TTL is set when the key is created and later increments, even with a longer TTL, do not
