@@ -11,11 +11,11 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ## Installation
 
-This checkout targets `0.1.0-beta.1`. Check crates.io for published availability.
+This checkout targets `0.1.0-alpha.5`. Check crates.io for published availability.
 
 ```toml
 [dependencies]
-aster_forge_observability = { git = "https://github.com/AsterCommunity/AsterForge", version = "=0.1.0-beta.1" }
+aster_forge_observability = { git = "https://github.com/AsterCommunity/AsterForge", version = "=0.1.0-alpha.5" }
 ```
 
 ## Features
@@ -27,9 +27,9 @@ Available features: `actix`, `axum`, `prometheus`. The `rustls-aws-lc-rs` metric
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_observability)
-- [Rust API reference](https://docs.rs/aster_forge_observability/0.1.0-beta.1)
+- [Rust API reference](https://docs.rs/aster_forge_observability/0.1.0-alpha.5)
 
-This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 

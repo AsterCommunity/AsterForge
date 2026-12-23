@@ -37,13 +37,13 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ## Installation
 
-This checkout targets `0.1.0-beta.1`. Check crates.io for published availability.
+This checkout targets `0.1.0-alpha.5`. Check crates.io for published availability.
 
 ```toml
 [dependencies]
-aster_forge_auth = { version = "=0.1.0-beta.1", features = ["accounts"] }
+aster_forge_auth = { version = "=0.1.0-alpha.5", features = ["accounts"] }
 # The time source in the example above comes from utils.
-aster_forge_utils = "=0.1.0-beta.1"
+aster_forge_utils = "=0.1.0-alpha.5"
 ```
 
 ## Features
@@ -60,9 +60,9 @@ build that implements one or matches the other enables the same ones, and a prod
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_auth)
-- [Rust API reference](https://docs.rs/aster_forge_auth/0.1.0-beta.1)
+- [Rust API reference](https://docs.rs/aster_forge_auth/0.1.0-alpha.5)
 
-This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 

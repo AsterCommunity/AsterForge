@@ -70,9 +70,9 @@ Forge 的很多 crate 各自都提供一对 TLS feature（db 的 `rustls`/`nativ
 
 ### 1. 驱动 crate 在编译期自己选后端
 
-| 驱动 crate | 底层库 | feature（三选一） | 默认 |
+| 驱动 crate | 底层库 | feature（二选一） | 默认 |
 | --- | --- | --- | --- |
-| `aster_forge_http` | reqwest | `rustls-aws-lc-rs` \| `rustls-ring` \| `native-tls` | `rustls-aws-lc-rs` |
+| `aster_forge_http` | reqwest | `rustls-aws-lc-rs` \| `native-tls` | `rustls-aws-lc-rs` |
 | `aster_forge_mail` | lettre | 同上 | `rustls-aws-lc-rs` |
 | `aster_forge_db` | sqlx（经 sea-orm） | 同上 | `rustls-aws-lc-rs` |
 | `aster_forge_redis` | redis-rs | 同上 | `rustls-aws-lc-rs` |

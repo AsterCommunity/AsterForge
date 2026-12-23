@@ -305,7 +305,7 @@ Each `aster_forge_*` table's current owner and name live on its crate page and i
    - ✅ Every `_in` method takes `&impl InTransaction`, and SQLite write transactions begin `IMMEDIATE` (#255).
    - ✅ No layer exceptions are left: `EXCEPTIONS = {}` in `scripts/ci/check-crate-layers.py`.
    - Moved out of phase 3: where the lease fence check lives (#172 D10b) and `current_holder` are tracked in #280; the fence check becomes a store method, `check_fence_in`.
-   - #182 is done; #183 is still open.
+   - #182 and #183 are done.
 4. **Auth redo** from P6 on writes its tables directly in their owning crates. The container tests of #177 land in their domain crates.
    - ✅ `aster_forge_auth`: TOTP factors and recovery codes (#226), verification tokens (#259), verification cooldowns (#260).
    - ✅ `aster_forge_external_auth`: identities, login flows and pending flows (#258).

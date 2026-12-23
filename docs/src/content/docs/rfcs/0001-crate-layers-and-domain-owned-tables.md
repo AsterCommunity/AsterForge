@@ -297,7 +297,7 @@ let mail = MailOutboxStore::connect(&ready, RuntimeId::generate())?;
    - ✅ 所有 `_in` 方法都接收 `&impl InTransaction`，SQLite 写事务以 `IMMEDIATE` 开始（#255）；
    - ✅ 分层例外已清空：`scripts/ci/check-crate-layers.py` 中 `EXCEPTIONS = {}`；
    - 移出第 3 阶段：租约 fence 检查放在哪里（#172 D10b）和 `current_holder` 改由 #280 跟踪；fence 检查改为 store 方法 `check_fence_in`；
-   - #182 已完成；#183 仍未完成。
+   - #182、#183 已完成。
 4. **auth 重做**从 P6 开始，表直接写在拥有它的 crate 中。#177 的容器测试直接落进各领域 crate。
    - ✅ `aster_forge_auth`：TOTP 因子和恢复码（#226）、验证 token（#259）、验证冷却（#260）；
    - ✅ `aster_forge_external_auth`：外部身份、登录流程、待关联流程（#258）；

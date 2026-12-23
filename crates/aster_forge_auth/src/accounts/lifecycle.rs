@@ -4,12 +4,13 @@
 //! answer each fact it asks for ([`Need`]) and call it again, then hand the [`Transition`] to
 //! the account flows' executor, the only code that writes it.
 //!
-//! The flows that run through [`next`] today: an administrator's batch
+//! Every account flow runs through [`next`]: an administrator's batch
 //! (`AccountFlows::administer_in`), a deletion (`AccountFlows::delete_account_in`), the release
 //! of a deleted account's name (`AccountFlows::release_deleted_name_in`), the upkeep's removal
-//! of an unactivated account (`AccountFlows::delete_unactivated`) and the end of an access
-//! review (`AccountFlows::finish_access_review`).
-//! Registration, activation, the reset, the email change and the external sign-in don't yet.
+//! of an unactivated account (`AccountFlows::delete_unactivated`), the end of an access review
+//! (`AccountFlows::finish_access_review`), registration, activation, the password reset, the
+//! password change, the email change, account creation, invitations, the external sign-in and
+//! the email-code and MFA proof steps.
 //!
 //! [`Decision::Need`] is how a decision depends on what the account's row doesn't hold: the
 //! product's answer, whether a name is free, whether removing the second factors removed any.

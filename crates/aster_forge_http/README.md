@@ -50,9 +50,9 @@ cargo run -p aster_forge_http --example shared_client
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_http)
-- [Rust API reference](https://docs.rs/aster_forge_http/0.1.0-beta.1)
+- [Rust API reference](https://docs.rs/aster_forge_http/0.1.0-alpha.5)
 
-This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 

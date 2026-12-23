@@ -77,7 +77,6 @@ pub async fn prepare_database_handles(
         }
     };
     let db_handles = writer.attach_reader().await?;
-    // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
     // The audit writer opens its own connection from the handles the store is connected with.
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::schema::ForgeStore>::connect(
         &ready,
