@@ -72,7 +72,7 @@ In today's default build, lettre's `tokio1-rustls-tls` and sea-orm's `runtime-to
 
 | Driver crate | Library | Features (exactly one) | Default |
 | --- | --- | --- | --- |
-| `aster_forge_http` | reqwest | `rustls-aws-lc-rs` \| `rustls-ring` \| `native-tls` | `rustls-aws-lc-rs` |
+| `aster_forge_http` | reqwest | `rustls-aws-lc-rs` \| `native-tls` | `rustls-aws-lc-rs` |
 | `aster_forge_mail` | lettre | same | `rustls-aws-lc-rs` |
 | `aster_forge_db` | sqlx (through sea-orm) | same | `rustls-aws-lc-rs` |
 | `aster_forge_redis` | redis-rs | same | `rustls-aws-lc-rs` |

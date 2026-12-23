@@ -70,7 +70,7 @@ export const crateLayers: ForgeCrateLayer[] = [
 				crates: [
 					{ name: 'aster_forge_runtime', label: 'Runtime', guide: true },
 					{ name: 'aster_forge_config', label: 'Config', guide: true },
-					{ name: 'aster_forge_config_macros', label: 'Config macros', guide: false },
+					{ name: 'aster_forge_config_macros', label: 'Config macros', guide: true },
 					{ name: 'aster_forge_tasks', label: 'Tasks', guide: true }
 				]
 			},
