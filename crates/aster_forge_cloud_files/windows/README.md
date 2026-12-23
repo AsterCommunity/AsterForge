@@ -14,13 +14,13 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_cloud_files_windows = "=0.1.0-alpha.4"
+aster_forge_cloud_files_windows = "=0.1.0-alpha.3"
 ```
 
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_windows)
-- [Rust API reference](https://docs.rs/aster_forge_cloud_files_windows/0.1.0-alpha.4)
+- [Rust API reference](https://docs.rs/aster_forge_cloud_files_windows/0.1.0-alpha.3)
 
 This is an alpha release, outside the Forge beta; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 

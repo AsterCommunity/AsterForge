@@ -34,9 +34,9 @@ This is the only Forge crate that depends on hash, MAC and constant-time impleme
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_crypto)
-- [Rust API reference](https://docs.rs/aster_forge_crypto/0.1.0-beta.1)
+- [Rust API reference](https://docs.rs/aster_forge_crypto/0.1.0-alpha.4)
 
-This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 

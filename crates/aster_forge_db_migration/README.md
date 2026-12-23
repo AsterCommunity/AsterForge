@@ -11,15 +11,15 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_db_migration = "=0.1.0-beta.1"
+aster_forge_db_migration = "=0.1.0-alpha.3"
 ```
 
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_db_migration)
-- [Rust API reference](https://docs.rs/aster_forge_db_migration/0.1.0-beta.1)
+- [Rust API reference](https://docs.rs/aster_forge_db_migration/0.1.0-alpha.3)
 
-This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 
