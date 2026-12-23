@@ -244,6 +244,17 @@ cycle together. The job runs on every pull request that changes a manifest,
 both Rust CI and Forge Release Checks to succeed for the exact merge SHA, plus
 a same-repository, merged automation/forge-release PR that changes the plan.
 
+Pin every remote `uses:` in `forge-release.yml` to a full commit SHA and
+record the upstream tag beside it (`# v…`). When updating a pin, check
+`git ls-remote --tags https://github.com/OWNER/REPO.git 'refs/tags/TAG' 'refs/tags/TAG^{}'`;
+use the peeled `^{}` commit for an annotated tag, not the tag object. Forge
+Release Checks tests the single-line pin format offline, not tag provenance.
+Keep `publish`'s explicit Rust toolchain aligned with the release tool tests.
+
+Update every `AsterCommunity/aster-automation` caller in `.github/workflows/`
+together, including the adoption step. `validate-repository` compares the refs
+verbatim: a tag and its current commit SHA count as two different pins.
+
 After the batch publishes, the `tag` job of `forge-release.yml` creates one git
 tag per crate in the plan's `publish_order` at the release commit, named
 `<crate>/<version>` (for example `aster_forge_db/0.1.0-beta.1`). These tags are

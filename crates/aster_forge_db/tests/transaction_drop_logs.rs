@@ -1,18 +1,22 @@
 //! Dropped transaction boundaries and pending effects log edge-triggered: the first incident of
-//! a failure run is WARN, repeats are DEBUG, and the next boundary that completes ends the run
+//! a failure run is WARN, repeats are DEBUG, and the next matching completion ends the run
 //! with INFO. One test in its own binary so no other transaction finishes can end the runs it
 //! asserts on.
 
 use std::sync::Arc;
 
+use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_transaction, with_transaction_effects,
+    with_transaction_retrying,
 };
 use aster_forge_db::{DatabaseConfig, DbError};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 
 const DROPPED_BOUNDARY: &str = "transaction future dropped before boundary completion";
+const BOUNDARY_RECOVERY: &str = "transaction boundary completed after a dropped future";
+const EFFECTS_RECOVERY: &str = "transaction effects completed after a dropped transaction";
 const DROPPED_BEFORE_END: &str = "transaction effects dropped before the transaction ended; the commit outcome is unknown and \
      the effects were not applied";
 const DROPPED_WHILE_APPLYING: &str =
@@ -30,18 +34,12 @@ impl TransactionEffects for StallingEffects {
     }
 }
 
-fn dropped_levels(logs: &CapturedLogs, message: &str) -> Vec<Level> {
+fn levels(logs: &CapturedLogs, message: &str) -> Vec<Level> {
     logs.events()
         .into_iter()
         .filter(|event| event.message == message)
         .map(|event| event.level)
         .collect()
-}
-
-fn has_info(logs: &CapturedLogs, message: &str) -> bool {
-    logs.events()
-        .iter()
-        .any(|event| event.level == Level::Info && event.message == message)
 }
 
 #[tokio::test]
@@ -126,7 +124,7 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
         })
         .await;
     assert_eq!(
-        dropped_levels(&boundary, DROPPED_BOUNDARY),
+        levels(&boundary, DROPPED_BOUNDARY),
         [Level::Warn, Level::Debug],
         "{}",
         boundary.text()
@@ -141,11 +139,9 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
                 .expect("commit");
         })
         .await;
-    assert!(
-        has_info(
-            &boundary_recovery,
-            "transaction boundary completed after a dropped future"
-        ),
+    assert_eq!(
+        levels(&boundary_recovery, BOUNDARY_RECOVERY),
+        [Level::Info],
         "{}",
         boundary_recovery.text()
     );
@@ -156,23 +152,44 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
         })
         .await;
     assert_eq!(
-        dropped_levels(&boundary_after, DROPPED_BOUNDARY),
+        levels(&boundary_after, DROPPED_BOUNDARY),
         [Level::Warn],
         "{}",
         boundary_after.text()
     );
 
-    // Effects dropped before the transaction ends: WARN then DEBUG, recovery at INFO on a
-    // completed effects boundary, then WARN again.
+    // A different caller shares the boundary run. A rollback without effects ends only that
+    // run, even in the retry runner, which shares its attempt loop with the effects variant.
     let before_end = CapturedLogs::new();
     before_end
         .capture_future(async {
             drop_pending_effects!();
+            let rolled_back = with_transaction_retrying(
+                &db,
+                &RetryConfig::deadlock(),
+                |_| {
+                    Box::pin(async {
+                        Err::<(), _>(DbError::from(sea_orm::DbErr::RecordNotFound(String::new())))
+                    })
+                },
+                |_| false,
+            )
+            .await;
+            assert!(matches!(rolled_back, Err(DbError::Driver(error))
+                if matches!(error.driver(), sea_orm::DbErr::RecordNotFound(_))));
             drop_pending_effects!();
         })
         .await;
     assert_eq!(
-        dropped_levels(&before_end, DROPPED_BEFORE_END),
+        levels(&before_end, DROPPED_BOUNDARY),
+        [Level::Debug, Level::Warn],
+        "{}",
+        before_end.text()
+    );
+    assert_eq!(levels(&before_end, BOUNDARY_RECOVERY), [Level::Info]);
+    assert_eq!(levels(&before_end, EFFECTS_RECOVERY), [] as [Level; 0]);
+    assert_eq!(
+        levels(&before_end, DROPPED_BEFORE_END),
         [Level::Warn, Level::Debug],
         "{}",
         before_end.text()
@@ -185,11 +202,9 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
                 .expect("commit");
         })
         .await;
-    assert!(
-        has_info(
-            &before_end_recovery,
-            "transaction effects completed after a dropped transaction"
-        ),
+    assert_eq!(
+        levels(&before_end_recovery, EFFECTS_RECOVERY),
+        [Level::Info],
         "{}",
         before_end_recovery.text()
     );
@@ -200,7 +215,7 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
         })
         .await;
     assert_eq!(
-        dropped_levels(&before_end_after, DROPPED_BEFORE_END),
+        levels(&before_end_after, DROPPED_BEFORE_END),
         [Level::Warn],
         "{}",
         before_end_after.text()
@@ -216,11 +231,13 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
         })
         .await;
     assert_eq!(
-        dropped_levels(&applying, DROPPED_WHILE_APPLYING),
+        levels(&applying, DROPPED_WHILE_APPLYING),
         [Level::Warn, Level::Debug],
         "{}",
         applying.text()
     );
+    // Neither stalled finish ended the before-end run. One completed finish ends both runs.
+    assert_eq!(levels(&applying, EFFECTS_RECOVERY), [] as [Level; 0]);
     let applying_recovery = CapturedLogs::new();
     applying_recovery
         .capture_future(async {
@@ -229,11 +246,13 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
                 .expect("commit");
         })
         .await;
-    assert!(
-        has_info(
+    assert_eq!(levels(&applying_recovery, EFFECTS_RECOVERY), [Level::Info]);
+    assert_eq!(
+        levels(
             &applying_recovery,
             "transaction effects finished applying after a dropped effects run"
         ),
+        [Level::Info],
         "{}",
         applying_recovery.text()
     );
@@ -244,7 +263,7 @@ async fn drop_warnings_are_edge_triggered_and_recover() {
         })
         .await;
     assert_eq!(
-        dropped_levels(&applying_after, DROPPED_WHILE_APPLYING),
+        levels(&applying_after, DROPPED_WHILE_APPLYING),
         [Level::Warn],
         "{}",
         applying_after.text()

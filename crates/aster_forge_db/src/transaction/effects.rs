@@ -54,12 +54,12 @@ pub trait TransactionEffects {
 /// with [`TransactionOutcome::CommitOutcomeUnknown`]. The transaction is never
 /// retried.
 ///
-/// If the returned future is dropped before the transaction ends (task
-/// cancellation), `finish` does not run and a warning is logged: the commit
-/// outcome is unknown and the pending effects are lost. If it is dropped while
-/// `finish` runs (for example a request timeout during object cleanup after a
-/// confirmed commit), the remaining effects are abandoned with a warning and
-/// never resumed. Effects that must eventually complete need a persistent
+/// Dropping a running transaction before it ends skips `finish`: the commit outcome is
+/// unknown and pending effects are lost. Dropping it during `finish` abandons the remaining
+/// effects. Each phase has its own process-wide warning run, separate from the transaction
+/// boundary: the first drop logs WARN, repeats log DEBUG. The next completed `finish` logs
+/// one INFO per active run and resets both; a plain transaction cannot reset them. INFO
+/// does not mean lost effects ran. Effects that must eventually complete need a persistent
 /// retry or reconciliation path that does not depend on this future.
 ///
 /// # Errors

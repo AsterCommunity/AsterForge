@@ -135,6 +135,9 @@ impl<R, L: RawValues> ConfigValueLookup<R> for RegistryLookup<R, L> {
 
 /// Product-owned cross-field validator of a setting of the registry `R`: it reads the other
 /// settings of that registry with [`ConfigKey::read`](crate::system::ConfigKey::read).
+/// Register each participant and enforce the rule on every key that can break it. An
+/// unregistered custom key has no typed read or validator; its writes and deletion are outside
+/// the cross-key guarantee.
 pub type ConfigDependencyValidator<R> =
     fn(lookup: &dyn ConfigValueLookup<R>, key: &str, normalized_value: &str) -> Result<()>;
 
@@ -618,17 +621,13 @@ impl<R: 'static> ConfigRegistry<R> {
     /// The dependency check here is an early check against the caller-supplied lookup: a request
     /// passes the runtime snapshot, so another transaction may change a row the validator read
     /// between this check and the write. It stays the fast refusal for non-writing callers and
-    /// the normal case, but it is not the last word for a write: [`SystemConfigStore`] locks the
-    /// row and re-validates any key that has a dependency validator against the rows of the
-    /// writing transaction under the shared dependency lock, so a stale snapshot cannot pass
-    /// the re-check and concurrent writes to validated keys serialize on `SQLite`,
-    /// `PostgreSQL` or `MySQL`. A cross-key rule must be declared on every key whose change can
-    /// invalidate the combination: a key without its own validator takes no dependency lock and
-    /// does not re-check the keys that depend on it. Single-value seeding (`ensure_system_value_if_missing`)
-    /// and repair (`rewrite_value_in`) likewise check in the store's transaction over the stored
-    /// rows (`SyncConfigSnapshot::from_configs` of `SystemConfigStore::list_all_in`); default
-    /// seeding (`ensure_defaults`) inserts or repairs registry defaults without a dependency
-    /// re-validation against existing stored values.
+    /// the normal case, but it is not the last word for a write. For a key with a validator,
+    /// [`SystemConfigStore`] checks an upsert, single-value seed or rewrite against the writing
+    /// transaction's rows under the shared dependency lock. Only writers using the same registry
+    /// and checking the rule on every participant have a cross-key guarantee (see
+    /// [`ConfigDependencyValidator`]). `ensure_defaults` checks the defaults together first,
+    /// then checks newly inserted defaults with validators against any stored overrides. It
+    /// repairs metadata, not the validity of pre-existing values.
     /// This method has no persistence, snapshot, audit, or notification side effects.
     ///
     /// [`SystemConfigStore`]: crate::system::SystemConfigStore
@@ -780,9 +779,9 @@ impl<R: 'static> ConfigRegistry<R> {
 
     /// Builds default seed rows from the registry.
     ///
-    /// Defaults are normalized in registry order ([`Self::definitions`]). If a dependency
-    /// validator consults another config key, that dependency should appear earlier in the
-    /// registry: in an earlier group, or earlier in the same group.
+    /// Defaults are normalized in registry order ([`Self::definitions`]). A validator reads
+    /// earlier settings in normalized form. For a later setting, `ConfigKey::read` returns its
+    /// declared default. Use stable defaults that round-trip through their storage type.
     ///
     /// # Errors
     ///
@@ -828,10 +827,15 @@ pub(crate) trait StoreRegistry: Sync + std::fmt::Debug {
     fn id(&self) -> RegistryId;
     fn get(&self, key: &str) -> Option<&'static ConfigDefinition>;
     fn definition_at(&self, index: usize) -> Option<&'static ConfigDefinition>;
+    fn needs_seed_lock(&self) -> bool;
     fn has_dependency_validator(&self, key: &str) -> bool;
-    /// `value` of the registered `key`, checked against `rows`, the stored rows its dependency
-    /// validator reads (none when it has no validator).
-    fn check(&self, rows: Vec<SystemConfigEntry>, key: &str, value: &str) -> Result<CheckedValue>;
+    /// Typed reads of keys absent from `values` use their declared defaults.
+    fn check(
+        &self,
+        values: &HashMap<String, String>,
+        key: &str,
+        value: &str,
+    ) -> Result<CheckedValue>;
     fn default_seed_records(&self) -> Result<Vec<ConfigSeedRecord>>;
 }
 
@@ -851,6 +855,10 @@ impl<R: 'static> StoreRegistry for ConfigRegistry<R> {
             .map(|declaration| &declaration.definition)
     }
 
+    fn needs_seed_lock(&self) -> bool {
+        self.declarations().any(|entry| entry.validator.is_some())
+    }
+
     /// Whether the setting `key` has a dependency validator, which reads other stored values: a
     /// store checks it against its rows, and any other setting against none.
     fn has_dependency_validator(&self, key: &str) -> bool {
@@ -858,9 +866,14 @@ impl<R: 'static> StoreRegistry for ConfigRegistry<R> {
             .is_some_and(|(_, declaration)| declaration.validator.is_some())
     }
 
-    fn check(&self, rows: Vec<SystemConfigEntry>, key: &str, value: &str) -> Result<CheckedValue> {
+    fn check(
+        &self,
+        values: &HashMap<String, String>,
+        key: &str,
+        value: &str,
+    ) -> Result<CheckedValue> {
         self.normalize_value(
-            &crate::system::SyncConfigSnapshot::<R>::from_configs(rows),
+            &self.lookup(|name: &str| values.get(name).cloned()),
             key,
             value,
         )

@@ -13,7 +13,7 @@ use aster_forge_runtime::{
 };
 use aster_forge_tasks::{
     LeasedScheduledRuntimeConfig, ScheduledRunOutcome, ScheduledRuntimeTaskGroup, ScheduledTask,
-    ScheduledTaskDbStore, ScheduledTaskName, TaskCoreError, TaskRuntimeStatus,
+    ScheduledTaskDbStore, ScheduledTaskKey, ScheduledTaskName, TaskCoreError, TaskRuntimeStatus,
 };
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -165,9 +165,53 @@ impl Group {
     }
 }
 
-/// The claim TTL builder refuses zero and sub-second TTLs at construction, accepts the
-/// one-second minimum, and leaves the default (two minutes) usable without a call.
-pub(super) async fn a_claim_ttl_below_one_second_is_refused_at_construction(backend: Backend) {
+/// Hold the body open so the catalog shows the runner's actual claim, not a completed run.
+/// The clock stays fixed, so a renewal cannot move the expiry during the read.
+async fn stored_claim_ttl(
+    config: LeasedScheduledRuntimeConfig,
+    tasks: &ScheduledTaskDbStore,
+) -> Duration {
+    let shutdown = CancellationToken::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&entered);
+    let run = config.run(shutdown.clone(), move |group| {
+        let signal = Arc::clone(&signal);
+        group.register(ScheduledTask {
+            name: CLEANUP,
+            display_name: "Cleanup",
+            interval: || Duration::from_hours(1),
+            jitter_cap: None,
+            run: move || {
+                signal.notify_one();
+                std::future::pending::<ScheduledRunOutcome>()
+            },
+        });
+    });
+    let observe = async {
+        entered.notified().await;
+        let row = tasks
+            .find(&ScheduledTaskKey::new(NAMESPACE, CLEANUP))
+            .await
+            .expect("catalog")
+            .expect("row");
+        shutdown.cancel();
+        let claim = row.claim.expect("the running body holds a claim");
+        claim
+            .claim_expires_at
+            .signed_duration_since(claim.claimed_at)
+            .to_std()
+            .expect("positive TTL")
+    };
+    let ((), ttl) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(run, observe)
+    })
+    .await
+    .expect("the group claims and releases the firing");
+    ttl
+}
+
+/// Compare the full duration, not its whole seconds or the store's rounded microseconds.
+pub(super) async fn claim_ttl_bounds_are_checked_at_construction(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(0, 0));
     let (tasks, leases) = stores(&db, &clock).await;
@@ -179,20 +223,54 @@ pub(super) async fn a_claim_ttl_below_one_second_is_refused_at_construction(back
             tasks.clone(),
         )
     };
-    for refused in [Duration::ZERO, Duration::from_millis(999)] {
+    let min = Duration::from_secs(1);
+    let max = Duration::from_hours(366 * 24);
+    let step = Duration::from_nanos(1);
+    for refused in [
+        Duration::ZERO,
+        Duration::from_millis(999),
+        min.saturating_sub(step),
+    ] {
         match config().claim_ttl(refused) {
             Err(TaskCoreError::ScheduledClaimTtlTooShort) => {}
             Err(other) => panic!("unexpected error for {refused:?}: {other:?}"),
             Ok(_) => panic!("a {refused:?} claim TTL must be refused"),
         }
     }
-    let Ok(accepted) = config().claim_ttl(Duration::from_secs(1)) else {
-        panic!("one second is the accepted minimum");
-    };
-    assert!(
-        !accepted.status().is_running(),
-        "the accepted config is usable"
+    assert_eq!(
+        stored_claim_ttl(config(), &tasks).await,
+        Duration::from_mins(2)
     );
+    for (ttl, stored) in [
+        (min, min),
+        (
+            min.saturating_add(step),
+            min.saturating_add(Duration::from_micros(1)),
+        ),
+        (max.saturating_sub(step), max),
+        (max, max),
+    ] {
+        let accepted = config()
+            .claim_ttl(ttl)
+            .expect("within the inclusive bounds");
+        assert!(!accepted.status().is_running(), "{ttl:?}");
+        assert_eq!(stored_claim_ttl(accepted, &tasks).await, stored, "{ttl:?}");
+    }
+    for refused in [max.saturating_add(step), Duration::MAX] {
+        let Err(error) = config().claim_ttl(refused) else {
+            panic!("a {refused:?} claim TTL must be refused");
+        };
+        assert!(matches!(
+            error,
+            TaskCoreError::ScheduledClaimTtlTooLong {
+                max_secs: 31_622_400
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "a scheduled task claim TTL must be at most 31622400 seconds"
+        );
+    }
     assert_eq!(
         TaskCoreError::ScheduledClaimTtlTooShort.to_string(),
         "a scheduled task claim TTL must be at least one second"
@@ -298,8 +376,9 @@ pub(super) async fn a_healthy_standby_is_ready_and_a_failing_store_is_not(backen
     database.cleanup().await;
 }
 
-/// A leader whose lease store fails stops its workload and is not ready within the lease's local
-/// deadline (1.9 s), and stays not ready while the store fails.
+/// A failed renewal makes the real group unready and stops its worker. The supervisor's
+/// paused-clock test checks the exact 1.9 s cancellation deadline: polling after the worker
+/// has finished cleaning up cannot measure the instant the token was cancelled.
 pub(super) async fn a_leader_whose_store_fails_stops_and_is_not_ready(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(0, 0));
@@ -319,18 +398,13 @@ pub(super) async fn a_leader_whose_store_fails_stops_and_is_not_ready(backend: B
     db.execute_sql("DROP TABLE aster_forge_runtime_leases")
         .await
         .expect("drop");
-    let lost = tokio::time::Instant::now();
     until("the leader is not ready", || !group.status.ready()).await;
     until("the leader's task stopped", || {
         group.stops.load(Ordering::SeqCst) == 1
     })
     .await;
-    assert!(
-        lost.elapsed() < Duration::from_millis(1900),
-        "within the local deadline: {:?}",
-        lost.elapsed()
-    );
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(group.starts.load(Ordering::SeqCst), 1, "no second leader");
+    assert!(group.status.is_running(), "the supervisor stays alive");
     assert!(!group.status.ready(), "not ready while the store fails");
     group.stop().await;
     db.close().await.expect("close");

@@ -94,6 +94,42 @@ async fn persistent_renewal_errors_retry_every_retry_interval_until_the_deadline
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_short_lease_cancels_at_its_margin_between_two_retries() {
+    // Match the scheduled group's real-store test. The last retry at 1.8 s fails;
+    // waiting for another retry at 1.95 s would miss the 1.9 s local deadline.
+    let config = deadline_config()
+        .ttl(Duration::from_secs(2))
+        .renew_interval(Duration::from_millis(300))
+        .safety_margin(Duration::from_millis(100));
+    let store = Arc::new(TestLeaseStore::default());
+    store
+        .script_renewals((0..16).map(|_| RenewStep::Return(Err(TestLeaseError))))
+        .await;
+    let log = WorkloadLog::default();
+    let shutdown = CancellationToken::new();
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(1900);
+    let handle = spawn_supervisor(store.clone(), config, shutdown.clone(), log.clone());
+
+    tokio::time::sleep_until(deadline - TICK).await;
+    settle().await;
+    assert_eq!(log.cancelled_at(), Vec::<Instant>::new());
+    assert_eq!(log.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        store.renewal_instants.lock().await.last().copied(),
+        Some(started + Duration::from_millis(1800))
+    );
+    for now in [deadline, deadline + TICK] {
+        tokio::time::sleep_until(now).await;
+        settle().await;
+        assert_eq!(log.cancelled_at(), vec![deadline]);
+        assert_eq!(log.stops.load(Ordering::SeqCst), 1);
+    }
+    shutdown.cancel();
+    handle.await.expect("supervisor should join");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_fenced_renewal_still_stops_the_workload_immediately_after_a_failure() {
     let store = Arc::new(TestLeaseStore::default());
     store

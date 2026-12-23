@@ -1,6 +1,8 @@
 //! The behaviour both adapters share by construction (#615 follow-up): each case runs the same
 //! request through the Actix and the Axum adapter and compares what they decide.
 
+mod authority;
+
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
@@ -35,22 +37,37 @@ struct Parts {
     headers: &'static [(&'static str, &'static str)],
 }
 
+impl Parts {
+    // Ordinary requests are HTTP/1.1. The authority matrix builds its own requests
+    // from scratch so a missing Host in that matrix really is absent.
+    fn http11_headers(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let has_host = self
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("host"));
+        self.headers
+            .iter()
+            .copied()
+            .chain((!has_host).then_some(("host", "api.example")))
+    }
+}
+
 fn actix_request(parts: Parts) -> actix_test::TestRequest {
     let mut request = actix_test::TestRequest::post();
     if let Some(peer) = parts.peer {
         request = request.peer_addr(peer.parse::<SocketAddr>().unwrap());
     }
     // Appended, as the Axum builder does: a repeated header stays repeated.
-    for (name, value) in parts.headers {
-        request = request.append_header((*name, *value));
+    for (name, value) in parts.http11_headers() {
+        request = request.append_header((name, value));
     }
     request
 }
 
 fn axum_request(parts: Parts) -> Request<Body> {
     let mut builder = Request::builder().method("POST").uri("/");
-    for (name, value) in parts.headers {
-        builder = builder.header(*name, *value);
+    for (name, value) in parts.http11_headers() {
+        builder = builder.header(name, value);
     }
     let mut request = builder.body(Body::empty()).unwrap();
     if let Some(peer) = parts.peer {
@@ -64,7 +81,7 @@ fn axum_request(parts: Parts) -> Request<Body> {
 /// The client-address middleware resolves alike on both stacks, and handlers read it with the
 /// framework's own extension extractor: the peer, the forwarded hop only behind a trusted proxy
 /// (the rightmost hop that is not a trusted proxy, so a client-forged leftmost entry is ignored),
-/// and loopback without a peer, whatever the headers say. `Forwarded` is never read.
+/// and a 500 without a peer, whatever the headers say. `Forwarded` is never read.
 #[actix_web::test]
 async fn the_client_address_resolves_alike() {
     let cases: [(Parts, Option<&str>); 10] = [
@@ -187,16 +204,28 @@ async fn the_client_address_resolves_alike() {
             .unwrap();
         let Some(expected) = expected else {
             // Refused with a 500 and one ERROR per stack naming the fix.
-            let left = left.expect_err("actix refuses a request without a peer");
-            assert_eq!(
-                left.as_response_error().status_code(),
-                500,
-                "actix {parts:?}"
-            );
+            let left = left
+                .expect_err("actix refuses a request without a peer")
+                .error_response();
+            assert_eq!(left.status(), 500, "actix {parts:?}");
             assert_eq!(
                 right.status(),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "axum {parts:?}"
+            );
+            assert!(!left.headers().contains_key("content-type"));
+            assert!(!right.headers().contains_key("content-type"));
+            assert!(
+                actix_web::body::to_bytes(left.into_body())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                axum::body::to_bytes(right.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .is_empty()
             );
             let errors: Vec<_> = logs
                 .events()
@@ -455,121 +484,6 @@ async fn the_request_origin_resolves_alike() {
     }
 }
 
-/// The target authority wins over `Host` (RFC 9112 §3.2.2), and two `Host` header lines are
-/// refused with 400 (RFC 9112 §3.2) on both stacks, absolute-form included.
-#[actix_web::test]
-async fn the_origin_prefers_the_target_authority_and_refuses_two_host_headers_alike() {
-    let origins: PublicSiteOrigins =
-        r#"["http://lan.example.com", "http://target.example", "http://evil.example"]"#
-            .parse()
-            .unwrap();
-    let pick = move |origin: &RequestOrigin| {
-        origins
-            .for_request(origin)
-            .map(|origin| origin.as_str().to_owned())
-            .unwrap_or_default()
-    };
-    let (actix_pick, axum_pick) = (pick.clone(), pick);
-    let actix = actix_test::init_service(
-        App::new()
-            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
-                trusted(),
-            ))
-            .default_service(web::to(move |origin: web::ReqData<RequestOrigin>| {
-                let picked = actix_pick(&origin);
-                async move { HttpResponse::Ok().body(picked) }
-            })),
-    )
-    .await;
-    let axum = Router::new()
-        .fallback(
-            move |Extension(origin): Extension<RequestOrigin>| async move { axum_pick(&origin) },
-        )
-        .layer(middleware::from_fn_with_state(
-            client_address_config(Scheme::Http),
-            crate::client_ip::axum::client_address,
-        ));
-    let client = Some("203.0.113.9:4000");
-
-    // An absolute-form target whose Host names another origin: the target's authority wins.
-    let parts = Parts {
-        peer: client,
-        headers: &[("host", "evil.example")],
-    };
-    let left = actix_test::call_service(
-        &actix,
-        actix_request(parts)
-            .uri("http://target.example/")
-            .to_request(),
-    )
-    .await;
-    assert_eq!(left.status().as_u16(), 200);
-    assert_eq!(
-        actix_test::read_body(left).await,
-        b"http://target.example".as_slice()
-    );
-    let mut absolute = axum_request(parts);
-    *absolute.uri_mut() = "http://target.example/".parse().unwrap();
-    let right = axum.clone().oneshot(absolute).await.unwrap();
-    assert_eq!(right.status(), StatusCode::OK);
-    assert_eq!(
-        axum::body::to_bytes(right.into_body(), 1024).await.unwrap(),
-        b"http://target.example".as_slice()
-    );
-
-    // An absolute-form target with no Host header still names its own authority.
-    let parts = Parts {
-        peer: client,
-        headers: &[],
-    };
-    let left = actix_test::call_service(
-        &actix,
-        actix_request(parts)
-            .uri("http://target.example/")
-            .to_request(),
-    )
-    .await;
-    assert_eq!(left.status().as_u16(), 200);
-    assert_eq!(
-        actix_test::read_body(left).await,
-        b"http://target.example".as_slice()
-    );
-    let mut absolute = axum_request(parts);
-    *absolute.uri_mut() = "http://target.example/".parse().unwrap();
-    let right = axum.clone().oneshot(absolute).await.unwrap();
-    assert_eq!(right.status(), StatusCode::OK);
-    assert_eq!(
-        axum::body::to_bytes(right.into_body(), 1024).await.unwrap(),
-        b"http://target.example".as_slice()
-    );
-
-    // Two Host header lines are refused with 400, in origin-form and absolute-form alike.
-    for target in [None, Some("http://target.example/")] {
-        let parts = Parts {
-            peer: client,
-            headers: &[("host", "lan.example.com"), ("host", "evil.example")],
-        };
-        let mut request = actix_request(parts);
-        if let Some(target) = target {
-            request = request.uri(target);
-        }
-        let left = actix_test::try_call_service(&actix, request.to_request())
-            .await
-            .expect_err("actix refuses two Host header lines");
-        assert_eq!(
-            left.as_response_error().status_code().as_u16(),
-            400,
-            "actix {target:?}"
-        );
-        let mut absolute = axum_request(parts);
-        if let Some(target) = target {
-            *absolute.uri_mut() = target.parse().unwrap();
-        }
-        let right = axum.clone().oneshot(absolute).await.unwrap();
-        assert_eq!(right.status(), StatusCode::BAD_REQUEST, "axum {target:?}");
-    }
-}
-
 /// The listener's scheme names the origin on both stacks: on a TLS listener (actix: an app
 /// config that is secure, as `bind_rustls` builds it; axum: `Scheme::Https` in the
 /// configuration) the same origin-form request picks the `https` origin, and an absolute-form
@@ -669,11 +583,13 @@ async fn a_non_ascii_forwarded_field_falls_back_to_the_peer_alike() {
         &actix,
         actix_test::TestRequest::get()
             .peer_addr("10.0.0.5:1".parse().unwrap())
+            .insert_header(("host", "api.example"))
             .append_header(("x-forwarded-for", raw))
             .to_request(),
     )
     .await;
     let mut request = Request::builder()
+        .header("host", "api.example")
         .header(
             "x-forwarded-for",
             http::HeaderValue::from_bytes(b"203.0.113.10, \xff").unwrap(),

@@ -1,5 +1,106 @@
 use super::*;
 
+/// Poll the replay up to the driver, then let the writer run as far as it can. Without
+/// ordering, the writer finishes first and the old snapshot deletes the new value.
+#[tokio::test]
+async fn a_snapshot_cannot_delete_a_later_write() {
+    for path in ["set", "increment", "nx"] {
+        let (cache, redis) = cache_with_fake_redis(60);
+        cache.record_byte_deletes(&[b"slot"]);
+        let (release, paused) = tokio::sync::oneshot::channel();
+        *redis.delete_pause.lock().unwrap() = Some(paused);
+        let mut replay = std::pin::pin!(cache.flush_byte_deletes());
+        assert!(futures::poll!(&mut replay).is_pending());
+        assert_eq!(redis.delete_keys_call_count(), 1);
+
+        let mut write = std::pin::pin!(async {
+            match path {
+                "set" => cache.set_bytes("slot", b"1".to_vec(), None).await,
+                "increment" => assert_eq!(cache.increment("slot", 1, None).await, Some(1)),
+                "nx" => assert_eq!(
+                    cache.set_bytes_if_absent("slot", b"1".to_vec(), None).await,
+                    crate::SetIfAbsent::Claimed
+                ),
+                _ => unreachable!(),
+            }
+        });
+        let waiting = futures::poll!(&mut write).is_pending();
+        release.send(()).unwrap();
+        replay.await;
+        if waiting {
+            write.await;
+        }
+        assert_eq!(
+            redis.stored_value("slot"),
+            Some(b"1".to_vec()),
+            "{path}: stale DEL erased a successful write"
+        );
+        assert!(waiting, "{path}: the write must wait for its replay");
+        assert_eq!(
+            redis.delete_keys_call_count(),
+            1,
+            "{path}: coalesce replays"
+        );
+        assert!(!cache.byte_pending.contains(b"slot"));
+    }
+}
+
+#[tokio::test]
+async fn failed_or_cancelled_replay_releases_waiters_but_not_unconfirmed_keys() {
+    for cancel in [false, true] {
+        let (cache, redis) = cache_with_fake_redis(60);
+        redis.insert("other", b"old");
+        cache.record_byte_deletes(&[b"slot", b"other"]);
+        let (release, paused) = tokio::sync::oneshot::channel();
+        *redis.delete_pause.lock().unwrap() = Some(paused);
+        let mut replay = Box::pin(cache.flush_byte_deletes());
+        assert!(futures::poll!(&mut replay).is_pending());
+        let mut write = std::pin::pin!(cache.set_bytes("slot", b"new".to_vec(), None));
+        assert!(futures::poll!(&mut write).is_pending());
+        assert_eq!(
+            cache.get_bytes("other").await,
+            None,
+            "pending reads use the shadow"
+        );
+        assert_eq!(cache.increment("independent", 1, None).await, Some(1));
+        assert_eq!(redis.delete_keys_call_count(), 1);
+        if cancel {
+            drop(replay);
+            assert!(release.send(()).is_err(), "the driver future was dropped");
+        } else {
+            redis.refuse_deletes.store(true, Ordering::SeqCst);
+            release.send(()).unwrap();
+            replay.await;
+            redis.refuse_deletes.store(false, Ordering::SeqCst);
+        }
+        write.await;
+        assert!(!cache.byte_pending.contains(b"slot"));
+        assert!(cache.byte_pending.contains(b"other"));
+        assert_eq!(cache.get_bytes("slot").await, Some(b"new".to_vec()));
+        assert!(!redis.contains_key("other"));
+        assert_eq!(redis.delete_keys_call_count(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_delete_recorded_while_a_writer_waits_survives_both_completions() {
+    let (cache, redis) = cache_with_fake_redis(60);
+    cache.record_byte_deletes(&[b"slot"]);
+    let (release, paused) = tokio::sync::oneshot::channel();
+    *redis.delete_pause.lock().unwrap() = Some(paused);
+    let mut replay = std::pin::pin!(cache.flush_byte_deletes());
+    assert!(futures::poll!(&mut replay).is_pending());
+    let mut writer = std::pin::pin!(cache.increment("slot", 1, None));
+    assert!(futures::poll!(&mut writer).is_pending());
+    cache.record_byte_deletes(&[b"slot"]);
+    release.send(()).unwrap();
+    replay.await;
+    assert_eq!(writer.await, Some(1));
+    assert!(cache.byte_pending.contains(b"slot"));
+    assert_eq!(cache.get_bytes("slot").await, None);
+    assert!(!redis.contains_key("slot"));
+}
+
 #[tokio::test]
 async fn a_byte_delete_redis_never_ran_stays_hidden_until_the_replay() {
     // The value sits in Redis only: no local shadow exists to confuse the observation.
@@ -79,7 +180,7 @@ async fn an_increment_after_a_failed_delete_cancels_the_pending_replay() {
     assert_eq!(cache.increment("attempts", 1, Some(60)).await, Some(2));
 
     redis.refuse_deletes.store(false, Ordering::SeqCst);
-    // Any later byte operation flushes kept deletes; it must not delete the counter write.
+    // A later read triggers replay; it must not delete the counter write.
     assert_eq!(
         cache.get_bytes("attempts").await,
         Some(b"2".to_vec()),
@@ -296,9 +397,13 @@ async fn a_batch_eviction_counts_every_evicted_key() {
         crate::CacheMetrics::new(recorder.clone()),
     );
     redis.refuse_deletes.store(true, Ordering::SeqCst);
-    let keys: Vec<String> = (0..BYTE_PENDING_DELETES_CAP + 5)
+    let mut keys: Vec<String> = (0..BYTE_PENDING_DELETES_CAP + 5)
         .map(|index| format!("evict:{index}"))
         .collect();
+    // Count the union, not the number of arguments. The previously kept key may be
+    // among the new batch's survivors or among its victims.
+    cache.record_byte_deletes(&[b"evict:1", b"evict:999", b"unrelated"]);
+    keys.extend([String::from("evict:1"), String::from("evict:2")]);
     cache.delete_many(&keys).await;
 
     let evicted = recorder
@@ -308,164 +413,126 @@ async fn a_batch_eviction_counts_every_evicted_key() {
         .iter()
         .filter(|event| **event == crate::CacheEvent::ByteDeletesEvicted)
         .count();
-    assert_eq!(evicted, 5);
+    assert_eq!(evicted, 6);
+    assert!(!cache.byte_pending.contains(b"unrelated"));
+    assert_eq!(
+        cache.byte_pending.snapshot().unwrap().keys().count(),
+        BYTE_PENDING_DELETES_CAP
+    );
 }
 
-/// Two concurrent claims on a key with a kept delete (Redis empty, local empty) have one
-/// winner. The fake Redis inserts the winner's value and blocks in `write_hook` until the
-/// other request has finished deciding, fixing the interleaving: before the local claim came
-/// first, the loser saw `set_nx_ex` miss and also returned `Claimed`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_claims_on_a_pending_delete_have_one_winner() {
-    use std::sync::{Condvar, Mutex};
+#[tokio::test]
+async fn eviction_warnings_restart_only_after_the_backlog_drains() {
+    use crate::backend::redis::byte_pending::BYTE_PENDING_DELETES_CAP;
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let (cache, _) = cache_with_fake_redis(60);
+    let keys: Vec<_> = (0..BYTE_PENDING_DELETES_CAP)
+        .map(|i| i.to_string())
+        .collect();
+    let batch: Vec<_> = keys.iter().map(String::as_bytes).collect();
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        cache.record_byte_deletes(&batch);
+        cache.record_byte_deletes(&[b"held"]);
+        let writer = cache.byte_pending.begin_write(b"held").await;
+        cache.flush_byte_deletes().await;
+        assert!(cache.byte_pending.contains(b"held"));
+        drop(writer);
+        cache.record_byte_deletes(&batch);
+        cache.flush_byte_deletes().await;
+
+        cache.record_byte_deletes(&batch);
+        cache.record_byte_deletes(&[b"new"]);
+        let writer = cache.byte_pending.begin_write(b"new").await;
+        cache.flush_byte_deletes().await;
+        cache.byte_pending.written(b"new", writer);
+        cache.record_byte_deletes(&batch);
+        cache.record_byte_deletes(&[b"again"]);
+    })
+    .await;
+    let levels: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.message.starts_with("redis cache byte deletes"))
+        .map(|event| event.level)
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            Level::Warn,
+            Level::Debug,
+            Level::Info,
+            Level::Warn,
+            Level::Info,
+            Level::Warn
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_large_repeated_batch_fits_without_evicting_other_keys() {
+    use crate::backend::redis::byte_pending::BYTE_PENDING_DELETES_CAP;
 
     let (cache, redis) = cache_with_fake_redis(60);
-    let cache = Arc::new(cache);
+    redis.refuse_deletes.store(true, Ordering::SeqCst);
+    cache.delete("older").await;
+    let keys = vec![String::from("one"); BYTE_PENDING_DELETES_CAP + 1];
+    cache.delete_many(&keys).await;
+    assert!(cache.byte_pending.contains(b"older"));
+    assert!(cache.byte_pending.contains(b"one"));
+    assert_eq!(cache.byte_pending.snapshot().unwrap().keys().count(), 2);
+}
+
+/// The first NX has committed but its reply has not arrived. The local claim must
+/// prevent a second winner without a second NX or a second replay of the pinned key.
+#[tokio::test]
+async fn concurrent_claims_on_a_pending_delete_have_one_winner() {
+    let (cache, redis) = cache_with_fake_redis(60);
     redis.refuse_deletes.store(true, Ordering::SeqCst);
     cache.delete("slot").await;
     assert!(cache.byte_pending.contains(b"slot"));
+    let (release, paused) = tokio::sync::oneshot::channel();
+    *redis.nx_reply_pause.lock().unwrap() = Some(paused);
+    let mut first = std::pin::pin!(cache.set_bytes_if_absent("slot", b"first".to_vec(), Some(60)));
+    assert!(futures::poll!(&mut first).is_pending());
+    assert_eq!(redis.stored_value("slot"), Some(b"first".to_vec()));
 
-    let decided = Arc::new((Mutex::new(false), Condvar::new()));
-    let hook_decided = Arc::clone(&decided);
-    *redis
-        .write_hook
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
-        let (lock, condvar) = &*hook_decided;
-        let mut finished = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while !*finished {
-            finished = condvar
-                .wait(finished)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }));
-
-    let first = {
-        let cache = Arc::clone(&cache);
-        let decided = Arc::clone(&decided);
-        tokio::spawn(async move {
-            let result = cache
-                .set_bytes_if_absent("slot", b"first".to_vec(), Some(60))
-                .await;
-            let (lock, condvar) = &*decided;
-            *lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            condvar.notify_all();
-            result
-        })
-    };
-    let second = {
-        let cache = Arc::clone(&cache);
-        let decided = Arc::clone(&decided);
-        tokio::spawn(async move {
-            let result = cache
-                .set_bytes_if_absent("slot", b"second".to_vec(), Some(60))
-                .await;
-            let (lock, condvar) = &*decided;
-            *lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            condvar.notify_all();
-            result
-        })
-    };
-    let first = tokio::time::timeout(std::time::Duration::from_secs(5), first)
-        .await
-        .expect("first finishes")
-        .expect("first task");
-    let second = tokio::time::timeout(std::time::Duration::from_secs(5), second)
-        .await
-        .expect("second finishes")
-        .expect("second task");
-    *redis
-        .write_hook
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-
-    let claimed = [first, second]
-        .into_iter()
-        .filter(|result| *result == crate::SetIfAbsent::Claimed)
-        .count();
-    assert_eq!(claimed, 1, "first={first:?} second={second:?}");
+    let second = cache
+        .set_bytes_if_absent("slot", b"second".to_vec(), Some(60))
+        .await;
+    assert_eq!(second, crate::SetIfAbsent::NotClaimed);
+    assert_eq!(redis.set_nx_call_count(), 1);
+    assert_eq!(redis.delete_keys_call_count(), 1);
+    release.send(()).unwrap();
+    assert_eq!(first.await, crate::SetIfAbsent::Claimed);
+    assert!(!cache.byte_pending.contains(b"slot"));
+    assert_eq!(cache.get_bytes("slot").await, Some(b"first".to_vec()));
 }
 
-/// A replay that settles the kept delete between the Redis NX miss and the pending re-check
-/// leaves the key free; the claim retries and wins instead of answering `NotClaimed`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// A replay requested during an NX miss skips the pinned key. The claimant releases the pin,
+/// completes the deferred replay and retries once instead of answering `NotClaimed`.
+#[tokio::test]
 async fn a_replay_between_nx_miss_and_recheck_retries_the_claim() {
-    use std::sync::{Barrier, Condvar, Mutex};
-
     let (cache, redis) = cache_with_fake_redis(60);
-    let cache = Arc::new(cache);
     redis.insert("slot", b"old");
     redis.refuse_deletes.store(true, Ordering::SeqCst);
     cache.delete("slot").await;
     assert!(cache.byte_pending.contains(b"slot"));
-
-    let replay_started = Arc::new(Barrier::new(2));
-    let replay_done = Arc::new((Mutex::new(false), Condvar::new()));
-    let hook_redis = Arc::clone(&redis);
-    let hook_started = Arc::clone(&replay_started);
-    let hook_done = Arc::clone(&replay_done);
-    *redis
-        .set_nx_miss_hook
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
-        hook_redis.refuse_deletes.store(false, Ordering::SeqCst);
-        hook_started.wait();
-        let (lock, condvar) = &*hook_done;
-        let mut finished = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while !*finished {
-            finished = condvar
-                .wait(finished)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }));
-
-    let flusher_cache = Arc::clone(&cache);
-    let flush_started = Arc::clone(&replay_started);
-    let flush_done = Arc::clone(&replay_done);
-    let flusher = tokio::spawn(async move {
-        flush_started.wait();
-        flusher_cache.flush_byte_deletes().await;
-        let (lock, condvar) = &*flush_done;
-        *lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-        condvar.notify_all();
-    });
-
-    let claimant = Arc::clone(&cache);
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio::spawn(async move {
-            claimant
-                .set_bytes_if_absent("slot", b"new".to_vec(), Some(60))
-                .await
-        }),
-    )
-    .await
-    .expect("claim finishes")
-    .expect("claim task");
-    tokio::time::timeout(std::time::Duration::from_secs(5), flusher)
-        .await
-        .expect("flusher finishes")
-        .expect("flusher task");
-    *redis
-        .set_nx_miss_hook
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-
-    assert_eq!(
-        result,
-        crate::SetIfAbsent::Claimed,
-        "the replay freed the key, so the retry claims it"
-    );
+    let (release, paused) = tokio::sync::oneshot::channel();
+    *redis.nx_reply_pause.lock().unwrap() = Some(paused);
+    let mut claim = std::pin::pin!(cache.set_bytes_if_absent("slot", b"new".to_vec(), Some(60)));
+    assert!(futures::poll!(&mut claim).is_pending());
+    assert_eq!(redis.set_nx_call_count(), 1);
+    redis.refuse_deletes.store(false, Ordering::SeqCst);
+    cache.flush_byte_deletes().await;
+    assert_eq!(redis.stored_value("slot"), Some(b"old".to_vec()));
+    assert_eq!(redis.delete_keys_call_count(), 1, "pinned during NX");
+    release.send(()).unwrap();
+    assert_eq!(claim.await, crate::SetIfAbsent::Claimed);
+    assert_eq!(redis.set_nx_call_count(), 2, "exactly one retry");
+    assert_eq!(redis.delete_keys_call_count(), 2, "one deferred replay");
     assert_eq!(cache.get_bytes("slot").await, Some(b"new".to_vec()));
     assert_eq!(redis.stored_value("slot"), Some(b"new".to_vec()));
 }

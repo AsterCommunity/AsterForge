@@ -94,8 +94,6 @@ struct RedisCacheInner<R> {
     pending_collapse: aster_forge_logging::FailureEdge,
     /// Byte-key deletes Redis did not confirm.
     byte_pending: BytePendingDeletes,
-    /// Whether kept byte deletes evicted their oldest (WARN once per run).
-    byte_pending_evicted: aster_forge_logging::FailureEdge,
     metrics: CacheMetrics,
     /// What an unreachable Redis at startup does: refuse, or start on the local fallback (and
     /// defer GCRA's checks, see `gcra_checks`).
@@ -139,7 +137,6 @@ where
             pending: PendingDeletes::default(),
             pending_collapse: aster_forge_logging::FailureEdge::new(),
             byte_pending: BytePendingDeletes::default(),
-            byte_pending_evicted: aster_forge_logging::FailureEdge::new(),
             metrics,
             failure_policy: CacheBackendFailurePolicy::ReturnError,
             gcra_checks: DeferredGcraChecks::default(),
@@ -455,7 +452,7 @@ where
             self.delete(key).await;
             return;
         }
-        let pending_before = self.byte_pending.sequence();
+        let pending = self.byte_pending.begin_write(key.as_bytes()).await;
         if self
             .redis_operation(
                 RedisOperation::Set,
@@ -465,11 +462,7 @@ where
             .ok()
             .is_some()
         {
-            // The write is newer than any delete of this key kept before it began: cancel that
-            // replay, or it would land after the write and hide it. A delete recorded while the
-            // write was in flight is newer and keeps its replay.
-            self.byte_pending
-                .remove_recorded_up_to(key.as_bytes(), pending_before);
+            self.byte_pending.written(key.as_bytes(), pending);
             self.delete_local(key).await;
         } else {
             self.set_local_bytes(key, value, ttl_secs).await;
@@ -486,7 +479,8 @@ where
         // the delete should have hidden when the claim is decided (M06-1).
         self.flush_byte_deletes().await;
         let ttl = ttl_secs.unwrap_or(self.default_ttl);
-        if self.byte_pending.contains(key.as_bytes()) {
+        let pending = self.byte_pending.begin_write(key.as_bytes()).await;
+        if pending.is_some() && self.byte_pending.contains(key.as_bytes()) {
             // The key's delete has not landed on Redis, so Redis may still hold the value it
             // should have hidden. The local shadow decides whether a live value exists, as it
             // does for `get_bytes` and `take_bytes`; the stale Redis value must not answer
@@ -513,7 +507,6 @@ where
             if local_claim == SetIfAbsent::NotClaimed {
                 return SetIfAbsent::NotClaimed;
             }
-            let pending_before = self.byte_pending.sequence();
             return match self
                 .redis_operation(
                     RedisOperation::SetIfAbsent,
@@ -523,18 +516,19 @@ where
                 .ok()
             {
                 Some(Some(_)) => {
-                    self.byte_pending
-                        .remove_recorded_up_to(key.as_bytes(), pending_before);
+                    self.byte_pending.written(key.as_bytes(), pending);
                     self.delete_local(key).await;
                     SetIfAbsent::Claimed
                 }
-                Some(None) if self.byte_pending.contains(key.as_bytes()) => SetIfAbsent::Claimed,
                 Some(None) => {
-                    // A concurrent replay settled the kept delete between our NX and this
-                    // re-check: Redis held only the old value when NX ran and is now empty
-                    // unless another request claimed it. Drop our local claim and retry once as
-                    // a no-longer-pending claim: the retry succeeds if the key is free, or sees
-                    // the other request's value and answers NotClaimed.
+                    // NX wrote nothing. Release the pin and honor a replay skipped during
+                    // this attempt. Retry once only if the stale value is no longer hidden.
+                    if pending.is_some_and(|record| record.replay_deferred()) {
+                        self.flush_byte_deletes().await;
+                    }
+                    if self.byte_pending.contains(key.as_bytes()) {
+                        return SetIfAbsent::Claimed;
+                    }
                     self.delete_local(key).await;
                     self.set_bytes_if_absent_not_pending(key, value, ttl_secs, ttl)
                         .await
@@ -573,7 +567,8 @@ where
                 None => self.set_local_bytes_if_absent(key, value, Some(0)).await,
             };
         }
-        let pending_before = self.byte_pending.sequence();
+        // No older delete remained at the decision above. A delete recorded since then
+        // belongs to a newer operation, including on the single retry after a miss.
         match self
             .redis_operation(
                 RedisOperation::SetIfAbsent,
@@ -583,11 +578,6 @@ where
             .ok()
         {
             Some(Some(_)) => {
-                // The claim is a newer write than any delete kept before it began: cancel that
-                // replay, or it would land after the write and hide it. A delete recorded while
-                // the claim was in flight is newer and keeps its replay.
-                self.byte_pending
-                    .remove_recorded_up_to(key.as_bytes(), pending_before);
                 self.delete_local(key).await;
                 SetIfAbsent::Claimed
             }
@@ -604,7 +594,7 @@ where
             return None;
         }
         let ttl = ttl_secs.unwrap_or(self.default_ttl);
-        let pending_before = self.byte_pending.sequence();
+        let pending = self.byte_pending.begin_write(key.as_bytes()).await;
         match self
             .redis_operation(
                 RedisOperation::Increment,
@@ -616,13 +606,8 @@ where
             // Redis answered, so it is authoritative for the counter: drop any local shadow
             // left from an outage. A nil reply is a rejected value, not an outage.
             Some(value) => {
-                // A successful counter write is newer than any delete of this key kept before
-                // it began: cancel that replay, or it would land after the write and hide it. A
-                // delete recorded while the increment was in flight is newer and keeps its
-                // replay; a nil reply wrote nothing, so a kept delete still applies then.
                 if value.is_some() {
-                    self.byte_pending
-                        .remove_recorded_up_to(key.as_bytes(), pending_before);
+                    self.byte_pending.written(key.as_bytes(), pending);
                 }
                 self.delete_local(key).await;
                 value.as_deref().and_then(crate::parse_counter)
@@ -831,12 +816,18 @@ where
             self.delete_local(key).await;
         }
         if !keys.is_empty() {
-            let keys: Vec<&[u8]> = keys.iter().map(String::as_bytes).collect();
+            let mut keys: Vec<&[u8]> = keys.iter().map(String::as_bytes).collect();
             if self
                 .redis_operation(RedisOperation::DeleteMany, self.redis.delete_keys(&keys))
                 .await
                 .is_err()
             {
+                // Reuse the failed command's argument buffer. Only oversized batches need
+                // sorting for the bounded merge, and never while holding the pending lock.
+                if keys.len() > byte_pending::BYTE_PENDING_DELETES_CAP {
+                    keys.sort_unstable();
+                    keys.dedup();
+                }
                 self.record_byte_deletes(&keys);
             }
         }

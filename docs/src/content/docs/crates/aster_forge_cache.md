@@ -277,7 +277,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 | `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都计数 | 每个 operation 一次故障记一次 warn，重复记 debug，该 operation 再次成功记 info |
 | `StartedOnLocalFallback` | `FallbackToMemory` 下启动时 Redis 不可用，Redis cache 在本地 fallback 上启动（circuit 打开）；Redis 回来时照常记 `RedisCircuitClosed` | warn |
 | `GroupDeletesCollapsed` | Redis 没确认的组删除超过 1,024 个 key，收拢成它们根组的失效（见「缓存组」） | 该次故障首次 warn，重复 debug，追上后 info |
-| `ByteDeletesEvicted` | Redis 没确认的字节键删除超过 1,024 个 key，最旧的 key 被逐出（一次可逐出多个，每个被逐出的 key 各计一次；被逐出 key 的陈旧窗口回退为它的 Redis TTL，见「Redis fallback」的字节键补删） | 该次故障首次 warn，重复 debug |
+| `ByteDeletesEvicted` | Redis 没确认的字节键删除超过 1,024 个 key，最旧的 key 被逐出（一次可逐出多个，每个被逐出的 key 各计一次；被逐出 key 的陈旧窗口回退为它的 Redis TTL，见「Redis fallback」的字节键补删） | 首次逐出 warn，重复 debug，待删表清空时 info |
 | `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`（Redis 没应答）、`RedisUnfit`（Redis 应答但没通过推迟的检查，acquire 走了 fallback）、`FallbackUsed`、`CapacityExhausted { source }`；推迟的检查：`ChecksDeferred`（启动时推迟，一次）、`LateChecksFailed`（Redis 应答但检查没过，每次检查都计） | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info；推迟记 warn，检查失败每段记一次 error，检查通过记 info |
 
 选中的 backend 记一条 INFO `cache backend selected`：Redis 带 `endpoint_host`（只有主机名，不带凭据、端口、路径和查询），memory 带 `default_ttl_ms`。每次读取在 TRACE 级记 `operation`、`hit`、`source`（`redis`、`local_fallback` 或 `memory`），从不记录 key。
@@ -361,9 +361,11 @@ Forge 只负责后端机制，不负责产品可用性策略。
 `delete`、`delete_many` 以及 `take_bytes` 的 pop 没有获得 Redis 确认（连接失败、超时或命令错误）时，这个删除会留在本实例的待补删表里；连接失败或超时时删除可能已经在 Redis 执行，所以一次失败的 `take_bytes` 不保证原值还在 Redis：
 
 - 补删成功之前不读这个 key 的 Redis 值（`get_bytes` / `take_bytes` 只看本地影子），避免读出本该被删除的旧值。`set_bytes_if_absent` 先重放待补删；若该 key 仍在待补删表里，存在性判定同样按本地影子：本地有存活值即 `NotClaimed`，否则零 TTL 只报 `Claimed`、非零 TTL 先试 Redis NX（成功即取消待补删），NX 未命中或不可用时在本地影子写入并返回 `Claimed`——Redis 里应删的旧值不会回答 `NotClaimed`。
-- 本实例下一次字节操作（`get_bytes`、`take_bytes`、`set_bytes_if_absent`、`delete`、`delete_many`）开始前先重放待补删的 `DEL`；重放幂等，成功后从表里清掉。重放快照为空时不发 `DEL`。
-- 同键的成功写比它开始之前已记录的删除更新：`set_bytes`、返回 `Claimed` 的 `set_bytes_if_absent`，以及成功写入计数的 `increment` 都会取消写开始时已存在的该 key 待补删，否则下一次重放的 `DEL` 会落在写之后、把产品显式写的值藏掉；写进行期间新记录的删除更新，保留到补删成功。`increment` 被 Redis 拒绝（null 回复、没有写入）时待补删仍然有效。
-- 表按 1,024 个 key 封顶，超过时逐出最旧的 key（一次批量删除可逐出多个）；每个被逐出的 key 各记一次 `CacheEvent::ByteDeletesEvicted`（`aster.cache.byte.delete.evictions`），同一段故障只记一次边沿 warn；被逐出的 key 若带有过期时间，陈旧窗口回退为它的 Redis TTL；没有过期时间的 key 的旧值可能一直保留，直到显式删除成功或通过其他方式修复。
+- `get_bytes`、`take_bytes`、`set_bytes_if_absent`、`delete`、`delete_many` 先尝试补删。非零 TTL 的 `set_bytes` 和 `increment` 不主动补删；零 TTL 的 `set_bytes` 走删除路径。空批次不发 `DEL`。
+- 同一实例最多一批补删在途。若补删先取快照，同键写等该批结束，即使该键随后被逐出；读取仍按待删表使用本地影子。若写先取得待删记录，补删跳过该记录，其他键照常处理。写成功只取消自己取得的那一代；写入期间新记的删除保留。`NX` 未命中且期间有补删被跳过时，释放记录后补做一次，旧值不再被遮蔽时再尝试一次认领。
+- `increment` 遇到非数字值或溢出时，脚本拒绝并返回空结果，既不取消待删也不转为本地计数。请求失败或取消不确认删除；客户端等待结束并不证明 Redis 没有执行命令。这是单实例的补删排序，不是跨连接、跨实例的分布式写入保证。
+- 超过 1,024 个参数的 `delete_many` 只在 Redis 未确认时复用参数数组，在锁外排序去重；不把整个大批次复制进待删表。逐出数按原表和本批的不同键总数计算，同批同龄键不保证保留顺序。
+- 表按 1,024 个 key 封顶，超过时逐出最旧的 key（一次批量删除可逐出多个）；每个被逐出的 key 各记一次 `CacheEvent::ByteDeletesEvicted`（`aster.cache.byte.delete.evictions`），首次逐出记 WARN，重复逐出记 DEBUG。补删或成功写入取消最后一条待删记录时记一次 INFO，下一轮逐出会再次告警。部分补删不重置告警。被逐出的 key 若带有过期时间，陈旧窗口回退为它的 Redis TTL；没有过期时间的 key 的旧值可能一直保留，直到显式删除成功或通过其他方式修复。
 - 其他实例在本实例补删之前仍可能从 Redis 读到旧值：带过期时间的 key 最长到它的 Redis TTL；没有过期时间的 key 可能一直保留，直到显式删除成功或通过其他方式修复。
 
 ## 健康检查

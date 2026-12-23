@@ -55,8 +55,8 @@ impl ConfigReloadMessage {
     }
 
     /// Decodes a transport payload, refusing one longer than [`MAX_RELOAD_MESSAGE_BYTES`] before
-    /// parsing it. The Redis subscription logs a decode error at WARN and skips the message, so an
-    /// oversized or malformed message never stops the subscription or allocates its whole keys.
+    /// parsing it. Each Redis subscription skips bad messages, logging the first consecutive
+    /// decode failure at WARN, repeats at DEBUG and the next successful decode at INFO.
     ///
     /// # Errors
     ///

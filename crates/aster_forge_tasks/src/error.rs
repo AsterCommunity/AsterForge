@@ -33,6 +33,12 @@ pub enum TaskCoreError {
     /// tick, letting another runtime reclaim the firing while its body still runs.
     #[error("a scheduled task claim TTL must be at least one second")]
     ScheduledClaimTtlTooShort,
+    /// The claim could block takeover after a crash for longer than the longest schedule.
+    #[error("a scheduled task claim TTL must be at most {max_secs} seconds")]
+    ScheduledClaimTtlTooLong {
+        /// The longest claim TTL accepted by a leased group, in seconds.
+        max_secs: u64,
+    },
     /// A handler's lane was not added to the queue's consumers.
     #[error("the {kind} task handler runs on lane {lane}, which the consumers do not declare")]
     LaneUndeclared {

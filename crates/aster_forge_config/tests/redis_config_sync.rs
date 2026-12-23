@@ -7,8 +7,8 @@ use std::time::Duration;
 use aster_forge_config::{
     ConfigCoreError,
     system::{
-        AsyncConfigStore, ConfigCheck, ConfigSyncBackend, ConfigSyncConfig, SyncRuntimeConfig,
-        SystemConfigEntry, build_config_sync_runtime,
+        AsyncConfigStore, ConfigCheck, ConfigSyncBackend, ConfigSyncConfig,
+        MAX_RELOAD_MESSAGE_BYTES, SyncRuntimeConfig, SystemConfigEntry, build_config_sync_runtime,
     },
 };
 use aster_forge_events::{EventConnectionObservation, EventConnectionState};
@@ -360,9 +360,8 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
 }
 
 /// A reload hint in the format of a release before typed namespaces (`"namespace":"aster_drive"`)
-/// on the reload channel is skipped with a WARN, never delivered; the subscription stays up and the
-/// next valid hint arrives. Old and new instances therefore do not hear each other: the upgrade
-/// stops every instance first.
+/// on the reload channel is skipped, never delivered. Malformed and oversized messages share
+/// one failure run per subscription; the next valid hint recovers it and still arrives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     let _guard = redis_lock().lock().await;
@@ -426,33 +425,68 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
         )
         .await
         .expect("publish the legacy hint");
-    publisher
-        .publish_reload(["current"])
+    old_instance
+        .publish("not-json-canary")
         .await
-        .expect("publish a current hint");
-    let message = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
+        .expect("malformed");
+    old_instance
+        .publish("x".repeat(MAX_RELOAD_MESSAGE_BYTES.saturating_add(1)))
         .await
-        .expect("the current hint arrives")
-        .expect("reload channel stays open");
-    assert_eq!(
-        message.keys,
-        vec!["current"],
-        "the legacy hint is never delivered"
-    );
+        .expect("oversized");
+    for key in ["current", "healthy", "after_second_failure"] {
+        if key == "after_second_failure" {
+            old_instance
+                .publish("not-json-canary")
+                .await
+                .expect("new incident");
+        }
+        publisher
+            .publish_reload([key])
+            .await
+            .expect("publish a current hint");
+        let message = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
+            .await
+            .expect("the current hint arrives")
+            .expect("reload channel stays open");
+        assert_eq!(
+            message.keys,
+            vec![key],
+            "only valid hints are delivered, in order"
+        );
+    }
     assert!(reload_rx.try_recv().is_err(), "nothing else was delivered");
-    let warnings: Vec<_> = logs
-        .events()
-        .into_iter()
-        .filter(|event| event.message == "failed to parse Redis config reload message")
-        .collect();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(!logs.text().contains("aster_drive"), "{}", logs.text());
-
     shutdown.cancel();
     worker
         .await
         .expect("subscriber task should not panic")
         .expect("subscriber should stop cleanly");
+    assert_decode_incidents(&logs);
+}
+
+fn assert_decode_incidents(logs: &aster_forge_logging::test_support::CapturedLogs) {
+    use aster_forge_logging::Level;
+
+    const FAILURE: &str = "failed to parse Redis config reload message";
+    const RECOVERY: &str = "Redis config reload messages decode again";
+    let events = logs.events();
+    let decode: Vec<_> = events
+        .iter()
+        .filter(|event| event.message == FAILURE || event.message == RECOVERY)
+        .map(|event| (event.level, event.message.as_str()))
+        .collect();
+    assert_eq!(
+        decode,
+        [
+            (Level::Warn, FAILURE),
+            (Level::Debug, FAILURE),
+            (Level::Debug, FAILURE),
+            (Level::Info, RECOVERY),
+            (Level::Warn, FAILURE),
+            (Level::Info, RECOVERY),
+        ]
+    );
+    assert!(!logs.text().contains("aster_drive"), "{}", logs.text());
+    assert!(!logs.text().contains("not-json-canary"));
 }
 
 /// The endpoint's database scopes the reload channel: on one Redis server, a hint published by a

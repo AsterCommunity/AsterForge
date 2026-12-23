@@ -111,11 +111,11 @@ fn router(limiter: &GcraLimiter, tier: RateLimitTier) -> Router {
 }
 
 fn from(peer: IpAddr) -> Request<Body> {
-    let mut request = Request::new(Body::empty());
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::new(peer, 443)));
-    request
+    Request::builder()
+        .header("host", "api.example")
+        .extension(ConnectInfo(SocketAddr::new(peer, 443)))
+        .body(Body::empty())
+        .unwrap()
 }
 
 /// Records where each decision came from.
@@ -223,6 +223,7 @@ async fn actix_instances_share_one_limit_on_redis() {
     let request = || {
         actix_test::TestRequest::get()
             .uri("/")
+            .insert_header(("host", "api.example"))
             .peer_addr("198.51.100.40:1000".parse().unwrap())
             .to_request()
     };

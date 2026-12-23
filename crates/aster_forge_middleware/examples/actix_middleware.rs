@@ -150,8 +150,8 @@ async fn main() -> io::Result<()> {
                 aster_forge_metrics::NoopMetrics::arc(),
             ))
             .wrap(aster_forge_middleware::metrics::actix::MetricsMiddleware);
-        // No middleware reads `Host` or forwarded headers: the request origin is configuration
-        // (`request_origin`) and the client address follows `TrustedProxies`.
+        // Only ClientAddressMiddleware reads the request authority and forwarding headers.
+        // CORS uses the configured public origins, not the request's own origin.
         app
     })
     .bind(("127.0.0.1", 3000))?

@@ -217,6 +217,43 @@ async fn recorded_store(
     .await
 }
 
+/// Both batches repair one override and insert one default. On the second pass both repair
+/// two rows. A validator adds the dependency lock, never a scan to reconstruct the lookup.
+#[tokio::test]
+async fn default_revalidation_reuses_locked_rows_without_extra_reads() {
+    use aster_forge_db::DbQueryKind::{Insert, Select, Update};
+    use aster_forge_db::testing::statement_log::{LoggedStatement::Succeeded, StatementLog};
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let checked = recorded_store(&log).await;
+    let plain = store_on(&checked.db, SystemConfigStoreConfig::new(&REGISTRY, &[])).await;
+    set_plain(&checked, "on").await;
+    plain
+        .upsert(upsert(&value(PRIMARY_KEY, "override")))
+        .await
+        .expect("override");
+    for (inserted, lock_step) in [(1, Insert), (0, Select)] {
+        log.clear();
+        assert_eq!(
+            plain.ensure_defaults().await.expect("plain seed").inserted,
+            inserted
+        );
+        let expected = [Succeeded(Update), Succeeded(lock_step)]
+            .into_iter()
+            .chain(log.take())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            checked
+                .ensure_defaults()
+                .await
+                .expect("validated seed")
+                .inserted,
+            inserted
+        );
+        assert_eq!(log.take(), expected, "only the dependency lock is extra");
+    }
+}
+
 /// A single seed is checked in the store's transaction (#613) and reads the stored rows only
 /// when the setting has a dependency validator: the validated seed runs exactly the plain seed's
 /// statements after one read of the rows, and its validator sees the rows as stored (a lookup
@@ -292,6 +329,43 @@ async fn a_seed_the_stored_rows_refuse_writes_nothing() {
         .expect("a value the validator takes");
 }
 
+/// A validated rewrite takes the dependency lock before looking for its target, but neither
+/// early return has a candidate value that would justify reading the other settings.
+#[tokio::test]
+async fn a_validated_rewrite_locks_before_a_miss_or_decline_without_scanning() {
+    use aster_forge_db::DbQueryKind::{Insert, Select, Update};
+    use aster_forge_db::testing::statement_log::{LoggedStatement::Succeeded, StatementLog};
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let store = recorded_store(&log).await;
+    let decline = async || {
+        log.clear();
+        transaction::with_transaction(&store.db, async |txn| {
+            store.rewrite_value_in(txn, CHECKED.key(), |_| None).await
+        })
+        .await
+        .expect("no rewrite")
+    };
+    assert_eq!(decline().await, ValueRewrite::NoRow);
+    assert_eq!(
+        log.take(),
+        [Succeeded(Update), Succeeded(Insert), Succeeded(Update)],
+        "create the dependency lock before touching the absent target"
+    );
+    store.ensure_defaults().await.expect("seed the target");
+    assert_eq!(decline().await, ValueRewrite::Declined);
+    assert_eq!(
+        log.take(),
+        [
+            Succeeded(Update),
+            Succeeded(Select),
+            Succeeded(Update),
+            Succeeded(Select)
+        ],
+        "only the two existing rows are locked and read"
+    );
+}
+
 /// A rewrite of a setting with a dependency validator is checked against the rows of its
 /// transaction: taken while `plain` is `on`, refused (and nothing written) once it is `off`.
 #[tokio::test]
@@ -317,6 +391,25 @@ async fn a_rewrite_is_checked_against_the_rows_of_its_transaction() {
         ValueRewrite::Rewritten
     );
     set_plain(&store, "off").await;
+    // A one-sided rule does not run in reverse. Metadata repair is not a startup audit of
+    // existing data either: the product can still repair the old value with a rewrite.
+    assert_eq!(
+        store
+            .ensure_defaults()
+            .await
+            .expect("metadata only")
+            .inserted,
+        0
+    );
+    assert_eq!(
+        store
+            .find("checked")
+            .await
+            .expect("find")
+            .expect("preserved")
+            .value,
+        "true"
+    );
     assert_eq!(
         rewrite("false").await.expect("false needs nothing"),
         ValueRewrite::Rewritten,

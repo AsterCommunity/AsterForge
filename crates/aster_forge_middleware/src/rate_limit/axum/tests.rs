@@ -53,6 +53,7 @@ fn ip_app(enforcement: RateLimitEnforcement, burst: u32, trusted: &[&str]) -> Ro
 }
 fn request(peer: Option<&str>, forwarded: &str) -> HttpRequest<Body> {
     let mut request = HttpRequest::builder()
+        .header("host", "api.example")
         .header("x-forwarded-for", forwarded)
         .body(Body::empty())
         .unwrap();
@@ -395,9 +396,11 @@ fn fake_ip_app(config: &IpRateLimitConfig<FakeRelativeClock>) -> Router {
 }
 fn peer_request(index: u32) -> HttpRequest<Body> {
     let peer = SocketAddr::from((std::net::Ipv6Addr::from(u128::from(index) + 1), 443));
-    let mut request = HttpRequest::new(Body::empty());
-    request.extensions_mut().insert(ConnectInfo(peer));
-    request
+    HttpRequest::builder()
+        .header("host", "api.example")
+        .extension(ConnectInfo(peer))
+        .body(Body::empty())
+        .unwrap()
 }
 async fn status(router: &Router, request: HttpRequest<Body>) -> StatusCode {
     router.clone().oneshot(request).await.unwrap().status()

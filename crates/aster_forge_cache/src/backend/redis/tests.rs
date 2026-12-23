@@ -43,14 +43,15 @@ struct FakeRedisClient {
     fail_command_errors: AtomicBool,
     /// `DEL` answers with a permission error (a command error), every other command works.
     refuse_deletes: AtomicBool,
+    /// Pause one batch after the caller took its snapshot, before Redis applies the DEL.
+    delete_pause: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// Runs inside a group lookup, before the fake answers: a test's interleaving point.
     group_lookup_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Runs after a write lands in the fake, before the fake answers: a test's interleaving
     /// point for a delete recorded while a write is in flight.
     write_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    /// Runs when `SET NX` finds an existing value, before the fake answers `None`: a test's
-    /// interleaving point for a replay landing while the claim misses.
-    set_nx_miss_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Pause the next NX reply after the server has decided, without blocking a worker.
+    nx_reply_pause: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     get_calls: AtomicUsize,
     take_calls: AtomicUsize,
     set_calls: AtomicUsize,
@@ -179,17 +180,6 @@ impl FakeRedisClient {
         self.ping_calls.load(Ordering::SeqCst)
     }
 
-    fn run_set_nx_miss_hook(&self) {
-        if let Some(hook) = self
-            .set_nx_miss_hook
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            hook();
-        }
-    }
-
     fn run_write_hook(&self) {
         if let Some(hook) = self
             .write_hook
@@ -267,20 +257,24 @@ impl RedisClient for Arc<FakeRedisClient> {
     ) -> redis::RedisResult<Option<String>> {
         self.set_nx_calls.fetch_add(1, Ordering::SeqCst);
         self.maybe_fail()?;
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if entries.contains_key(key) {
-            drop(entries);
-            self.run_set_nx_miss_hook();
-            Ok(None)
-        } else {
-            entries.insert(key.to_string(), value);
-            drop(entries);
+        let reply = {
+            let mut entries = self.entries.lock().unwrap();
+            if let std::collections::hash_map::Entry::Vacant(entry) = entries.entry(key.to_owned())
+            {
+                entry.insert(value);
+                Some(String::from("OK"))
+            } else {
+                None
+            }
+        };
+        if reply.is_some() {
             self.run_write_hook();
-            Ok(Some("OK".to_string()))
         }
+        let pause = self.nx_reply_pause.lock().unwrap().take();
+        if let Some(release) = pause {
+            release.await.expect("release the NX reply");
+        }
+        Ok(reply)
     }
 
     async fn increment(
@@ -452,6 +446,10 @@ impl RedisClient for Arc<FakeRedisClient> {
 
     async fn delete_keys(&self, keys: &[&[u8]]) -> redis::RedisResult<()> {
         self.delete_keys_calls.fetch_add(1, Ordering::SeqCst);
+        let pause = self.delete_pause.lock().unwrap().take();
+        if let Some(release) = pause {
+            release.await.expect("release the paused DEL");
+        }
         self.maybe_fail()?;
         if self.refuse_deletes.load(Ordering::SeqCst) {
             return Err(redis::RedisError::from((

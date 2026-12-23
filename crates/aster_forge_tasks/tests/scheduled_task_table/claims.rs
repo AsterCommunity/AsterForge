@@ -260,6 +260,83 @@ pub(super) async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend
     database.cleanup().await;
 }
 
+/// The builder cap is not a substitute for checking the store's reading on every write.
+pub(super) async fn claim_and_renew_refuse_unstorable_expiries_without_writing(backend: Backend) {
+    use aster_forge_utils::time::LATEST_STORABLE;
+
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
+    let owner_id = owner("runtime-a");
+    let ttl = Duration::from_hours(366 * 24);
+    let last = LATEST_STORABLE - chrono::Duration::days(366);
+    let micro = chrono::Duration::microseconds(1);
+    let claim_for = |claim_ttl| ScheduledTaskClaimRequest {
+        claim_ttl,
+        ..request(&owner_id)
+    };
+    store
+        .at(last - micro)
+        .ensure_scheduled_task(entry())
+        .await
+        .expect("row");
+    let initial = store.find(&KEY).await.expect("catalog").expect("row");
+    let overflow = [
+        (last, ttl + Duration::from_nanos(1)),
+        (last, Duration::MAX),
+        (last + micro, ttl),
+    ];
+    for (now, refused) in overflow {
+        assert!(matches!(
+            store.at(now).claim_scheduled_task(claim_for(refused)).await,
+            Err(ScheduledTaskStoreError::ClaimExpiryOverflow)
+        ));
+        assert_eq!(
+            store.find(&KEY).await.expect("catalog").as_ref(),
+            Some(&initial)
+        );
+    }
+
+    let claim = store
+        .at(last - micro)
+        .claim_scheduled_task(claim_for(ttl))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert_eq!(claim.claim_expires_at, LATEST_STORABLE - micro);
+    let renewal = |claim_ttl| ScheduledTaskClaimRenewal {
+        claim: &claim,
+        claim_ttl,
+    };
+    assert_eq!(
+        store
+            .at(last)
+            .renew_scheduled_task_claim(renewal(ttl))
+            .await
+            .expect("renew"),
+        FencedWrite::Applied
+    );
+    let renewed = store.find(&KEY).await.expect("catalog").expect("row");
+    assert_eq!(
+        renewed.claim.as_ref().expect("claim").claim_expires_at,
+        LATEST_STORABLE
+    );
+    for (now, refused) in overflow {
+        assert!(matches!(
+            store
+                .at(now)
+                .renew_scheduled_task_claim(renewal(refused))
+                .await,
+            Err(ScheduledTaskStoreError::ClaimExpiryOverflow)
+        ));
+        assert_eq!(
+            store.find(&KEY).await.expect("catalog").as_ref(),
+            Some(&renewed)
+        );
+    }
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// The longest key fills the id column exactly on every backend, and keys whose parts differ
 /// only in where a segment ends are distinct rows: the id is unambiguous.
 pub(super) async fn catalog_limits_and_distinct_keys(backend: Backend) {

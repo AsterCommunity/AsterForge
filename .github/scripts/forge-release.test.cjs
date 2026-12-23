@@ -1,6 +1,50 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
 const {trustedReleasePr,checksPassed,releasePr,gate} = require('./forge-release.cjs');
+
+const workflow = name => readFileSync(join(__dirname, '..', 'workflows', name), 'utf8');
+
+// Check the release workflow's single-line `uses:` fields, including named steps.
+// Reviewers verify the tag against upstream; release checks must work offline.
+function invalidReleasePins(source) {
+  const fields = source.matchAll(/^[ \t]*(?:-[ \t]+)?uses[ \t]*:(.*)$/gm);
+  const remote = Array.from(fields, match => match[1].trim()).filter(action => !action.startsWith('./'));
+  assert.ok(remote.length, 'no remote uses: fields found in the release workflow');
+  return remote.filter(action => !/^[^@\s]+@[0-9a-f]{40}\s+# v\d+(?:\.\d+)*$/.test(action));
+}
+
+test('every remote action in the publication workflow pins a full commit and names its upstream tag', () => {
+  assert.deepEqual(invalidReleasePins(workflow('forge-release.yml')), []);
+});
+
+test('release pins exclude local steps but reject floating refs, malformed SHAs and missing tags', () => {
+  const commit = 'a'.repeat(40);
+  const invalid = ['v1', 'stable', commit.slice(1), commit + '0', commit.slice(1) + 'z']
+    .map(ref => `org/action@${ref} # v1`);
+  invalid.push(`org/action@${commit}`);
+  const steps = [
+    '- uses: ./.github/actions/sync-forge-dependencies',
+    '# - uses: org/action@unused',
+    `- uses: org/action@${commit} # v1.2.3`,
+    ...invalid.map(action => `- name: Named step\n  uses: ${action}`),
+    '- uses: org/action@main',
+  ];
+  assert.deepEqual(invalidReleasePins(steps.join('\n')), [...invalid, 'org/action@main']);
+  assert.throws(() => invalidReleasePins('steps: []'), /no remote uses:/);
+});
+
+test('publish explicitly installs the Rust version used to test the release tool', () => {
+  function toolchain(file, job) {
+    const block = workflow(file).split(/^  (?=[\w-]+:)/m).find(part => part.startsWith(`${job}:`));
+    const install = block?.match(/^ +(?:- )?uses: dtolnay\/rust-toolchain@.*\r?\n +with:\r?\n +toolchain: (\d+\.\d+\.\d+)$/m);
+    assert.ok(install, `${file}: ${job} must select a concrete Rust version`);
+    return install[1];
+  }
+  assert.equal(toolchain('forge-release.yml', 'publish'), toolchain('forge-release-checks.yml', 'tool'));
+});
+
 const repo={owner:'org',repo:'forge'},sha='a'.repeat(40);
 const good={number:1,merged_at:'2026-11-17',merge_commit_sha:sha,base:{ref:'master',repo:{full_name:'org/forge'}},head:{ref:'automation/forge-release',repo:{full_name:'org/forge'}}};
 test('only the merged same-repo release branch at this SHA authorizes publishing',()=>{
