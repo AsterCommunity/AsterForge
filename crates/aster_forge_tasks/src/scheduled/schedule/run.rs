@@ -29,9 +29,6 @@ const PANIC_TEXT: &str = "the task panicked";
 /// The shortest interval a scheduled task runs at: a zero interval from a configuration mistake
 /// would claim the firing again at once, on every instance's store.
 pub(crate) const MIN_SCHEDULED_INTERVAL: Duration = Duration::from_secs(1);
-/// The shortest scheduled task claim TTL a leased group accepts: a shorter one expires before
-/// the renewal loop's first tick, and a zero one never claims at all.
-pub(crate) const MIN_SCHEDULED_CLAIM_TTL: Duration = Duration::from_secs(1);
 /// The longest interval a scheduled task runs at: a year, far below what the store can add to
 /// its reading before `next_run_at` passes the latest storable time.
 pub(crate) const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_hours(366 * 24);

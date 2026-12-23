@@ -32,6 +32,14 @@
 //! The rollback guard logs dropped transactions, which catches early-return paths that rely on
 //! rollback-on-drop instead of ending the transaction explicitly.
 //!
+//! A boundary future dropped mid-attempt has an unknown outcome. Its log level is shared
+//! across the process, not keyed by caller or connection. Without an intervening completion,
+//! the first drop logs WARN and all others DEBUG, even from unrelated callers. The next
+//! observed boundary to finish (including a rollback or error) logs one INFO and resets the
+//! warning. On a busy process alternating drops and completions can therefore log one WARN
+//! and one INFO per drop. INFO says nothing about the dropped transaction's outcome.
+//! Pending effects have separate warning runs (see [`with_transaction_effects`]).
+//!
 //! The callback has one of two shapes, for a reason (#483). A transaction that runs once takes an
 //! async closure, the form that reads best. A retry callback runs more than once, so it has to lend
 //! the state it uses to each attempt, and an async closure that does so is not `Send`: it would not

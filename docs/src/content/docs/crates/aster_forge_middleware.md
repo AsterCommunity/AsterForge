@@ -145,7 +145,7 @@ cargo check -p aster_forge_middleware --example actix_middleware --features metr
 
 Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客户端地址（`ClientAddressMiddleware`，可信代理只在这里解析）→ 可选 metrics → request ID → security headers → CORS → Rate Limit → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
 
-代理头只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 读一次：它解析客户端地址（`ClientAddress`）和请求的源站（`RequestOrigin`，连接的 scheme 和 `Host`，可信代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`；#737，`aster_forge_auth` 的邮件链接按它选已配置的公开源站），其他中间件不读（CORS 的同源放行是策略里配置的公开地址，不读它），所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
+代理头只由 `ClientAddressMiddleware` 按 `TrustedProxies` 读一次：它解析客户端地址（`ClientAddress`）和请求的源站（`RequestOrigin`，连接的 scheme 和请求的 authority，或可信代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`；#737，`aster_forge_auth` 的邮件链接按它选已配置的公开源站）。CORS 的同源放行只看策略里配置的公开地址。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
 
 ## Rate Limit
 
@@ -205,7 +205,7 @@ Forge 负责产品无关的 rate-limit 机械行为：
 
 - 使用 `aster_forge_utils::net::TrustedProxies`（可信代理 CIDR / 单 IP 列表）。列表在产品加载配置时校验，非法条目拒绝启动；中间件构造函数只接收校验过的列表，不再接收原始字符串。
 - 仅当 direct peer 是可信代理时，从右向左检查 `X-Forwarded-For`，跳过可信代理并取首个不可信地址作为客户端 IP；不能越过不可信跳点采用更左侧的可伪造值。遇到非法跳点、缺失头或全可信链时回退 direct peer。
-- 无 peer 地址的部署（Unix domain socket）所有客户端回落共享 `127.0.0.1` 这一个限流桶，一人突发全员被拒；UDS 形态的产品应禁用 IP 限流或改用 `NormalizedStringRateLimiter` 业务 key 限流。
+- 没有连接对端时，`client_ip` 在限流前返回 500，不把所有客户端放进同一个回环地址桶。
 - 基于与 Actix 解耦的 `RateLimitKeyExtractor` 契约提供可复用 IP key extractor 与 `.wrap(...)` middleware。
 - 从 `GcraLimitConfig` 构造 rate-limit quota。`GcraLimitConfig` 构造即有效，反序列化时就拒绝非法值，所以构造 quota 不会失败。
 - 允许产品注入自己的 `429` response factory，同时继续复用可信代理和 client IP 提取。
@@ -313,9 +313,16 @@ if let Some(rejection) = limiter.check("User@Example.com").await {
 - handler 用框架自带的 extension 提取器：Actix `web::ReqData<ClientAddress>`，Axum `Extension<ClientAddress>`。没装中间件时提取失败（500），不会悄悄退回 peer。不经提取器、直接读 `request.extensions().get::<ClientAddress>()` 的代码把 `None` 当作内部错误（中间件没装），不要退回别的地址。
 - `ClientAddress::ip()` 给出地址；审计行写 `ip().to_string()`；`Debug` 不显示地址，日志里的 `?` 字段不会记下它。
 
-解析规则（`TrustedProxies::client_address`）：
+请求的 authority（Actix 和 Axum 共用规则）：
 
-- peer 不是可信代理时，peer 就是客户端，header 一律不读。
+- HTTP/1.1 必须有且只有一行 `Host`，absolute-form 也不例外。校验通过后，目标自带的 authority 优先于 `Host`，不会改变监听器的 scheme。HTTP/1.0 及更早版本可省略 `Host`（[RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)）。
+- HTTP/2、HTTP/3 可以只带 `:authority` 或只带 `Host`，不能两者都缺。两者都在时，HTTP/2 比较主机和有效端口（忽略主机大小写，按目标 scheme 补默认端口），HTTP/3 要求值相同（[RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113#section-8.3.1)、[RFC 9114 §4.3.1](https://www.rfc-editor.org/rfc/rfc9114#section-4.3.1)）。
+- `Host` 和目标 authority 都按 `uri-host [ ":" port ]` 校验，不接受用户信息。端口只能含十进制数字，空端口等同省略。目标 URI 没有 authority 时，RFC 9112 §3.2 要求客户端发送空 `Host`；这不等于漏发字段。Forge 的 HTTP(S) 监听器没有默认 authority，按 [§3.3](https://www.rfc-editor.org/rfc/rfc9112#section-3.3) 选择拒绝空主机。
+- 缺少必需字段、重复 `Host`、格式错误或上述冲突均返回 400，可信代理的转发字段不能替代校验。`client_ip` 的 400 和无 peer 的 500 均无正文，不设置 `Content-Type`。
+
+客户端 IP 解析规则（`TrustedProxies::client_address`）：
+
+- peer 不是可信代理时，peer 就是客户端，不采用转发头。
 - peer 和每一跳都先规范化：IPv4 映射的 IPv6 地址（双栈监听上的 `::ffff:10.0.0.5`）按 IPv4 比较、按 IPv4 返回（#748）。
 - peer 是可信代理时，从右向左读 `X-Forwarded-For`（多行按顺序拼成一条链），跳过可信代理，第一个不可信的一跳是客户端；支持裸 IPv4/IPv6 和 `IPv4:port`、`[IPv6]:port`。任一行不是可见 ASCII 或为空白、链里有非法值、或整条链都是可信代理时，回退到 peer。`Forwarded` 从不读。
 - **只支持 TCP 监听，不支持 Unix socket。** Unix socket 监听拿不到连接对端，Axum 没用 `into_make_service_with_connect_info` 时也一样；这时每个请求都回 500 并记 ERROR：没有可计数、可审计的客户端，一个共用的兜底地址会让所有客户端进同一个限流桶和同一个退避来源。产品部署在反向代理后面时，让代理通过 TCP 连到产品。
@@ -531,7 +538,7 @@ fn runtime_cors() -> RuntimeCors {
 }
 ```
 
-同源请求不经策略直接放行：同源与否只看最外层 `ClientAddressMiddleware` 放进请求扩展的 `RequestOrigin`（连接的 scheme 和 `Host`，可信代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`），CORS 自己不读 `Host` 或转发头；没装这个中间件时没有同源放行。原来的 `request_origin` resolver 已删除（#734）。
+同源放行只看策略的 `public_origins`，不读 `Host`、转发头或 `RequestOrigin`。原来的 `request_origin` resolver 已删除（#734）。
 
 `additional_origin_schemes` 不按 scheme 放行请求。即使配置了 `chrome-extension`，策略中仍然
 必须列出完整的 `chrome-extension://<extension-id>`，其他扩展 ID 会继续被拒绝。通用

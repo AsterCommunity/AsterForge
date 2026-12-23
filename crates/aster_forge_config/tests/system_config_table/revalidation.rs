@@ -78,11 +78,214 @@ async fn reset(store: &SystemConfigStore) {
 
 /// Runs the dependency re-validation scenarios on a migrated store.
 pub(super) async fn revalidation(db: &DatabaseConnection, store: &SystemConfigStore) {
+    dependency_lock_id_collisions_are_retryable(db, store).await;
     store.ensure_defaults().await.expect("seed");
     two_writes_passing_one_old_snapshot_cannot_commit_a_forbidden_combination(store).await;
     an_inserted_dependency_key_is_revalidated_against_existing_rows(store).await;
     a_refusal_inside_an_outer_transaction_rolls_the_transaction_back(db, store).await;
     valid_combinations_and_unvalidated_keys_still_write(store).await;
+    defaults_and_custom_deletion_during_an_upgrade(db).await;
+}
+
+/// Explicit ids leave the `PostgreSQL` identity sequence behind. Both attempts to create the
+/// lock row conflict on its id, not its name; the next transaction gets a free id.
+async fn dependency_lock_id_collisions_are_retryable(
+    db: &DatabaseConnection,
+    store: &SystemConfigStore,
+) {
+    if db.get_database_backend() != DatabaseBackend::Postgres {
+        return;
+    }
+    db.execute_sql(
+        "INSERT INTO aster_forge_system_config_lock (id, name) VALUES (1, 'other1'), (2, 'other2')",
+    )
+    .await
+    .expect("leave two conflicting ids ahead of the sequence");
+    let error = store
+        .ensure_defaults()
+        .await
+        .expect_err("both lock inserts conflict");
+    let SystemConfigStoreError::Database(error) = error else {
+        panic!("expected a database conflict, got {error:?}");
+    };
+    assert_eq!(
+        error.database_error_kind(),
+        Some(aster_forge_db::DatabaseErrorKind::SerializationFailure)
+    );
+    assert!(error.is_retryable(), "{error:?}");
+    assert_eq!(
+        store.list_all().await.expect("list after conflict"),
+        [] as [SystemConfigEntry; 0],
+        "a failed dependency lock must leave no configuration rows"
+    );
+    assert_eq!(
+        store
+            .ensure_defaults()
+            .await
+            .expect("retry after the sequence advanced")
+            .inserted,
+        3
+    );
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT id FROM aster_forge_system_config_lock WHERE name = 'dependency_validator'",
+        ))
+        .await
+        .expect("lock row")
+        .expect("the retry acquired the lock");
+    assert_eq!(row.try_get_by_index::<i64>(0).expect("id"), 3);
+}
+
+// The enabled feature requires a delivery service. Both sides enforce the same rule.
+aster_forge_config::define_config_registry! {
+    static UPGRADE: ConfigRegistry<Upgrade> = [UpgradeSettings];
+}
+aster_forge_config::define_config_group! {
+    group UpgradeSettings: ConfigGroup<Upgrade>;
+    const NEW_LABEL: String = ("new_label", String::new);
+    const FEATURE: bool = ("feature", || true).validated_with(check_delivery);
+    const DELIVERY: bool = ("delivery", || true).validated_with(check_delivery);
+}
+
+fn check_delivery(
+    lookup: &dyn ConfigValueLookup<Upgrade>,
+    key: &str,
+    value: &str,
+) -> aster_forge_config::Result<()> {
+    let refused = if key == FEATURE.key() {
+        value == "true" && !matches!(DELIVERY.read(lookup), Ok(true))
+    } else {
+        value == "false" && !matches!(FEATURE.read(lookup), Ok(false))
+    };
+    if refused {
+        return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
+    }
+    Ok(())
+}
+
+/// A new registry takes over a custom row before the first seed. Its value differs from its
+/// default and appears *after* the missing dependent in registry order.
+async fn defaults_and_custom_deletion_during_an_upgrade(db: &DatabaseConnection) {
+    let old = migrated(db, SEED_CONFIG).await;
+    for (key, value) in [
+        (DELIVERY.key(), "false"),
+        ("retired", "old"),
+        ("Delivery", "other"),
+    ] {
+        old.upsert(upsert(&seed_value(key, value)))
+            .await
+            .expect("legacy custom row");
+    }
+    let store = migrated(db, SystemConfigStoreConfig::new(&UPGRADE, &["retired"])).await;
+    let delete = async |key: &str| {
+        with_transaction(db, async |txn| store.delete_custom_in(txn, key).await).await
+    };
+    delete("Delivery")
+        .await
+        .expect("an unrelated custom key remains deletable");
+    assert_eq!(stored_value(&store, "Delivery").await, None);
+    assert!(
+        matches!(delete(FEATURE.key()).await, Err(SystemConfigStoreError::KeyNotFound { key }) if key == FEATURE.key())
+    );
+    let before = store.list_all().await.expect("before takeover");
+    assert!(
+        before
+            .iter()
+            .any(|row| row.key == DELIVERY.key() && row.source == ConfigSource::Custom)
+    );
+    assert!(
+        matches!(delete(DELIVERY.key()).await, Err(SystemConfigStoreError::SystemKeyDeletionForbidden { key }) if key == DELIVERY.key())
+    );
+    assert_eq!(
+        store.list_all().await.expect("after refused delete"),
+        before
+    );
+
+    let error = store
+        .ensure_defaults()
+        .await
+        .expect_err("feature default conflicts with the later delivery row");
+    assert!(
+        matches!(&error, SystemConfigStoreError::RefusedValue(ConfigCoreError::RejectedValue { key, .. }) if key == FEATURE.key()),
+        "{error:?}"
+    );
+    assert_eq!(
+        store.list_all().await.expect("after rollback"),
+        before,
+        "rollback restores the retired key and custom metadata and removes both inserts"
+    );
+
+    // Simulate a legacy installation with both switches off. Losing the old custom feature
+    // row would silently turn the feature on by default while delivery is still off.
+    old.upsert(upsert(&seed_value(FEATURE.key(), "false")))
+        .await
+        .expect("legacy feature override");
+    assert!(
+        matches!(delete(FEATURE.key()).await, Err(SystemConfigStoreError::SystemKeyDeletionForbidden { key }) if key == FEATURE.key())
+    );
+    let snapshot =
+        SyncConfigSnapshot::from_configs(store.list_all().await.expect("after delete refusal"));
+    assert!(!FEATURE.read(&snapshot).expect("feature override"));
+    assert!(!DELIVERY.read(&snapshot).expect("service override"));
+
+    compatible_defaults_preserve_the_override(db, &store, &old).await;
+}
+
+/// A missing delivery setting now has a compatible default. After adoption even a store
+/// whose registry does not know these settings must respect their stored system source.
+async fn compatible_defaults_preserve_the_override(
+    db: &DatabaseConnection,
+    store: &SystemConfigStore,
+    old: &SystemConfigStore,
+) {
+    store
+        .delete_any(DELIVERY.key())
+        .await
+        .expect("simulate a missing service setting");
+    assert_eq!(
+        store.ensure_defaults().await.expect("compatible mix"),
+        SeedReport {
+            inserted: 2,
+            deprecated_deleted: 1
+        }
+    );
+    assert_eq!(
+        stored_value(store, NEW_LABEL.key()).await.as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        stored_value(store, FEATURE.key()).await.as_deref(),
+        Some("false")
+    );
+    assert_eq!(
+        store
+            .find(FEATURE.key())
+            .await
+            .expect("find")
+            .expect("taken over")
+            .source,
+        ConfigSource::System
+    );
+    assert_eq!(
+        stored_value(store, DELIVERY.key()).await.as_deref(),
+        Some("true")
+    );
+    let error = with_transaction(db, async |txn| {
+        old.delete_custom_in(txn, FEATURE.key()).await
+    })
+    .await
+    .expect_err("the stored source protects the adopted key from an older registry");
+    assert!(
+        matches!(error, SystemConfigStoreError::SystemKeyDeletionForbidden { key } if key == FEATURE.key())
+    );
+    assert_eq!(
+        store.ensure_defaults().await.expect("idempotent rerun"),
+        SeedReport {
+            inserted: 0,
+            deprecated_deleted: 0
+        }
+    );
 }
 
 /// Two upserts of different dependency-validated keys pre-normalized from the same old snapshot
@@ -183,8 +386,8 @@ async fn a_refusal_inside_an_outer_transaction_rolls_the_transaction_back(
         .expect("a custom key");
 
     let error = with_transaction(db, async |txn| {
-        store.upsert_in(txn, upsert(&custom)).await?;
         store.upsert_in(txn, upsert(&alpha_on)).await?;
+        store.upsert_in(txn, upsert(&custom)).await?;
         store.upsert_in(txn, upsert(&beta_on)).await
     })
     .await
@@ -465,7 +668,64 @@ pub(super) async fn lock_key_in_takes_the_dependency_lock_for_validated_keys(bac
         .expect("contender task")
         .expect("beta writes after the dependency lock is released");
     assert_eq!(entry.value, "false");
+    missing_target_keeps_only_the_dependency_lock(&db, &second, &store).await;
     second.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// On the servers a miss cannot lock the target row. The dependency row must still exclude a
+/// different validated key, but must not block unrelated custom upserts or deletes.
+#[cfg(feature = "database-container-tests")]
+async fn missing_target_keeps_only_the_dependency_lock(
+    db: &DatabaseConnection,
+    second: &DatabaseConnection,
+    store: &SystemConfigStore,
+) {
+    store.delete_any(ALPHA_KEY).await.expect("remove target");
+    let old = snapshot(store).await;
+    let custom = REVALIDATION_REGISTRY
+        .storage_value(&old, "custom.free", "note")
+        .expect("custom");
+    let beta = pre_checked(&old, BETA_KEY, "true");
+    short_lock_waits(second).await.expect("short lock waits");
+    let holder = transaction::begin_write(db).await.expect("begin");
+    assert!(
+        matches!(store.lock_key_in(&holder, ALPHA_KEY).await, Err(SystemConfigStoreError::KeyNotFound { key }) if key == ALPHA_KEY)
+    );
+    with_transaction(second, async |txn| {
+        store.upsert_in(txn, upsert(&custom)).await?;
+        store.delete_custom_in(txn, custom.key()).await
+    })
+    .await
+    .expect("custom writes do not enter the dependency lock");
+    assert_eq!(
+        store.find_in(&holder, custom.key()).await.expect("deleted"),
+        None
+    );
+    assert_contends(
+        with_transaction(second, async |txn| {
+            store.upsert_in(txn, upsert(&beta)).await
+        }),
+        |error| {
+            let SystemConfigStoreError::Database(error) = error else {
+                return None;
+            };
+            Some(error)
+        },
+    )
+    .await;
+    transaction::rollback(holder)
+        .await
+        .expect("release the dependency lock");
+    assert_eq!(
+        stored_value(store, BETA_KEY).await.as_deref(),
+        Some("false")
+    );
+    let saved = with_transaction(second, async |txn| {
+        store.upsert_in(txn, upsert(&beta)).await
+    })
+    .await
+    .expect("retry after rollback");
+    assert_eq!(saved.value, "true");
 }

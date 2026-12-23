@@ -35,7 +35,7 @@ pub(crate) const KEY_UNIQUE_INDEX: &str = "idx_aster_forge_system_config_key_uni
 /// Single-row dependency-validator lock table name. A dependency-validated write locks its
 /// singleton row first, so writes to different dependency keys serialize across transactions.
 pub(crate) const LOCK_TABLE: &str = "aster_forge_system_config_lock";
-/// Generated id of the lock row (the MySQL generated-key insert form locks an existing row
+/// Generated id of the lock row (the `MySQL` generated-key insert form locks an existing row
 /// exclusively on a duplicate key).
 pub(crate) const LOCK_ID: &str = "id";
 /// Stable name of the lock row.

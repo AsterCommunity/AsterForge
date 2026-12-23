@@ -185,6 +185,7 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
         &app,
         actix_web::test::TestRequest::get()
             .uri("/")
+            .insert_header(("host", "api.example"))
             .peer_addr("127.0.0.1:1".parse().unwrap())
             .to_request(),
     )

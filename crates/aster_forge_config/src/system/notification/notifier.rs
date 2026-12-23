@@ -18,7 +18,11 @@ pub struct ConfigNotification {
 enum ConfigNotificationReceiver {
     InMemory(broadcast::Receiver<ConfigReloadMessage>),
     #[cfg(feature = "redis-pubsub")]
-    Redis(aster_forge_events::RedisEventSubscription),
+    Redis {
+        subscription: aster_forge_events::RedisEventSubscription,
+        // Independent of the transport's UTF-8 edge and of other subscriptions.
+        decode: aster_forge_logging::FailureEdge,
+    },
 }
 
 impl ConfigNotification {
@@ -31,7 +35,10 @@ impl ConfigNotification {
     #[cfg(feature = "redis-pubsub")]
     fn from_redis(subscription: aster_forge_events::RedisEventSubscription) -> Self {
         Self {
-            receiver: ConfigNotificationReceiver::Redis(subscription),
+            receiver: ConfigNotificationReceiver::Redis {
+                subscription,
+                decode: aster_forge_logging::FailureEdge::new(),
+            },
         }
     }
 
@@ -55,15 +62,29 @@ impl ConfigNotification {
                 })
             }
             #[cfg(feature = "redis-pubsub")]
-            ConfigNotificationReceiver::Redis(subscription) => loop {
+            ConfigNotificationReceiver::Redis {
+                subscription,
+                decode,
+            } => loop {
                 let payload = subscription
                     .receive()
                     .await
                     .map_err(ConfigNotificationError::Redis)?;
                 match ConfigReloadMessage::decode(&payload) {
-                    Ok(message) => return Ok(message),
-                    Err(error) => {
+                    Ok(message) => {
+                        if decode.recovered() == aster_forge_logging::Recovery::RunEnded {
+                            aster_forge_logging::info!("Redis config reload messages decode again");
+                        }
+                        return Ok(message);
+                    }
+                    Err(error) if decode.failed() == aster_forge_logging::FailureRun::Started => {
                         aster_forge_logging::warn!(
+                            error = &error as &dyn std::error::Error,
+                            "failed to parse Redis config reload message"
+                        );
+                    }
+                    Err(error) => {
+                        aster_forge_logging::debug!(
                             error = &error as &dyn std::error::Error,
                             "failed to parse Redis config reload message"
                         );

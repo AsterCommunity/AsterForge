@@ -1,12 +1,15 @@
 //! Writing one value under its row lock: the upsert, the shared insert-or-lock helpers and the
 //! in-transaction value checks that seeding, repair and upsert use.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, TimeDelta};
-use sea_orm::{ActiveModelTrait, ColumnTrait as _, Condition, DbErr, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait as _, Condition, Set};
 
 use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{self, Inserted, Locked, LockedOne};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_db::{DatabaseErrorKind, DbError};
 
 use super::entity::{ActiveModel, Column, Entity, Model};
 use super::rows::{custom_row, system_row};
@@ -69,9 +72,13 @@ pub(super) async fn lock_dependency_validators(txn: &impl InTransaction) -> Resu
             return Ok(());
         }
     }
-    Err(database(DbErr::RecordNotFound(
-        "system config dependency lock row".to_owned(),
-    )))
+    // A taken name normally becomes visible on the second read. But `insert_locked` skips
+    // *any* unique conflict: a lagging generated id can collide twice, advancing on each try.
+    // Retry the whole transaction; no configuration key was missing.
+    Err(SystemConfigStoreError::Database(DbError::Inferred {
+        kind: DatabaseErrorKind::SerializationFailure,
+        what: "the system config dependency lock could not be acquired after conflicting inserts",
+    }))
 }
 
 /// `value` of the registered `key`, checked by `registry` in `txn`: against the rows of `txn` when
@@ -88,13 +95,17 @@ pub(super) async fn check_in(
     key: &str,
     value: &str,
 ) -> Result<CheckedValue> {
-    let rows = if registry.has_dependency_validator(key) {
-        super::list_entries(txn).await?
+    let values = if registry.has_dependency_validator(key) {
+        super::list_entries(txn)
+            .await?
+            .into_iter()
+            .map(|row| (row.key, row.value))
+            .collect()
     } else {
-        Vec::new()
+        HashMap::new()
     };
     registry
-        .check(rows, key, value)
+        .check(&values, key, value)
         .map_err(SystemConfigStoreError::RefusedValue)
 }
 

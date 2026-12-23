@@ -41,8 +41,8 @@ fn the_empty_text_is_trimmed_and_blank() {
     assert!(!has_format_char(""));
 }
 
-/// The const `Cf` table must stay exactly the category `Cf` set of the `unicode-properties` crate
-/// that the email parser uses, for every Unicode scalar value.
+/// Compare the shared const `Cf` table with the test-only `unicode-properties` reference
+/// for every Unicode scalar value.
 #[test]
 fn the_format_check_agrees_with_unicode_properties_for_every_character() {
     for scalar in 0..=0x10_ffff_u32 {

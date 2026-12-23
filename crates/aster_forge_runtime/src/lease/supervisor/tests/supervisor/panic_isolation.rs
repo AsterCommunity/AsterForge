@@ -147,21 +147,33 @@ async fn start_panic_release_is_bounded_and_shutdown_interrupts_the_backoff() {
         .await
         .push_back(Duration::from_mins(1));
     let shutdown = CancellationToken::new();
+    let partial = WorkloadLog::default();
     let logs = CapturedLogs::new();
     let started = Instant::now();
 
     logs.capture_future(async {
+        let work = partial.clone();
         let handle = tokio::spawn(
             crate::lease::supervisor::supervise(
                 store.clone(),
                 deadline_config().standby_retry_interval(Duration::from_secs(5)),
                 shutdown.clone(),
-                |_, _| -> () { panic!("{PAYLOAD_MARKER}") },
+                move |token, fence| -> () {
+                    work.start(token, fence);
+                    panic!("{PAYLOAD_MARKER}");
+                },
                 |()| async {},
             )
             .with_current_dispatch(),
         );
 
+        settle().await;
+        assert_eq!(partial.generations(), vec![1]);
+        assert_eq!(
+            partial.cancelled_at(),
+            vec![started],
+            "work spawned before the panic must be cancelled without waiting for release"
+        );
         tokio::time::sleep_until(started + Duration::from_secs(11)).await;
         shutdown.cancel();
         handle

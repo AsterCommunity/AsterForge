@@ -3,7 +3,7 @@
 //! [`actix::ClientAddressMiddleware`] and [`axum::client_address`] resolve the request's
 //! [`ClientAddress`](aster_forge_utils::net::ClientAddress) and
 //! [`RequestOrigin`](aster_forge_utils::url::RequestOrigin) from its connection (peer, scheme,
-//! `Host`) and the trusted proxies the product configured at startup
+//! target authority or `Host`) and the trusted proxies the product configured at startup
 //! ([`TrustedProxies::client_address`](aster_forge_utils::net::TrustedProxies::client_address),
 //! [`TrustedProxies::request_origin`](aster_forge_utils::net::TrustedProxies::request_origin)):
 //! `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` count only from a trusted
@@ -24,7 +24,15 @@
 //! Unix-socket listeners are not supported. A request without a peer (a Unix socket, or Axum
 //! without connect info) is refused with a 500 and an ERROR: there is no client to bucket or
 //! audit, and one shared fallback address would put every client into one rate-limit bucket and
-//! one backoff source.
+//! one backoff source. Both adapters return an empty body for this 500 and for the 400 below.
+//!
+//! # Request authority
+//!
+//! HTTP/1.1 requires one `Host` even for absolute-form, where the target authority wins
+//! (RFC 9112 §§3.2, 3.2.2). Older versions may omit it. HTTP/2 and HTTP/3 can supply
+//! `:authority` instead; conflicting values are refused. A repeated or malformed `Host` or
+//! malformed target authority is a 400, before any trusted proxy overrides. These HTTP(S)
+//! listeners have no default authority, so an explicitly empty host is also refused (§3.3).
 //!
 //! # A proxy missing from `trusted_proxies`
 //!
@@ -46,6 +54,8 @@
 pub mod actix;
 #[cfg(feature = "axum")]
 pub mod axum;
+#[cfg(any(feature = "actix", feature = "axum"))]
+mod host;
 
 /// The header a trusted proxy appends the client to.
 #[cfg(any(feature = "actix", feature = "axum"))]
@@ -72,25 +82,4 @@ const FORWARDING_HEADERS: [&str; 4] = [FORWARDED_FOR, FORWARDED, FORWARDED_PROTO
 #[cfg(any(feature = "actix", feature = "axum"))]
 fn last_field<'h>(fields: impl Iterator<Item = Option<&'h str>>) -> Option<&'h str> {
     fields.last().flatten()
-}
-
-/// Why a request cannot name one host: it carries more than one `Host` header field line.
-#[cfg(any(feature = "actix", feature = "axum"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MultipleHostHeaders;
-
-/// The host a request names: its target authority (the HTTP/2 `:authority` or an absolute-form
-/// request target, which RFC 9112 §3.2.2 requires an origin server to use instead of any `Host`
-/// header), else its single `Host` header. More than one `Host` header field line is refused
-/// (RFC 9112 §3.2 requires a 400 response).
-#[cfg(any(feature = "actix", feature = "axum"))]
-fn request_host<'h>(
-    authority: Option<&'h str>,
-    mut host_fields: impl Iterator<Item = Option<&'h str>>,
-) -> Result<Option<&'h str>, MultipleHostHeaders> {
-    let first = host_fields.next();
-    if host_fields.next().is_some() {
-        return Err(MultipleHostHeaders);
-    }
-    Ok(authority.or(first.flatten()))
 }

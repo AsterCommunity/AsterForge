@@ -51,7 +51,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Reconcile diagnostics
-        uses: AsterCommunity/aster-automation@v0.1
+        uses: AsterCommunity/aster-automation@44eb3c4f637197d7b7816635059161a2bc58862e # v0.1.11
         with:
           mode: ci-diagnostics
           token: ${{ steps.app-token.outputs.token }}

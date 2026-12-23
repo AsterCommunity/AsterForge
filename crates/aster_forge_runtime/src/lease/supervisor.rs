@@ -357,9 +357,9 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 /// Runs one singleton worker group behind a runtime lease.
 ///
 /// The supervisor stays alive until `shutdown_token` is cancelled. Standby
-/// instances retry acquisition periodically. The active owner renews its lease; a
-/// renewal error is retried (every half renewal tick, at most every second)
-/// until the local deadline. If a renewal succeeds before the deadline the
+/// instances retry acquisition periodically. The active owner retries every
+/// renewal `Err` until the local deadline, waiting half the renewal interval
+/// (capped at one second) after each error. If a renewal succeeds in time the
 /// workload keeps running; if the owner reports lost ownership (`Fenced`), or
 /// the local deadline passes before a renewal succeeds, the workload is
 /// cancelled and stopped before the supervisor returns to standby mode.
@@ -379,11 +379,10 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 /// group.
 ///
 /// The store is the product's `RuntimeLeaseDbStore` (feature `store`), and `health` reports
-/// whether it answers ([`RuntimeLeaseHealth`]). A transient renewal error (a
-/// guarded transaction holding the lease row, a dropped connection) does not
-/// stop the workload before the local deadline: the stored lease still covers
-/// the deadline and guarded writes still check the fence. Only a lost fence or
-/// the deadline passing without a successful renewal cancels the workload.
+/// whether it answers ([`RuntimeLeaseHealth`]). A renewal error, including a
+/// clock error, neither proves ownership was lost nor extends the deadline.
+/// The supervisor does not classify errors by retryability. `Ok(FencedWrite::Fenced)`
+/// is a definitive loss of ownership, not an error to retry.
 ///
 /// # Guarantees
 ///
@@ -418,8 +417,9 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
 /// `catch_unwind`, so a panic does not unwind out of the supervisor. A panic is
 /// logged at ERROR with a fixed message and no payload, and is treated as a
 /// workload failure: the supervisor does not trust either closure's state after
-/// a panic. When `start_workload` panics, no workload exists to stop; the
-/// supervisor releases the just-acquired lease (bounded and best effort, like a
+/// a panic. When `start_workload` panics, there is no returned workload to stop.
+/// The supervisor first cancels the token so work already spawned can stop,
+/// then releases the just-acquired lease (bounded and best effort, like a
 /// late acquisition) so standbys do not wait a full TTL, then waits the standby
 /// retry interval before acquiring again, until shutdown. When `stop_workload`
 /// panics, the existing release rule still runs: the lease is released after a
@@ -847,10 +847,9 @@ async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &Ru
 /// The deadline races both the idle wait and the renewal call itself, so a
 /// stalled store cannot keep the workload running past it. Renewals are sent
 /// every renew interval measured from the previous send, so a slow but
-/// successful renewal does not push the next one toward the deadline. A
-/// failed renewal (a transient error before the deadline) is retried at the
-/// shorter retry interval until the deadline; a `Fenced` answer still stops
-/// the workload immediately.
+/// successful renewal does not push the next one toward the deadline. Every
+/// renewal `Err` is retried at the shorter interval until the deadline;
+/// a `Fenced` answer stops the workload immediately.
 async fn renew_until_exit<Store: RuntimeLeaseStore>(
     store: &Store,
     config: &RuntimeLeaseConfig,

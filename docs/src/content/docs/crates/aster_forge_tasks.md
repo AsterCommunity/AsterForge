@@ -310,7 +310,7 @@ scheduled task claim    -> 防多个实例同时运行同一个计划触发点
 
 - process-level runtime lease；
 - 以进程的 runtime id（`aster_forge_utils::id::RuntimeId`，产品在启动时 `RuntimeId::generate()` 生成一次，同一个值也交给 mail outbox）持有 lease 和每个 scheduled task claim；
-- scheduled task catalog store 和 claim TTL（默认 2 分钟；`claim_ttl(Duration)` 在构造时校验下限 1 秒，更短（含 `Duration::ZERO`）返回 `TaskCoreError::ScheduledClaimTtlTooShort`，在启动路径上构造即可让错误配置拒绝启动：零 TTL 永远 claim 不了任何 firing，小于 1 秒的 TTL 会在第一次续约 tick 之前过期）；
+- scheduled task catalog store 和 claim TTL（默认 2 分钟）。在启动路径上调用 `claim_ttl(Duration)`，只接受 **1 秒至 366 天，含两端**。更短（含零）返回 `TaskCoreError::ScheduledClaimTtlTooShort`，更长（含 `Duration::MAX`）返回 `TaskCoreError::ScheduledClaimTtlTooLong { max_secs: 31_622_400 }`，不截断。上限取最长调度间隔，限制的是崩溃后其他实例等待接管的时间，不是任务体的运行时长。它不是数据库的时间上限：每次 claim / renew 仍按 store 当次读数加上向上取整到微秒的 TTL，超过 `LATEST_STORABLE` 时返回 `ScheduledTaskStoreError::ClaimExpiryOverflow`，不写入；
 - 每次运行的结果：任务的运行状态和事件（见下文「运行状态」），产品不再写记录 hook 和 panic 映射；
 - 失去 lease、本地 deadline 到达或进程 shutdown 时整组关闭（`RuntimeLeaseConfig::safety_margin(...)` 调整 deadline 余量，默认 TTL 的 1/5）。
 

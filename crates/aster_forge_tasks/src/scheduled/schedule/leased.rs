@@ -12,11 +12,14 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 
 use aster_forge_runtime::{RuntimeLeaseDbStore, RuntimeLeaseHealth};
 
-use super::run::MIN_SCHEDULED_CLAIM_TTL;
 use super::{ScheduledPeriodicTask, ScheduledTask, run_scheduled_periodic_task};
 use crate::{
     BackgroundTasks, ScheduledRunOutcome, ScheduledTaskDbStore, ScheduledTaskKey, TaskCoreError,
 };
+
+const MIN_SCHEDULED_CLAIM_TTL: Duration = Duration::from_secs(1);
+// A crashed runner must not reserve a firing for longer than the longest scheduling interval.
+const MAX_SCHEDULED_CLAIM_TTL: Duration = super::run::MAX_SCHEDULED_INTERVAL;
 
 /// Configuration for a leased group of scheduled runtime tasks.
 ///
@@ -75,19 +78,27 @@ impl LeasedScheduledRuntimeConfig {
         self.status.clone()
     }
 
-    /// Sets the scheduled task claim TTL, rejecting values below one second.
+    /// Sets the scheduled task claim TTL (default two minutes). The inclusive range is one
+    /// second to 366 days, the longest scheduling interval. Values are refused, not clamped.
     ///
-    /// Build the config once on the startup path so a refused value stops startup instead of
-    /// leaving every scheduled task unable to claim (zero) or reclaimed between renewal ticks
-    /// (sub-second). A successful renewal extends a claim to its own reading plus this TTL; the
-    /// runner renews every third of it.
+    /// Build the config at startup. The runner renews every third of the TTL, so the cap bounds
+    /// the wait for takeover after a crash, not the duration of a running task. The store still
+    /// checks each claim and renewal: if its reading plus the TTL rounded up to microseconds
+    /// exceeds `LATEST_STORABLE`, it returns `ScheduledTaskStoreError::ClaimExpiryOverflow`
+    /// without writing.
     ///
     /// # Errors
     ///
-    /// [`TaskCoreError::ScheduledClaimTtlTooShort`] when `claim_ttl` is shorter than one second.
+    /// [`TaskCoreError::ScheduledClaimTtlTooShort`] below one second, or
+    /// [`TaskCoreError::ScheduledClaimTtlTooLong`] above 366 days.
     pub fn claim_ttl(mut self, claim_ttl: Duration) -> Result<Self, TaskCoreError> {
         if claim_ttl < MIN_SCHEDULED_CLAIM_TTL {
             return Err(TaskCoreError::ScheduledClaimTtlTooShort);
+        }
+        if claim_ttl > MAX_SCHEDULED_CLAIM_TTL {
+            return Err(TaskCoreError::ScheduledClaimTtlTooLong {
+                max_secs: MAX_SCHEDULED_CLAIM_TTL.as_secs(),
+            });
         }
         self.claim_ttl = claim_ttl;
         Ok(self)

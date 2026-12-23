@@ -1,4 +1,10 @@
 //! Database-backed system configuration store (feature `store`).
+//!
+//! Mixed transactions that touch a dependency-validated setting take the singleton dependency
+//! lock first, then configuration rows, then other domains' locks in their own order. See
+//! [`SystemConfigStore`] for the implicit acquisitions and the scope of validation.
+
+use std::collections::HashMap;
 
 use aster_forge_api::{CursorPage, IdCursor, PageLimit};
 use aster_forge_db::DbError;
@@ -63,7 +69,7 @@ pub enum SystemConfigStoreError {
         /// The requested key.
         key: String,
     },
-    /// The row is system-sourced and cannot be deleted.
+    /// The key is registered or the row is system-sourced and cannot be deleted.
     #[error("cannot delete system config '{key}'")]
     SystemKeyDeletionForbidden {
         /// The system key.
@@ -117,14 +123,10 @@ pub enum SystemConfigStoreError {
     /// rejected one).
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
-    /// The store's registry refused a value: a write that passes a storage string
-    /// ([`SystemConfigStore::rewrite_value_in`],
-    /// [`SystemConfigStore::ensure_system_value_if_missing`]), or an upsert of a key with a
-    /// dependency validator whose in-transaction re-check fails
-    /// ([`SystemConfigStore::upsert`] / [`SystemConfigStore::upsert_in`]). The source names the
-    /// key and the rule, never the value. Roll the transaction back: `upsert` rolls its own
-    /// transaction back, and a caller using `upsert_in` must roll back because the insert path
-    /// may already have written the row before its dependency re-check refused it.
+    /// The registry refused a rewrite, single-value seed, inserted default or upsert against
+    /// the transaction's rows. The source names the key and rule, never the value. Propagate
+    /// the error to roll back the transaction: [`SystemConfigStore::upsert_in`] may already
+    /// have inserted a row before its dependency check failed.
     #[error("the config registry refused the value")]
     RefusedValue(#[source] ConfigCoreError),
     /// The clock, read under the row's lock for an update, reads a time no backend stores
@@ -136,8 +138,9 @@ pub enum SystemConfigStoreError {
     /// the Unix epoch.
     #[error("a system config row was written, then setting its time failed")]
     AfterInsert(#[source] StampError),
-    /// A database operation failed. The driver's text stays in the source, with Forge's
-    /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
+    /// A database operation failed. Two conflicting attempts to create the dependency lock
+    /// give a retryable `SerializationFailure` (retry the whole transaction). See
+    /// [`DbError::is_retryable`] and [`DbError::database_error_kind`].
     #[error("the system config database operation failed")]
     Database(#[from] DbError),
 }
@@ -260,8 +263,7 @@ impl SystemConfigStoreConfig {
 /// written from its [`CheckedValue`], which only its write check
 /// ([`ConfigRegistry::normalize_value`]) makes; a custom key from its [`CustomValue`], which the
 /// registry refuses for a registered key; the request path gets either from
-/// [`ConfigRegistry::value_to_storage_for_key`] as a [`StorageValue`]. So a value a setting's type
-/// refuses never reaches the table, and the next start never refuses one a write stored. A
+/// [`ConfigRegistry::value_to_storage_for_key`] as a [`StorageValue`]. A
 /// setting stored sealed ([`SealedSecret`](crate::system::SealedSecret)) takes only an
 /// envelope, and the request path refuses it (see [`ConfigRegistry::normalize_value`]). The
 /// store writes the value's text as it is, after checking that its own registry made it: a
@@ -270,19 +272,28 @@ impl SystemConfigStoreConfig {
 /// custom value's key must not be one the registry declares. Anything else is refused. Write and
 /// audit in one transaction; update snapshots and publish reload hints only after it commits.
 ///
-/// The check needs a lookup for dependency validators. A request uses the runtime cache: that
-/// caller-side dependency check is an early check on the caller's lookup, not a guarantee that
-/// the rows hold the same values at commit. Every write therefore re-validates a registered key
-/// with a dependency validator after locking its row, with the store's own registry and against
-/// the rows of the writing transaction (the same in-transaction check startup seeding
-/// ([`Self::ensure_system_value_if_missing`]) and repair ([`Self::rewrite_value_in`]) run,
-/// #613): a value committed before that re-check cannot leave an invalid combination stored on
-/// `SQLite`, `PostgreSQL` or `MySQL`. A shared dependency lock row
-/// (`aster_forge_system_config_lock`), taken before the target row lock, serializes every
-/// dependency-validated write, so writes to two dependency-validated keys see one another's
-/// committed rows before validating. A key whose change can invalidate another key's rule must
-/// declare its own dependency validator to take part in that lock; a key without one takes no
-/// dependency lock and is not re-checked when it changes.
+/// # Cross-key rules
+///
+/// Register **every** key that can invalidate a combination and check the rule on each one.
+/// With the same registry on every writer, the shared dependency lock serializes those writes
+/// and each validator sees earlier commits and this transaction's changes. The caller's lookup
+/// is only an early check. The store runs the target's validator, not a reverse search for
+/// dependants. Writes without a validator and custom upserts and deletes do not participate;
+/// taking a lock alone would not validate the resulting combination. See [`Self::ensure_defaults`]
+/// for the distinction between a new default and an existing value.
+///
+/// # Lock order
+///
+/// Prefer a short transaction of its own. In a mixed transaction, call [`Self::lock_key_in`],
+/// [`Self::upsert_in`] or [`Self::rewrite_value_in`] on a validated key **first**: it takes the
+/// singleton `aster_forge_system_config_lock` row before the target. Take other configuration
+/// locks next, then other domains' locks (including account locks) in their own order. Never
+/// enter that sequence holding a plain key, custom row or product lock. Even a missing target
+/// does not release the dependency lock. Only commit or rollback does, not dropping a witness.
+/// Validated transactions serialize across processes, so throughput is limited by how long
+/// each holds the lock. Keep external I/O and reload publication outside the transaction.
+///
+/// # Write boundary examples
 ///
 /// An unchecked write does not compile:
 ///
@@ -491,9 +502,8 @@ impl SystemConfigStore {
     /// writer lock from its `BEGIN` and a second writer, in this process or another, waits at its
     /// own `BEGIN` on `busy_timeout`. The lock also runs a no-op `UPDATE` of the row, so it holds
     /// whatever way the transaction began. A key with a dependency validator also takes the
-    /// shared dependency lock first, the same lock order as the write paths, so a transaction
-    /// that locks a validated key and then writes it (or another validated key) cannot deadlock
-    /// with a concurrent validated write.
+    /// shared dependency lock first, even if the target is absent. Follow the
+    /// [`SystemConfigStore`] lock order; this read does not run a validator.
     ///
     /// # Errors
     ///
@@ -520,10 +530,9 @@ impl SystemConfigStore {
     /// [`SystemConfigStore`]'s write boundary); its dependency validator ran earlier, against
     /// the caller's lookup (an early check). After the row is locked (whether it was inserted
     /// or already existed), a registered key with a dependency validator is checked again by
-    /// the store's own registry against the rows of `txn`, so a value another transaction
-    /// committed since the caller's lookup cannot leave an invalid combination stored. Before
+    /// the store's own registry against the rows of `txn`, not the caller's snapshot. Before
     /// touching its own row, a dependency-validated write locks the shared dependency row
-    /// (`aster_forge_system_config_lock`), serializing writes to different dependency keys too. A
+    /// (`aster_forge_system_config_lock`); see [`SystemConfigStore`] for lock order and scope. A
     /// refusal is [`SystemConfigStoreError::RefusedValue`]; the caller must roll its
     /// transaction back, which removes an inserted row and leaves an existing row unchanged.
     /// Neither commits nor updates snapshots: do that after the commit.
@@ -561,12 +570,13 @@ impl SystemConfigStore {
         .await
     }
 
-    /// Deletes a custom row in the product's transaction, deciding on the locked row.
+    /// Deletes an unregistered custom row under its row lock only. A key newly declared by the
+    /// registry is already a setting, even before startup repairs its old `custom` metadata.
     ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::KeyNotFound`] when no row has the key,
-    /// [`SystemConfigStoreError::SystemKeyDeletionForbidden`] for a system row, and
+    /// [`SystemConfigStoreError::SystemKeyDeletionForbidden`] for a registered key or system row, and
     /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn delete_custom_in(&self, txn: &impl InTransaction, key: &str) -> Result<()> {
         let LockedOne::Found(existing) = lock_row(txn, key).await? else {
@@ -574,7 +584,7 @@ impl SystemConfigStore {
         };
         let existing = existing.into_row();
         aster_forge_db::pause_point!("system_config_delete.after_lock");
-        if existing.source == ConfigSource::System {
+        if existing.source == ConfigSource::System || self.config.registry.get(key).is_some() {
             return Err(SystemConfigStoreError::SystemKeyDeletionForbidden {
                 key: key.to_owned(),
             });
@@ -597,7 +607,8 @@ impl SystemConfigStore {
     /// check is the authoritative one; the caller-side dependency check `normalize_value` runs
     /// for requests is only an early check against the caller's lookup, and the same lock- and
     /// transaction-scoped re-check guards [`Self::upsert`] / [`Self::upsert_in`]. A setting with
-    /// a dependency validator takes the shared dependency lock before its row lock.
+    /// a dependency validator takes the shared dependency lock before its row lock (see
+    /// [`SystemConfigStore`] for lock order), even on `NoRow` or `Declined`.
     ///
     /// A repair's dependency validators read the stored rows, and a row still in its legacy form
     /// reads as that form: repair a setting another one's validator depends on first.
@@ -658,13 +669,19 @@ impl SystemConfigStore {
     /// the registry metadata of existing system rows, without touching their values, in one
     /// transaction. Run it after the migrations and before the runtime starts.
     ///
+    /// The registry checks the all-default combination first. When stored values differ,
+    /// newly inserted defaults with dependency validators are checked against the final mix
+    /// under the dependency lock. Existing values are not rewritten or revalidated: migrations
+    /// and startup checks still own previously stored data.
+    ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not normalize
     /// or one is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (its source is
     /// [`ConfigValueProblem::TooLarge`] for that key: a registry mistake, not a caller's value),
-    /// before the transaction: nothing is written; [`SystemConfigStoreError::Database`] when a
-    /// statement fails.
+    /// before the transaction; [`SystemConfigStoreError::RefusedValue`] when an inserted
+    /// default conflicts with stored values (the entire seed rolls back), and
+    /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn ensure_defaults(&self) -> Result<SeedReport> {
         let (clock, config) = (&self.clock, self.config);
         let seeds = config
@@ -804,12 +821,8 @@ async fn ensure_defaults_in(
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
 ) -> Result<SeedReport> {
-    // A seed validated by a dependency validator is inserted under the shared dependency lock,
-    // so a concurrent validated write cannot commit a combination with it unseen.
-    if seeds
-        .iter()
-        .any(|seed| config.registry.has_dependency_validator(&seed.key))
-    {
+    let has_validators = config.registry.needs_seed_lock();
+    if has_validators {
         lock_dependency_validators(txn).await?;
     }
     // The retired keys' rows go through `KeyOrdered` (#543): deleted one primary key at a time,
@@ -818,35 +831,49 @@ async fn ensure_defaults_in(
     let deprecated_deleted = delete_retired_keys(txn, config.deprecated_keys).await?;
 
     let mut inserted: usize = 0;
+    let mut overrides = HashMap::new();
+    let mut to_check = Vec::new();
     for seed in seeds {
-        let Some(definition) = config.registry.get(&seed.key) else {
-            // Seeds come from the registry, so every seed key is registered.
-            continue;
-        };
         // Each seed reads the clock after its own insert: a seed that waited for another
         // transaction's insert of its key is dated after that wait.
-        let existing =
-            match insert_or_lock(txn, || seed_row(seed.clone()), definition.key()).await? {
-                InsertOrLock::Inserted(row) => {
-                    stamp(clock, row).await?;
-                    inserted = inserted.saturating_add(1);
-                    continue;
+        let existing = match insert_or_lock(txn, || seed_row(seed.clone()), &seed.key).await? {
+            InsertOrLock::Inserted(row) => {
+                stamp(clock, row).await?;
+                inserted = inserted.saturating_add(1);
+                if has_validators && config.registry.has_dependency_validator(&seed.key) {
+                    to_check.push((seed.key, seed.value));
                 }
-                InsertOrLock::Locked(existing) => existing.into_row(),
-            };
+                continue;
+            }
+            InsertOrLock::Locked(existing) => existing.into_row(),
+        };
         // Only the registry's metadata changes; the stored value stays. Sensitivity is only ever
         // added: a sensitive row (a custom row the registry took over, on this run or an earlier
         // one) stays sensitive, so a redacted value never starts showing.
-        let is_sensitive = definition.is_sensitive() || existing.is_sensitive;
+        let is_sensitive = seed.is_sensitive || existing.is_sensitive;
         let mut active: ActiveModel = existing.into();
-        active.source = Set(ConfigSource::System);
-        active.value_type = Set(definition.value_type());
-        active.requires_restart = Set(definition.requires_restart());
+        active.source = Set(seed.source);
+        active.value_type = Set(seed.value_type);
+        active.requires_restart = Set(seed.requires_restart);
         active.is_sensitive = Set(is_sensitive);
-        active.visibility = Set(definition.visibility());
-        active.category = Set(definition.category().to_owned());
-        active.description = Set(definition.description().to_owned());
-        active.update(txn).await.map_err(database)?;
+        active.visibility = Set(seed.visibility);
+        active.category = Set(seed.category);
+        active.description = Set(seed.description);
+        let saved = active.update(txn).await.map_err(database)?;
+        if has_validators && saved.value != seed.value {
+            overrides.insert(saved.key, saved.value);
+        }
+    }
+    // A sibling can come later in registry order. Reuse the locked rows instead of scanning the
+    // table per validator: ConfigKey::read supplies the default for every non-overridden key.
+    // With no overrides the registry already checked exactly this combination before BEGIN.
+    if !overrides.is_empty() {
+        for (key, value) in to_check {
+            config
+                .registry
+                .check(&overrides, &key, &value)
+                .map_err(SystemConfigStoreError::RefusedValue)?;
+        }
     }
     Ok(SeedReport {
         inserted,

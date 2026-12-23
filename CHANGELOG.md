@@ -2522,9 +2522,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 ### Changed
 
 - **`aster_forge_db_migration::MigrationLockError` classifies commit failures (breaking)** — migration commits go through `aster_forge_db::transaction::commit`; `MigrationLockError` adds `CommitRolledBack(DbError)` and `CommitOutcomeUnknown(DbError)` (the unknown outcome's operator detail says to check migration history), and commit failures no longer report `Database` (#506).
-- **`LeasedScheduledRuntimeConfig::claim_ttl` returns a `Result` (breaking)** — claim TTLs below one second are refused at construction (`TaskCoreError::ScheduledClaimTtlTooShort`) instead of silently disabling scheduled work (#506).
+- **`LeasedScheduledRuntimeConfig::claim_ttl` returns a `Result` (breaking)** — the builder accepts one second through 366 days inclusive. Shorter TTLs return `TaskCoreError::ScheduledClaimTtlTooShort` (#506); longer ones return the new `TaskCoreError::ScheduledClaimTtlTooLong { max_secs }` rather than risking overflow on every tick. Product adoption: handle both variants in exhaustive matches and propagate construction errors at startup. The two-minute default is unchanged.
+- **Client address middleware (breaking)** — Actix and Axum require one valid `Host` for HTTP/1.1, even with an absolute target. HTTP/1.0 can omit it; HTTP/2 and HTTP/3 may supply `:authority` instead. Both adapters return an empty 400 for invalid authority and an empty 500 for a missing peer. Include a valid `Host` in HTTP/1.1 test requests.
+- **System configuration** — `ensure_defaults` checks newly inserted settings against stored overrides in the same transaction and rolls back on refusal. `delete_custom_in` no longer deletes a registered key whose legacy row is still marked custom. In mixed transactions lock a dependency-validated setting before other rows. Consecutive invalid Redis reload messages now warn once per subscription until a valid message arrives.
 - **`MailOutboxDispatchConfig::new` returns a `Result` (breaking)** — zero `batch_size` and zero `drain_max_rounds` are refused; the fields are private and retry delays use `mark_sent_retry_delays_ms` (#506).
-- **`ExternalFlows::unlink_in` and `delete_provider_in` require `HeldSession` (breaking)** — the weak `Held<'_, S>`/`AuthTxn` witnesses are no longer accepted, so forgetting `AccountStore::lock_session` is a compile error; bearer-session revocation orders by `max(rotated_at, created_at)` (#506).
+- **`ExternalFlows::unlink_in` and `delete_provider_in` require `HeldSession` (breaking)** — the weak `Held<'_, S>`/`AuthTxn` witnesses are no longer accepted, so forgetting `AccountStore::lock_session` is a compile error; bearer-session revocation orders by `max(rotated_at, created_at)` (#506). Product adoption: pass the held session directly to `unlink_in`. An administrator deleting a provider must pass the actor’s session proof into the transaction, lock that session, re-check product authorization, and pass the resulting `HeldSession` to `delete_provider_in`. A transaction alone is not sufficient.
 - **`aster_forge_validation` rejects Unicode format characters and control characters in names (breaking)** — filenames, `DisplayText` and `PublicAssetUrl` reject Unicode Cf (including Bidi controls); `PublicAssetUrl` also rejects C0 controls and `is_public_asset_url` rejects `/\` paths (#506).
 - **`aster_forge_db` transaction retry backoff is jittered** — transaction delay now uses the same exponential backoff with 50–150% jitter as connection retry (#506).
 - **`aster_forge_logging` checks for an existing subscriber before installing the `log` bridge and prunes old rotated files when rotation fails** — repeated init reports `SubscriberInstalled` before `LogLoggerInstalled`; failed rotation still applies retention to files older than the current one (#506).
@@ -8852,15 +8854,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **Redis byte-key deletes that did not land are replayed instead of resurfacing stale values
   (`aster_forge_cache`, #923, #927, #928)** — a `delete` / `delete_many` whose `DEL` Redis did
   not confirm, and a `take_bytes` whose pop was not confirmed (it may have run), are kept
-  (bounded at 1,024 keys) and replayed before this instance's next byte-key operation; until the replay lands, `get_bytes` /
-  `take_bytes` for that key read only the local shadow. A successful write of the same key
-  (`set_bytes`, a claimed `set_bytes_if_absent`, or an `increment` that wrote a value) cancels
+  (bounded at 1,024 keys). `get_bytes`, `take_bytes`, `set_bytes_if_absent`, `delete` and
+  `delete_many` attempt replay; reads of a pending key use the local shadow. Each instance
+  runs at most one replay at a time. It skips records pinned by writers, and only writers
+  for keys in the active batch wait for it. A successful Redis write of the same key
+  (`set_bytes`, a successful Redis NX, or an `increment` that wrote a value) cancels
   the kept delete only when it was recorded before the write began, so the replay cannot land
   after the newer write and hide it; a delete recorded while the write was in flight is newer
   and keeps its replay. An `increment` Redis rejected (a null reply, nothing written) leaves
   the kept delete in place. Past the bound
   the oldest key is evicted, `CacheEvent::ByteDeletesEvicted` is counted (metric
-  `aster.cache.byte.delete.evictions`), and the evicted key's staleness window falls back to its
+  `aster.cache.byte.delete.evictions`), and the next eviction warns again once the backlog
+  has drained. Oversized batches reuse the failed command's key buffer and no longer grow
+  the pending table to the input size. An evicted key's staleness window falls back to its
   Redis TTL; other instances can still read an old value until that TTL expires. The cache
   crate page documents the mechanism.
 - **Overflowing `u64` data points no longer stop the whole OTLP export (`aster_forge_metrics`,

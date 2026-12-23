@@ -10,8 +10,8 @@ use axum::{
 };
 
 use super::{
-    FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, MultipleHostHeaders,
-    last_field, request_host,
+    FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, FORWARDING_HEADERS, host::request_host,
+    last_field,
 };
 
 /// The client-address middleware's configuration: the startup's trusted proxies, and the scheme
@@ -34,8 +34,8 @@ impl ClientAddressConfig {
 
 /// Resolves the request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) and
 /// [`RequestOrigin`](aster_forge_utils::url::RequestOrigin) from its peer
-/// (`ConnectInfo<SocketAddr>`), the listener's scheme, `Host` and the trusted proxies, and
-/// stores them in the request's extensions. Only TCP listeners served with
+/// (`ConnectInfo<SocketAddr>`), the listener's scheme, [request authority](crate::client_ip#request-authority)
+/// and the trusted proxies, and stores them in the request's extensions. Only TCP listeners served with
 /// `into_make_service_with_connect_info::<SocketAddr>()` are supported: without `ConnectInfo`
 /// (a Unix-socket listener, or no connect info) the request is refused with a 500 and an ERROR.
 ///
@@ -60,6 +60,17 @@ pub async fn client_address(
         return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let headers = request.headers();
+    let Ok(host) = request_host(
+        request.version(),
+        request.uri().scheme_str(),
+        request.uri().authority().map(http::uri::Authority::as_str),
+        headers
+            .get_all(http::header::HOST)
+            .iter()
+            .map(|value| value.to_str().ok()),
+    ) else {
+        return http::StatusCode::BAD_REQUEST.into_response();
+    };
     let address = trusted.client_address(
         peer,
         headers
@@ -74,16 +85,6 @@ pub async fn client_address(
                 .iter()
                 .map(|value| value.to_str().ok()),
         )
-    };
-    let host = match request_host(
-        request.uri().authority().map(http::uri::Authority::as_str),
-        headers
-            .get_all(http::header::HOST)
-            .iter()
-            .map(|value| value.to_str().ok()),
-    ) {
-        Ok(host) => host,
-        Err(MultipleHostHeaders) => return http::StatusCode::BAD_REQUEST.into_response(),
     };
     // The listener's scheme, never the URI's (an absolute-form request names any scheme).
     let origin = trusted.request_origin(

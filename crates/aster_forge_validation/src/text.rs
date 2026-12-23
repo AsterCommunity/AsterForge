@@ -44,8 +44,8 @@ const fn is_control(character: char) -> bool {
 }
 
 /// Unicode format characters (general category `Cf`), in `const`: invisible characters such as
-/// zero-width spaces, bidi controls and the soft hyphen. The ranges match `unicode-properties`
-/// 0.1.5, which the email parser uses, so every entry path rejects the same set.
+/// zero-width spaces, bidi controls and the soft hyphen. The email parser shares this table;
+/// tests check every scalar against `unicode-properties`.
 pub(crate) const fn is_format_char(character: char) -> bool {
     matches!(
         character,

@@ -274,6 +274,7 @@ async fn the_rejection_response_factory_receives_the_preset_builder() {
         &app,
         actix_test::TestRequest::get()
             .uri("/")
+            .insert_header(("host", "api.example"))
             .peer_addr("127.0.0.1:1".parse().unwrap())
             .to_request(),
     )
@@ -284,6 +285,7 @@ async fn the_rejection_response_factory_receives_the_preset_builder() {
         &app,
         actix_test::TestRequest::get()
             .uri("/")
+            .insert_header(("host", "api.example"))
             .peer_addr("127.0.0.1:1".parse().unwrap())
             .to_request(),
     )
@@ -440,6 +442,7 @@ async fn custom_rejection_response_preserves_product_envelope() {
 
     let first = actix_test::TestRequest::get()
         .uri("/")
+        .insert_header(("host", "api.example"))
         .peer_addr("127.0.0.1:12345".parse().unwrap())
         .to_request();
     assert_eq!(
@@ -451,6 +454,7 @@ async fn custom_rejection_response_preserves_product_envelope() {
         &app,
         actix_test::TestRequest::get()
             .uri("/")
+            .insert_header(("host", "api.example"))
             .peer_addr("127.0.0.1:12345".parse().unwrap())
             .to_request(),
     )
@@ -488,6 +492,7 @@ async fn the_limiter_keys_by_the_client_behind_a_trusted_proxy() {
 
     let client_a = actix_test::TestRequest::get()
         .uri("/")
+        .insert_header(("host", "api.example"))
         .peer_addr("10.0.0.5:12345".parse().unwrap())
         .insert_header(("X-Forwarded-For", "203.0.113.10"))
         .to_request();
@@ -499,6 +504,7 @@ async fn the_limiter_keys_by_the_client_behind_a_trusted_proxy() {
     // Same client IP again: rejected.
     let client_a_again = actix_test::TestRequest::get()
         .uri("/")
+        .insert_header(("host", "api.example"))
         .peer_addr("10.0.0.5:12345".parse().unwrap())
         .insert_header(("X-Forwarded-For", "203.0.113.10"))
         .to_request();
@@ -512,6 +518,7 @@ async fn the_limiter_keys_by_the_client_behind_a_trusted_proxy() {
     // Different client behind the same proxy: independent bucket.
     let client_b = actix_test::TestRequest::get()
         .uri("/")
+        .insert_header(("host", "api.example"))
         .peer_addr("10.0.0.5:54321".parse().unwrap())
         .insert_header(("X-Forwarded-For", "198.51.100.2"))
         .to_request();
@@ -575,6 +582,7 @@ async fn a_valid_trusted_proxy_list_from_config_keys_by_the_forwarded_client() {
     let request = |peer: &str, forwarded: &str| {
         actix_test::TestRequest::get()
             .uri("/")
+            .insert_header(("host", "api.example"))
             .peer_addr(peer.parse().unwrap())
             .insert_header(("X-Forwarded-For", forwarded))
             .to_request()

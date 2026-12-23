@@ -118,6 +118,14 @@ Integrate Forge in foundation order instead of treating it as a loose utility co
 
 Be more careful when integrating high-impact modules because they affect startup, shutdown, error handling, concurrency, test isolation, and data consistency. Prefer the final intended shape; do not retain compatibility facades that have no boundary value.
 
+## Pull Request Evidence
+
+Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) even when supplying the body from the CLI. Reviewers check the following evidence:
+
+- **Invariant changes** (such as write cancellation, dependency validation or visibility): show the full before/after matrix across operations, outcomes and relevant backends or interleavings. Include unchanged paths. For each applicable cell, name the mutation and the test assertion that failed for that reason; explain any inapplicable cells.
+- **Adoption claims:** under "Adoption cost (#691)", list every affected product call site as `repo:path:line` and the adaptation it needs, in addition to the API counts below. For a product with no callers, give the revision and search scope checked. Distinguish that from a product not checked.
+- **New mechanisms:** include a design section or link directly to the design in rustdoc. For concurrency-sensitive changes, still put the design in the PR as required by [Designing Mechanisms and Missing Primitives](#designing-mechanisms-and-missing-primitives).
+
 ## Documentation Synchronization
 
 Adding or changing a public API normally requires documentation updates. Each crate document should retain the following structure:
