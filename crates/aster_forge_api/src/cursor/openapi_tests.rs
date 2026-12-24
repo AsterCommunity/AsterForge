@@ -113,8 +113,8 @@ fn next_cursor_is_the_cursor_or_null_everywhere() {
     );
 }
 
-/// The page's description is one API-facing sentence in every composed page, so a product's
-/// generated clients get no store-internal text.
+/// The page's description is the API-facing contract in every composed page: the cursor is not an
+/// authorization boundary, with no store-internal text.
 #[test]
 fn every_page_schema_has_the_api_description() {
     let document = document();
@@ -126,7 +126,10 @@ fn every_page_schema_has_the_api_description() {
     assert_eq!(pages.len(), 2, "{:?}", schemas.keys().collect::<Vec<_>>());
     for (name, schema) in pages {
         assert_eq!(
-            schema["description"], "One page of a cursor listing.",
+            schema["description"],
+            "One page of a cursor listing. Cursor positions are client-supplied and are not an\n\
+             authorization boundary: apply tenant and permission filtering in the store query on every\n\
+             page.",
             "{name}"
         );
     }
