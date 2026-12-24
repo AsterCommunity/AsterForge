@@ -57,8 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tools/forge-release
-      # A version bump's pins sync in this checkout only, as in Rust CI.
-      - uses: ./.github/actions/sync-forge-dependencies
+      # Pins and lock entries are committed with the version change; never sync them here.
       - run: cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- check
   reviewed-plan:
     runs-on: ubuntu-latest

@@ -9,7 +9,7 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
-| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job；2026-12-06：回写第 3 阶段（#266、#267）：隐式的 `feature-builds` 测试集在每个 PR 上检查各 crate 关闭默认 feature、以及每个 feature 单独开启时能否编译；全量验证改由 crate 测试运行这些配置的测试，不再整个 workspace 跑一次 `cargo hack`；覆盖率的 feature 列表取自不需要服务、在 Linux 上运行测试的测试集；2026-12-07：第 2 阶段完成：`aster_forge_db` 最后三个容器测试 target（`credentialed_databases`、`forge_store_backends`、`transaction_backends`）声明为 `services` 测试集，守卫的 `UNCOVERED` 清单清空；所有阶段完成；2026-12-11（#678）：通用检查也在 MSRV 上用全部兼容 feature 跑文档测试，MSRV 上的每个文档测试步骤都检查 `compile_fail,` 后写的错误码（rustdoc 只在 nightly 构建中检查：`scripts/ci/rustdoc-error-codes.sh` 用指名该 crate 的 `RUSTC_BOOTSTRAP` 运行 rustdoc，Windows 除外） |
+| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job；2026-12-06：回写第 3 阶段（#266、#267）：隐式的 `feature-builds` 测试集在每个 PR 上检查各 crate 关闭默认 feature、以及每个 feature 单独开启时能否编译；全量验证改由 crate 测试运行这些配置的测试，不再整个 workspace 跑一次 `cargo hack`；覆盖率的 feature 列表取自不需要服务、在 Linux 上运行测试的测试集；2026-12-07：第 2 阶段完成：`aster_forge_db` 最后三个容器测试 target（`credentialed_databases`、`forge_store_backends`、`transaction_backends`）声明为 `services` 测试集，守卫的 `UNCOVERED` 清单清空；所有阶段完成；2026-12-11（#678）：通用检查也在 MSRV 上用全部兼容 feature 跑文档测试，MSRV 上的每个文档测试步骤都检查 `compile_fail,` 后写的错误码（rustdoc 只在 nightly 构建中检查：`scripts/ci/rustdoc-error-codes.sh` 用指名该 crate 的 `RUSTC_BOOTSTRAP` 运行 rustdoc，Windows 除外）；2026-12-24：隐式 `feature-tests` 在常规 CI 与全量验证都运行，移除只编译的 `feature-builds` 与 `--full` |
 
 ## 摘要
 
@@ -86,7 +86,7 @@ services = ["postgres", "mysql"]
 
 **在 MSRV 上运行文档测试时检查 `compile_fail` 的错误码**（#678）。正式版的 rustdoc（stable 或 MSRV）不检查 `compile_fail,` 后面写的错误码（`E0451`、`E0624` 等），只有 nightly 构建才检查；正式版对 `compile_fail` 文档测试只要编译出错就算通过，拼写错误、路径挪走也算。在 crate 的 MSRV 上跑文档测试时，运行脚本把 `scripts/ci/rustdoc-error-codes.sh` 作为 `RUSTDOC` 交给 cargo，它用指名被测 crate 的 `RUSTC_BOOTSTRAP` 运行 rustdoc，于是钉住的工具链就会检查错误码。不把它设在 cargo 命令上，因为关注 `RUSTC_BOOTSTRAP` 的构建脚本会让所有依赖重新编译。只在 MSRV 上检查，因为错误码会随版本变化（1.94 把找不到类型的 `E0412` 并进了 `E0425`）：文档测试的错误码只随 MSRV 升级而改，不随新的 stable 而改。其他工具链上的文档测试步骤，以及 Windows 上的（没有运行包装脚本的 `sh`），不检查错误码。
 
-**有 feature 的 crate 还会运行隐式的 `feature-builds` 测试集**（#266）：分别在关闭默认 feature、以及每个 feature 单独开启时执行 `cargo check --all-targets`，即 `cargo hack --each-feature` 构建的那些配置。如果某个配置开启的 feature 与默认构建或前面某个配置相同，就跳过；同时开启同一 `exclusive-features` 组里两个成员的配置也跳过。某个配置失败后其余配置照常检查，最后列出所有失败的配置。全量验证把这些配置连同全部兼容 feature 一起作为测试运行（`feature-tests`，#267）。
+**有 feature 的 crate 还会运行隐式的 `feature-tests` 测试集**（#266、#267）：测试关闭默认 feature、每个 feature 单独开启（即 `cargo hack --each-feature` 构建的那些配置）以及全部兼容 feature 在一起的配置；每条配置执行 `cargo test --all-targets --no-fail-fast`，要求每个被开启 feature 构建出的 gated target 至少跑一个测试。如果某个配置开启的 feature 与默认构建或前面某个配置相同，就跳过；同时开启同一 `exclusive-features` 组里两个成员的配置也跳过。某个配置失败后其余配置照常运行，最后列出所有失败的配置。2026-12-24 起常规 PR/push CI 与全量验证都运行它，原来的只编译 `feature-builds` 集合已移除。
 
 ### 2. 一个脚本生成矩阵并执行
 
@@ -121,7 +121,7 @@ services = ["postgres", "mysql"]
 1. **格式、执行脚本和守卫**：每个 crate 的测试计划**完整复现现有的覆盖**（新旧两边的命令清单逐条对照，不允许变少）；删掉 `rust-crate.yml` 中的条件步骤、能用字段表达的专用 workflow 和 feature 脚本；`changed-crates.py` 的 `has_*` 输出随之删除。需要特殊步骤的（Miri、fuzz、cloud-files 的 Swift、panic 的平台测试）先作为 `script` 测试集登记。
 2. **数据库容器测试**（#171）：改为 `services` 测试集；#171 中单独的发现脚本不再需要。
 3. **`rust-full.yml` 和覆盖率**：定时的全量验证读取同一份测试计划，`exclusive-features` 取代 `--exclude aster_forge_auth`，覆盖率的 feature 列表由脚本计算。
-   - 全量验证用 `feature-tests` 运行每个 crate 的测试集（`crate-test-plan.py --list --full`），取代整个 workspace 的 `cargo hack` feature 矩阵（它在第一个失败的 crate 处就停下，#267）及其 `--exclude aster_forge_auth`，也取代与通用检查重复的 MSRV、Clippy 和 rustdoc 步骤。
+   - 2026-12-24 修订：`feature-tests` 已进入常规 PR/push CI（`crate-test-plan.py --list --packages`），不再有 `--full` / `feature-builds`；全量验证仍运行每个 crate 的全部测试集。它取代整个 workspace 的 `cargo hack` feature 矩阵（它在第一个失败的 crate 处就停下，#267）及其 `--exclude aster_forge_auth`，也取代与通用检查重复的 MSRV、Clippy 和 rustdoc 步骤。
    - 覆盖率开启所有“在 Linux 上运行测试且不需要服务”的测试集用到的 feature，去掉互斥组排除的那些（`--coverage-features`）；需要服务容器的测试只在 crate 测试里运行。
 
 **时机**：在 RFC 0001 第 2 阶段之前或同时完成。RFC 0001 第 2、3 阶段会把容器测试搬进各领域 crate；有了测试计划，搬过去的测试只需要在自己的 `Cargo.toml` 里声明，不用再改 workflow。

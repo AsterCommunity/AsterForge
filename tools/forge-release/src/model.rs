@@ -113,11 +113,22 @@ pub struct ReleasePlan {
     pub publish_order: Vec<CrateVersion>,
 }
 
+/// The current `release-plan.json` format: anchored to the master commit it was prepared from.
+pub const RELEASE_FORMAT_VERSION: u32 = 2;
+
+/// Whether `value` is a full 40-character hexadecimal Git commit id.
+#[must_use]
+pub fn is_commit_sha(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// The committed description that authorizes one release batch.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseManifest {
     pub format_version: u32,
+    /// Master commit `prepare` ran on; regenerating after any master commit gives a new plan.
+    pub base_commit: String,
     pub plan: ReleasePlan,
 }
 

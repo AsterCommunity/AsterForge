@@ -10,7 +10,8 @@ fails/cancels, or a selected suite is unexpectedly skipped.
 `scripts/ci/changed-crates.py` uses Git changes and `cargo metadata --no-deps` to
 select changed workspace members and their transitive reverse dependencies,
 including optional, development, build and target-specific dependencies. PRs
-use the merge base; pushes compare the exact before/after commits. Renames check
+diff from the merge base; pushes diff from the last master commit whose Rust CI
+succeeded (`git merge-base --is-ancestor`), falling back to every crate. Renames check
 both owners. Shared manifests/lockfile/toolchains, Cargo settings and Rust
 workflows conservatively select every crate. A script a crate test plan names
 (`script = …`) selects the crates that name it, and the remaining feature-test
@@ -25,7 +26,7 @@ three-platform filesystem sets, and publication cannot rely only on package/arch
 | --- | --- |
 | `rust-crate-tests.yml` | The crate test plans (see below): one `Crate tests / <package>/<os>[/<toolchain>]` job per selected crate, OS and toolchain, with one step per set, including every crate's implicit `generic` set |
 | `template.yml` | Generated service checked against this checkout via a local Git-dependency patch (the template is not a workspace crate, so it keeps its own workflow) |
-| `rust-full.yml` | Weekly/manual: every crate's test sets on every OS they declare, with `feature-tests` (tests per feature configuration) in place of `feature-builds`; workspace coverage over the features the plans test; format and lint attribute checks; on master, a tracking issue while it fails and a release gate (see Release automation) |
+| `rust-full.yml` | Weekly/manual: every crate's test sets on every OS they declare (the same `feature-tests` as regular CI); workspace coverage over the features the plans test; format and lint attribute checks; on master, a tracking issue while it fails. Not a release gate (see Release automation) |
 
 A crate's sets run when the crate is selected: the filesystem contracts of
 panic, utils, tasks, test and audit run on Linux, macOS and Windows when that
@@ -57,16 +58,17 @@ does not check it; only a nightly build does. So the runner sets `RUSTDOC` to
 naming the crate (outside Windows). Only the pinned MSRV checks, because codes
 move between releases. Locally, `--run <crate> generic` does the same; a plain
 `cargo test --doc` does not check the codes. A crate
-with features also runs the implicit `feature-builds` set in the same job (#266):
-`cargo check --all-targets` with `--no-default-features` and with each feature on
-its own (`--no-default-features --features <f>`), the configurations
-`cargo hack --each-feature` builds. A configuration that enables what the default
+with features also runs the implicit `feature-tests` set in the same job (#266):
+`cargo test --all-targets --no-fail-fast` with `--no-default-features`, with each
+feature on its own (`--no-default-features --features <f>`) and with every
+compatible feature together — the configurations `cargo hack --each-feature`
+builds, plus the combined build. A configuration that enables what the default
 build or an earlier configuration enables is skipped, and so is one that enables
-two members of an `exclusive-features` group. The set checks every configuration
-even after one fails, then fails listing the failing ones, also in the job
-summary. Full Validation (`--list --full`) runs `feature-tests` instead: the same
-configurations, plus every compatible feature together, with `cargo test
---no-fail-fast` (#267). Anything else is a declared set:
+two members of an `exclusive-features` group. The set tests every configuration
+even after one fails, requires a test in each gated target the configuration
+builds, then fails listing the failing ones, also in the job summary (#267). It
+runs in every CI run that selects the crate (PR, push and Full Validation).
+Anything else is a declared set:
 
 ```toml
 [package.metadata.aster-forge]
@@ -84,7 +86,7 @@ checks = ["test"]
 
 | Field | Meaning | Default |
 | --- | --- | --- |
-| `name` | Unique within the crate; the set's step name in its job. `generic`, `feature-builds` and `feature-tests` are reserved | required |
+| `name` | Unique within the crate; the set's step name in its job. `generic` and `feature-tests` are reserved | required |
 | `features`, `no-default-features`, `all-features` | Feature selection; `all-features` respects `exclusive-features` | default features |
 | `tests` | Run only these test targets; `lib` means the library's unit tests. Each listed target must run at least one test; without `tests`, so must each feature-gated test target the set's features build (the generic set included), and a `test-args` filter must select at least one test | all targets |
 | `test-args` | Arguments after `--` for the test run, e.g. `["--ignored"]` | none |
@@ -104,7 +106,7 @@ checks = ["test"]
 
 ```sh
 uv run scripts/ci/crate-test-plan.py --check                      # the guard (Rust CI's quality job)
-uv run scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix (--full: Full Validation's)
+uv run scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix
 uv run scripts/ci/crate-test-plan.py --run <crate> [<set>...]     # run sets locally (default: generic + this OS)
 uv run scripts/ci/crate-test-plan.py --run <crate> <set> --dry-run
 uv run scripts/ci/crate-test-plan.py --run-batch '<json pairs>' --dry-run  # what a batched job runs
@@ -218,31 +220,39 @@ dependency group `dev` (installed by default) holds `pytest` and `ruff`.
 ## Release automation
 
 The standalone tool and workflow contract is documented in
-[tools/forge-release/README.md](../tools/forge-release/README.md). Each manually
-changed, unpublished member version is release intent. Dependency pins sync
-without bumping downstream package versions; affected consumers still undergo
-normal Rust CI.
+[tools/forge-release/README.md](../tools/forge-release/README.md).
 
-Cargo validation jobs use the local sync-forge-dependencies composite action
-before dependency resolution. Its sync --locked mode normalizes only existing
-local package version identities, then validates the committed lock using Cargo
---locked. Missing third-party entries remain failures. These edits exist only
-in the runner checkout.
-The release bot records the corresponding changes in a separate reviewable PR.
+Each manually changed, unpublished `package.version` is release intent;
+affected consumers still undergo normal Rust CI.
+`prepare --auto` computes the plan (changed crates, impact lists and the
+dependency-first publish order) and writes `release-plan.json` format 2 anchored
+to `base_commit`, the master commit it ran on. The Prepare workflow runs on the
+Rust CI completion for master and opens or updates the `automation/forge-release`
+PR carrying that plan, the synced pins/lockfile and stamped schema snapshots.
+The source check skips preparing on a merged release PR's own commit; any later
+master commit while unpublished versions remain produces a new plan (new
+`base_commit`) and a fresh release PR. The PR is both the audit record and the
+authorization: 47 reviews and merges it.
+
+Cargo validation jobs in Rust CI use the local sync-forge-dependencies composite
+action before dependency resolution. Its sync --locked mode normalizes only
+existing local package version identities in the runner checkout, then validates
+the committed lock using Cargo --locked; missing third-party entries remain
+failures. Forge Release Checks' `release-graph` job does not sync: it runs
+`forge-release check` on the committed tree, so a version-bump PR must commit the
+dependency-only pin edits and Cargo.lock (run `forge-release sync` locally). That
+check fails on an inconsistent pin or lock entry and on a dependency cycle among
+publishable crates, counting dev and build edges as versioned, because no release
+could publish both crates of a cycle together. Forge Release Checks also
+validates the tool on Linux/macOS/Windows and verifies a changed release plan
+against normalized package archives on every pull request that changes a
+manifest, `Cargo.lock` or the tool.
+
 Prepare Forge release PR and Publish Forge release plan share the `forge-release`
 concurrency group and queue in order, so they subscribe only to completions on
 `master` (`workflow_run.branches`), and Publish's gate job is skipped, without a
 runner, unless that completion succeeded. Pull request CI therefore never queues
 release runs ahead of the one a master merge needs.
-Forge Release Checks validates the tool on Linux/macOS/Windows and verifies a
-changed release plan against normalized package archives. Its `release-graph`
-job syncs the pins as Rust CI does, then runs `forge-release check`. That
-check fails on a dependency cycle among publishable crates, counting dev and
-build edges as versioned, because no release could publish both crates of a
-cycle together. The job runs on every pull request that changes a manifest,
-`Cargo.lock` or the tool. Publication requires
-both Rust CI and Forge Release Checks to succeed for the exact merge SHA, plus
-a same-repository, merged automation/forge-release PR that changes the plan.
 
 Pin every remote `uses:` in `forge-release.yml` to a full commit SHA and
 record the upstream tag beside it (`# v…`). When updating a pin, check
@@ -265,46 +275,47 @@ another commit fails the run and is never moved. The schema snapshots'
 `(released)` stamps prepared in the release PR remain the mechanical guard for
 released migration entries; the tag marks the release itself.
 
-Publication also requires a green Rust Full Validation (#268). Before credentials
-are requested, the `Require a green Rust Full Validation` job of
-forge-release.yml (`contents: read`, `actions: read`) passes the `rust-full.yml`
-runs on master from the API to `scripts/ci/check-full-validation.py gate`, which
-takes the most recent completed run and allows the release only when:
+Publication requires a same-repository, merged `automation/forge-release` PR
+that changes `release-plan.json`, and both Rust CI and Forge Release Checks to
+succeed for the exact release merge SHA. There is no Full Validation gate. Before
+credentials are requested the publish job requires the plan to be format 2 with a
+40-character `base_commit`, then runs `validate` (it checks that `base_commit` is
+an ancestor of the release commit and that the plan equals the workspace
+recomputation) and `publish --dry-run` over the normalized archives. A transient
+failure (registry throttling, partial upload) is retried by rerunning the
+publishing workflow with the same release SHA; already-published versions are
+skipped. A code or test failure is fixed on master: the next Prepare run opens a
+fresh release PR anchored to the new master commit, giving a new release SHA
+without bumping any version again. The publish workflow also rejects a format-1
+plan before the release commit's own tool can run, so an earlier release commit
+cannot publish after the format change.
 
-| Most recent completed run on master | Changes since its commit | Result |
-| --- | --- | --- |
-| none | | blocked |
-| `failure`, `cancelled`, `timed_out` or any other conclusion | | blocked, with the run link |
-| `success` on the release commit | | allowed |
-| `success` on an ancestor of the release commit | none to a release input | allowed |
-| `success` on an ancestor of the release commit | a release input | blocked, listing the changed inputs |
-| `success` on a commit that is not the release commit or an ancestor | | blocked |
-
-Release inputs are what `cargo package` reads for the crates in the plan's
-`publish_order` (what forge-release uploads): every file whose nearest
-`Cargo.toml` directory is a released crate's (a subdirectory with its own
-`Cargo.toml`, such as a fuzz crate, is not part of it), a `readme` or
-`license-file` outside that directory, and the root `Cargo.toml` and
-`Cargo.lock`. Released directories come from `cargo metadata --no-deps` at the
-release commit; nested package boundaries are read from both trees, so adding or
-removing a `Cargo.toml` inside a released crate counts. A rename counts at both
-paths. A release PR that changes
-only `release-plan.json` therefore keeps an earlier green run valid; one that
-also syncs pins or the lockfile needs a run on the release commit. A blocked
-release skips publish: dispatch `rust-full.yml` on master, then, once it passes,
-rerun Publish Forge release plan with the release SHA.
-
-A red Full Validation is tracked in one issue. The last job of `rust-full.yml`,
-`Track master failures` (`if: always()`, on master only, the only job with
-`issues: write`), runs `check-full-validation.py track`: a failed run opens the
-issue "Rust Full Validation is failing on master" with the `CI: Failure` label,
-or comments on it (reopening it when closed), with the run link and its failed
-jobs; a passing run comments and closes it; a cancelled run changes nothing.
-The issue is found by its label and its marker or title, and the oldest one is
+A red Full Validation is tracked in one issue; it no longer blocks releases. The
+last job of `rust-full.yml`, `Track master failures` (`if: always()`, on master
+only, the only job with `issues: write`), runs `check-full-validation.py track`:
+a failed run opens the issue "Rust Full Validation is failing on master" with the
+`CI: Failure` label, or comments on it (reopening it when closed), with the run
+link and its failed jobs; a passing run comments and closes it; a run with no
+real failure (cancelled or skipped) leaves it unchanged. A run that mixes a real
+failure with a cancelled job is a failure: the tracker reads the job conclusions
+instead of the rollup `needs` result, which GitHub reports as `abandoned`. The
+issue is found by its label and its marker or title, and the oldest one is
 reused, so every run updates the same issue. Each comment carries the run
 attempt's marker, so rerunning the job never repeats it. Keep the label: without
 it the next failure opens a new issue. The issue carries no aster-automation
 incident marker, so CI Diagnostics leaves it alone.
+
+GitHub can conclude a job `cancelled` before any runner or step executes when a
+hosted runner is not acquired ("The job was not acquired by Runner of type hosted
+even after multiple attempts"). That is infrastructure, not a code failure, but
+it fails the workflow and therefore blocks required checks and the release gate.
+`ci-retry.yml` listens to failed or cancelled `workflow_run` completions on
+master for Rust CI, Forge Release Checks and Rust Full Validation and runs
+`scripts/ci/retry-infra-cancellations.py`. Only when the run is for the current
+master commit, no non-rollup job failed, at least one job is a runner-allocation
+cancellation (cancelled, no runner, no steps, and the check-run annotation names
+the runner), and the run attempt is below 3, it re-runs the failed jobs of that
+same run; real failures are never retried.
 
 After a successful publish, the adoption job runs aster-automation's
 forge-adoption-issues mode on the release commit. Each repository listed in
