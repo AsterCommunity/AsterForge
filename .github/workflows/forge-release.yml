@@ -116,14 +116,13 @@ jobs:
           HAS_PRIVATE_KEY: ${{ secrets.ASTER_PACKAGE_PUBLISHER_PRIVATE_KEY != '' }}
         run: |
           test -n "$APP_ID" && test "$HAS_PRIVATE_KEY" = true || { echo 'Grant this repository access to ASTER_PACKAGE_PUBLISHER_APP_ID (Variable or Secret) and ASTER_PACKAGE_PUBLISHER_PRIVATE_KEY (Secret).'; exit 1; }
+      # Inherit the installation's permissions, as Prepare does: the repository-scoped,
+      # contents-only token was rejected by POST /git/refs (403 Resource not accessible).
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:
           app-id: ${{ vars.ASTER_PACKAGE_PUBLISHER_APP_ID || secrets.ASTER_PACKAGE_PUBLISHER_APP_ID }}
           private-key: ${{ secrets.ASTER_PACKAGE_PUBLISHER_PRIVATE_KEY }}
-          owner: AsterCommunity
-          repositories: AsterForge
-          permission-contents: write
       - name: Tag each published crate at the release commit
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
