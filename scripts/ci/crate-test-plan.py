@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -100,6 +101,14 @@ MAX_SETS_PER_JOB = 20
 # run's jobs on such an OS collapse into one batched job per toolchain, so one CI run takes one slot
 # instead of one per crate; the batched job runs every (package, set) pair in one target/.
 BATCHED_OS = ("macos",)
+CACHE_JOBS = {
+    "aster_forge_auth/linux",
+    "aster_forge_auth/linux/msrv",
+    "aster_forge_auth/windows/msrv",
+    "aster_forge_cloud_files_core/linux/nightly-2026-04-12",
+    "aster_forge_db/linux/part-1",
+    "aster_forge_db_migration/linux/part-1",
+}
 
 # Feature-gated targets that no set runs yet. Each entry names the phase or issue adding its set;
 # an entry whose target is covered (or gone) fails the guard, so this list only shrinks.
@@ -370,7 +379,7 @@ def toolchain(package: dict, plan: dict) -> str:
 
 
 def matrix(packages: list[dict], root: Path) -> list[dict]:
-    """One CI job per package x OS x toolchain, running its sets in order as separate steps.
+    """Group sets in declaration order by package, OS and toolchain before splitting.
 
     `msrv` is the extra toolchain the generic set's MSRV check needs; `services` is the union of
     the sets' services (only Linux sets may have any). The implicit `feature-tests` set follows
@@ -418,7 +427,13 @@ def split(job: dict) -> list[dict]:
     sets = job["sets"]
     if len(sets) <= MAX_SETS_PER_JOB:
         return [job]
-    chunks = [sets[start : start + MAX_SETS_PER_JOB] for start in range(0, len(sets), MAX_SETS_PER_JOB)]
+    if sets[:2] == [GENERIC, FEATURE_TESTS]:
+        count = math.ceil(len(sets) / MAX_SETS_PER_JOB)
+        remaining_parts = count - 1
+        width = math.ceil((len(sets) - 2) / remaining_parts)
+        chunks = [sets[:2], *(sets[start : start + width] for start in range(2, len(sets), width))]
+    else:
+        chunks = [sets[start : start + MAX_SETS_PER_JOB] for start in range(0, len(sets), MAX_SETS_PER_JOB)]
     return [
         {**job, "name": f"{job['name']}/part-{index}", "sets": chunk, "msrv": job["msrv"] if GENERIC in chunk else ""}
         for index, chunk in enumerate(chunks, start=1)
@@ -426,16 +441,15 @@ def split(job: dict) -> list[dict]:
 
 
 def batched(jobs: list[dict]) -> list[dict]:
-    """Collapse the jobs on a BATCHED_OS into one job per (OS, toolchain).
-
-    A batched job has no `package` or `sets`; its `batch` lists the (package, set) pairs in the
-    order the per-package jobs ran them. Every other job gets an empty `batch`.
-    """
+    """Batch scarce runners by toolchain and oversized parts in place, never running a set twice."""
     result: list[dict] = []
     groups: dict[tuple, list[dict]] = {}
     for job in jobs:
         if job["os"] in BATCHED_OS:
             groups.setdefault((job["os"], job["toolchain"]), []).append(job)
+        elif len(job["sets"]) > MAX_SETS_PER_JOB:
+            batch = [{"package": job["package"], "set": name} for name in job["sets"]]
+            result.append({**job, "sets": [], "batch": batch})
         else:
             result.append({**job, "batch": []})
     for (os_name, tc), members in groups.items():
@@ -786,7 +800,10 @@ def main(argv: list[str] | None = None) -> int:
     if unknown := sorted(set(args.packages or []) - set(by_name)):
         parser.error(f"not workspace members: {', '.join(unknown)}")
     selected = [by_name[n] for n in args.packages] if args.packages is not None else packages
-    print(json.dumps(batched(matrix(selected, root)), separators=(",", ":")))
+    jobs = batched(matrix(selected, root))
+    for job in jobs:
+        job["cache"] = job["name"] in CACHE_JOBS
+    print(json.dumps(jobs, separators=(",", ":")))
     return 0
 
 

@@ -1,8 +1,8 @@
 //! Email validation and normalization.
 //!
-//! [`NormalizedEmail`](crate::email::NormalizedEmail) is the one canonical form of an address.
+//! [`crate::email::NormalizedEmail`] is the one canonical form of an address.
 //! Accounts store it, lookups, cooldowns and login backoff key on it, and ownership is decided
-//! by it. [`validate_email`](crate::email::validate_email) only checks the structure of an
+//! by it. [`crate::email::validate_email`] only checks the structure of an
 //! already normalized value. The specification and its example table are frozen in
 //! AsterForge#157; the tests in this crate are driven from that table.
 //!
@@ -15,7 +15,7 @@
 //! it is a persistence-contract change: assess and migrate stored addresses before adopting it,
 //! never a silent dependency upgrade.
 //!
-//! The allow and block lists of addresses and domains are [`policy`](crate::email::policy).
+//! The allow and block lists of addresses and domains are [`crate::email::policy`].
 
 /// Email allow/block list normalization and matching helpers.
 pub mod policy;

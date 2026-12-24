@@ -4,14 +4,6 @@ on:
   workflow_call:
   workflow_dispatch:
 
-# Called from Rust CI and Full validation, where github.workflow and github.ref
-# are the caller's. The key matches the caller's own concurrency (one run per
-# ref, newer supersedes older), so a superseded caller run and its template run
-# are cancelled together; the older commit's gate is no longer needed.
-concurrency:
-  group: template-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 

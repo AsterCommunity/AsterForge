@@ -2,7 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
-const {trustedReleasePr,checksPassed,releasePr,gate} = require('./forge-release.cjs');
+const {trustedReleasePr,checksPassed,releasePr,pendingRelease,gate} = require('./forge-release.cjs');
 
 const workflow = name => readFileSync(join(__dirname, '..', 'workflows', name), 'utf8');
 
@@ -157,6 +157,53 @@ const {releaseTags, tagRelease} = require('./forge-release.cjs');
 function planOf(order) {
   return {format_version: 2, base_commit: 'a'.repeat(40), plan: {changed: order, runtime_or_build_impact: order, dev_only_impact: [], publish_order: order}};
 }
+
+function pendingHarness({latest = sha, statuses = [200, 404], source, plan, ...options} = {}) {
+  const harness = gateHarness({...options, source: {event: 'push', name: 'Rust CI', ...source}});
+  harness.master = 'c'.repeat(40);
+  const manifest = plan ?? planOf([{name: 'first', version: '1.0.0'}, {name: 'second', version: '2.0.0'}]);
+  harness.github.rest.repos.listCommits = async query => {
+    assert.deepEqual(query, {...repo, sha: harness.master, path: 'release-plan.json', per_page: 1});
+    return {data: [{sha: latest}]};
+  };
+  harness.github.rest.repos.getContent = async query => {
+    assert.deepEqual(query, {...repo, ref: sha, path: 'release-plan.json'});
+    return {data: {content: Buffer.from(JSON.stringify(manifest)).toString('base64')}};
+  };
+  harness.urls = [];
+  harness.request = async url => {
+    harness.urls.push(url);
+    return {status: statuses.shift()};
+  };
+  return harness;
+}
+
+test('only the current reviewed plan with unpublished versions qualifies for older push retries', async () => {
+  for (const name of ['Rust CI', 'Forge Release Checks']) {
+    const harness = pendingHarness({source: {name}});
+    assert.equal(await pendingRelease(harness), sha);
+    assert.deepEqual(harness.urls, ['https://crates.io/api/v1/crates/first/1.0.0', 'https://crates.io/api/v1/crates/second/2.0.0']);
+    assert.deepEqual(harness.dispatches, []);
+  }
+  assert.equal(await pendingRelease(pendingHarness({statuses: [200, 200]})), '');
+  await assert.rejects(pendingRelease(pendingHarness({statuses: [503]})), /Registry lookup.*503/);
+});
+
+test('untrusted, superseded or unanchored releases cannot request a retry', async () => {
+  for (const options of [
+    {source: {event: 'pull_request'}}, {source: {name: 'Rust Full Validation'}},
+    {source: {head_repository: {full_name: 'fork/forge'}}}, {source: {head_branch: 'other'}},
+    {latest: 'b'.repeat(40)}, {pr: null}, {pr: {...good, merged_at: null}},
+    {pr: {...good, merge_commit_sha: 'b'.repeat(40)}}, {files: []},
+    {files: [{filename: 'release-plan.json', status: 'removed'}]},
+    {plan: {format_version: 1}}, {plan: {format_version: 2, base_commit: 'short'}},
+  ]) {
+    const harness = pendingHarness(options);
+    assert.equal(await pendingRelease(harness), '');
+    assert.deepEqual(harness.urls, []);
+    assert.deepEqual(harness.dispatches, []);
+  }
+});
 
 test('release tags follow crate_name/version in publish order', () => {
   const plan = planOf([{name: 'aster_forge_db', version: '0.1.0-beta.1'}, {name: 'aster_forge_audit', version: '0.1.0-beta.1'}]);

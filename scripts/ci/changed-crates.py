@@ -73,6 +73,8 @@ def affected_packages(changed_paths: list[str], metadata: dict) -> set[str]:
     if any(
         path in GLOBAL_PATHS
         or path.startswith(".cargo/")
+        or path.startswith(".github/actions/sync-forge-dependencies/")
+        or path.startswith("tools/forge-release/")
         or (path.startswith(".github/workflows/") and Path(path).name in RUST_WORKFLOWS)
         or path.startswith("scripts/ci/")
         for path in changed_paths

@@ -1,8 +1,26 @@
 name: Sync Forge workspace dependencies
 # Version-only changes must reach API compatibility tests instead of failing on a stale pin.
 description: Normalize local dependency pins and Cargo.lock in the runner checkout only
+inputs:
+  share:
+    description: Publish the normalized inputs for the crate matrix
+    default: 'false'
+outputs:
+  snapshot:
+    description: Identity of the synchronized checkout, including an optional patch digest
+    value: ${{ steps.snapshot.outputs.id }}
 runs:
   using: composite
   steps:
     - shell: bash
       run: cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- sync --locked
+    - id: snapshot
+      if: inputs.share == 'true'
+      shell: bash
+      run: uv run --locked scripts/ci/dependency_snapshot.py --save
+    - if: inputs.share == 'true' && !endsWith(steps.snapshot.outputs.id, '-clean')
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: forge-sync-${{ steps.snapshot.outputs.id }}
+        path: ${{ runner.temp }}/forge-sync/dependencies.patch
+        if-no-files-found: error

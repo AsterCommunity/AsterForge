@@ -97,7 +97,7 @@ Fields:
   - with `test-args` and without `tests`, the run as a whole: the name filter must select at least one test.
 
   So a file compiled empty by a file-level `cfg`, or a name filter that matches only the library, can't leave CI green (from #171 and the review of #200). Targets that aren't feature-gated may run zero tests: examples, benches, and a library without unit tests are legitimate. The check runs at execution time, not in the guard. The guard reads metadata only, and requiring `tests` on every set would drop `--all-targets` and shrink coverage. Passed tests are counted per target source file from cargo's `Running <src>` lines, after stripping the ANSI color that `CARGO_TERM_COLOR=always` adds.
-- A single generic `rust-crate-tests.yml` runs the matrix, with job names `<package>/<os>`. A job runs its sets as sequential steps in one shared `target/`; a failing set doesn't stop the later ones, and the job fails at the end if any set failed. `check-results.py` and the CI gate register only this one entry.
+- A single generic `rust-crate-tests.yml` runs the matrix. Groups exceeding 20 sets retain their previous number of parts (ceil(set count / 20)); only the first part's partition changes. It runs `generic` and `feature-tests`; remaining parts run the declared sets in order. A part over the workflow's 20 individual steps uses `--run-batch` instead. Each part shares one `target/`, continues after a failed set and fails if any set fails. `check-results.py` and the CI gate register only this one entry.
 
 ### 3. A metadata-only guard
 
@@ -131,5 +131,5 @@ The guard compares `cargo metadata` with the plans. It parses no YAML, bash or R
 ## Open questions
 
 1. **Can `isolated` become fully generic?** The existing http/crypto and auth consumer scripts also check that certain crates are absent from the dependency tree. Phase 1 keeps them as `script` sets; a later field such as `forbid-deps` may replace them.
-2. ~~**Matrix size.**~~ **Resolved (2026-12-03):** one job per set took a full run from 54 to 134 jobs, and macOS and Windows queue behind the organization's concurrency limits. Instead, one job runs per package × OS × toolchain, with the sets as sequential steps and no command dropped. There is no `os-full`; PR coverage stays the same. Hosted macOS runners allow only 5 concurrent jobs per account, so several PRs still queued; macOS jobs are therefore merged into one batched job per toolchain (`batch/macos/msrv`) that runs every (package, set) pair in turn. A run takes one slot, with the same coverage.
+2. ~~**Matrix size.**~~ **Resolved (2026-12-03):** one job per set took a full run from 54 to 134 jobs. The matrix groups by package × OS × toolchain without dropping any command. There is no `os-full`; PR coverage stays the same. On macOS each selected toolchain uses one batched job, so stable and MSRV together can occupy two slots.
 3. **Field names.** The names above are a proposal. Phase 1 may adjust them, and any change is written back to this RFC.

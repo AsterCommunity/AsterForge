@@ -64,6 +64,8 @@ class TestSelection:
             "pyproject.toml",
             "uv.lock",
             ".github/workflows/rust-crate-tests.yml",
+            ".github/actions/sync-forge-dependencies/action.yml",
+            "tools/forge-release/src/lockfile.rs",
         ]:
             with subtests.test(path=path):
                 assert ci.affected_packages([path], self.metadata) == set(self.metadata["workspace_members"])

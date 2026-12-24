@@ -1,7 +1,7 @@
 //! Case-insensitive usernames: one parser, a product-chosen policy, and a
 //! canonical key.
 //!
-//! A [`Username`](crate::identity::username::Username) exists only through
+//! A [`crate::identity::username::Username`] exists only through
 //! [`UsernamePolicy::parse`](crate::identity::username::UsernamePolicy::parse) (or the
 //! derivation helpers built on it) and holds one value: trimmed,
 //! policy-checked and ASCII-lowercased. That value is stored, shown, looked

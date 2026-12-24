@@ -2521,6 +2521,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **CI and release checks** — Each master push keeps its own template check. Rust CI and Full
+  Validation share synchronized dependency inputs across each matrix and still verify the lock on
+  every runner. Large plans keep their job count and coverage. Only confirmed runner shortages
+  can retry a pending release after master advances; both exact-commit checks remain required.
 - **`aster_forge_db_migration::MigrationLockError` classifies commit failures (breaking)** — migration commits go through `aster_forge_db::transaction::commit`; `MigrationLockError` adds `CommitRolledBack(DbError)` and `CommitOutcomeUnknown(DbError)` (the unknown outcome's operator detail says to check migration history), and commit failures no longer report `Database` (#506).
 - **`LeasedScheduledRuntimeConfig::claim_ttl` returns a `Result` (breaking)** — the builder accepts one second through 366 days inclusive. Shorter TTLs return `TaskCoreError::ScheduledClaimTtlTooShort` (#506); longer ones return the new `TaskCoreError::ScheduledClaimTtlTooLong { max_secs }` rather than risking overflow on every tick. Product adoption: handle both variants in exhaustive matches and propagate construction errors at startup. The two-minute default is unchanged.
 - **Client address middleware (breaking)** — Actix and Axum require one valid `Host` for HTTP/1.1, even with an absolute target. HTTP/1.0 can omit it; HTTP/2 and HTTP/3 may supply `:authority` instead. Both adapters return an empty 400 for invalid authority and an empty 500 for a missing peer. Include a valid `Host` in HTTP/1.1 test requests.
@@ -8480,7 +8484,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   - CI: each guarded or forwarding crate declares `exclusive-features`, so the generic
     all-compatible-features Clippy enables one backend; new `tls-both-rejected`
     (`expect = "compile-error"`), `tls-native`, `tls-none` and `tls-both` sets cover the rest.
-    Full Validation tests every compatible feature per crate in the crate test plans'
+    Regular CI and Full Validation test compatible feature configurations in the crate test plans'
     `feature-tests` set (#195). `scripts/check-native-tls.py` now checks each crate separately: default
     features reach no native TLS, and each `*native-tls*` feature alone reaches no rustls.
   - Mail is the last crate left: its rule (choose per transport, like http) lands with the mail

@@ -1,17 +1,14 @@
 name: Rust Crate Tests
 
-# Runs the crate test plans (RFC 0002). `scripts/ci/crate-test-plan.py --list` groups each
-# crate's [[package.metadata.aster-forge.test]] sets, plus the implicit `generic` set, into one job
-# per package x OS x toolchain. The job runs its sets in order, one step each, in one target/.
-# Every set step runs even when an earlier set failed, and any failed set fails the job. A job has
-# at most MAX_SETS_PER_JOB (crate-test-plan.py) sets: keep the steps below in step with it.
-# Jobs on a BATCHED_OS (macOS, whose hosted runners allow 5 concurrent jobs per account) are merged
-# into one job per toolchain that runs all of its (package, set) pairs in the "Batched sets" step.
 on:
   workflow_call:
     inputs:
       matrix:
         description: JSON matrix entries from crate-test-plan.py --list
+        type: string
+        required: true
+      snapshot:
+        description: Synchronized inputs from the calling workflow's matrix producer
         type: string
         required: true
 
@@ -48,12 +45,23 @@ jobs:
         with:
           toolchain: ${{ matrix.msrv }}
       - uses: Swatinem/rust-cache@v2
+        if: ${{ matrix.cache }}
         with:
-          shared-key: crate-${{ matrix.package || matrix.name }}-${{ matrix.toolchain }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          shared-key: crate-${{ matrix.name }}-${{ matrix.toolchain }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: Sync manually versioned local dependencies
+      - name: Download the dependency patch
+        if: ${{ !endsWith(inputs.snapshot, '-clean') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: forge-sync-${{ inputs.snapshot }}
+          path: ${{ runner.temp }}/forge-sync
+      - name: Verify synchronized dependencies
         id: setup
-        uses: ./.github/actions/sync-forge-dependencies
+        shell: bash
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: uv run --locked scripts/ci/dependency_snapshot.py --restore "$SNAPSHOT"
       - name: Batched sets
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.batch[0] }}
         shell: bash

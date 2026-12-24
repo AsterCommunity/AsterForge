@@ -55,6 +55,7 @@ jobs:
       actions: read
     outputs:
       test_matrix: ${{ steps.plans.outputs.test_matrix }}
+      snapshot: ${{ steps.sync.outputs.snapshot }}
       has_tests: ${{ steps.plans.outputs.has_tests }}
       has_rust: ${{ steps.classify.outputs.has_rust }}
       has_template: ${{ steps.classify.outputs.has_template }}
@@ -64,15 +65,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Sync manually versioned local dependencies
+        id: sync
         uses: ./.github/actions/sync-forge-dependencies
+        with:
+          share: 'true'
       # The doctest error-code canary (test_crate_test_plan.py, #678) runs rustdoc on the
       # workspace's rust-version; keep this in step with Cargo.toml (a test checks it).
       - name: Install the MSRV toolchain for the doctest canary
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.95.0
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Test the CI scripts
         env:
           # Plain `cargo` (metadata, lockfiles) uses the installed MSRV, not an auto-installed
@@ -85,9 +89,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: echo "PR_BASE=$(git merge-base "$BASE_SHA" "$HEAD_SHA")" >> "$GITHUB_ENV"
-      # A newer master push cancels an older run (concurrency), so the push's own
-      # `before` commit may never have been verified. Diff against the last master
-      # commit whose Rust CI succeeded instead; without one, validate everything.
+      # The previous push may still be running or have failed. Use a verified ancestor.
       - name: Resolve the last verified master commit
         if: github.event_name == 'push'
         env:
@@ -171,6 +173,7 @@ jobs:
     uses: ./.github/workflows/rust-crate-tests.yml
     with:
       matrix: ${{ needs.changes.outputs.test_matrix }}
+      snapshot: ${{ needs.changes.outputs.snapshot }}
 
   template:
     name: Service template

@@ -12,8 +12,8 @@ select changed workspace members and their transitive reverse dependencies,
 including optional, development, build and target-specific dependencies. PRs
 diff from the merge base; pushes diff from the last master commit whose Rust CI
 succeeded (`git merge-base --is-ancestor`), falling back to every crate. Renames check
-both owners. Shared manifests/lockfile/toolchains, Cargo settings and Rust
-workflows conservatively select every crate. A script a crate test plan names
+both owners. Shared manifests/lockfile/toolchains, Cargo settings, Rust workflows,
+`tools/forge-release/` and the dependency sync action select every crate. A script a crate test plan names
 (`script = …`) selects the crates that name it, and the remaining feature-test
 scripts and fixtures select their owning contracts; selector/policy and unknown
 scripts fall back to every crate. Unknown/removed crate paths also fall back to every crate. Root
@@ -24,7 +24,7 @@ three-platform filesystem sets, and publication cannot rely only on package/arch
 
 | Workflow | Scope |
 | --- | --- |
-| `rust-crate-tests.yml` | The crate test plans (see below): one `Crate tests / <package>/<os>[/<toolchain>]` job per selected crate, OS and toolchain, with one step per set, including every crate's implicit `generic` set |
+| `rust-crate-tests.yml` | All selected crate test plans, grouped by package, OS and toolchain, then split or batched as described below |
 | `template.yml` | Generated service checked against this checkout via a local Git-dependency patch (the template is not a workspace crate, so it keeps its own workflow) |
 | `rust-full.yml` | Weekly/manual: every crate's test sets on every OS they declare (the same `feature-tests` as regular CI); workspace coverage over the features the plans test; format and lint attribute checks; on master, a tracking issue while it fails. Not a release gate (see Release automation) |
 
@@ -122,14 +122,25 @@ On macOS, whose hosted runners allow only 5 concurrent jobs per account, those
 jobs are merged into one batched job per toolchain (`batch/macos/msrv`): its
 "Batched sets" step runs `--run-batch` over every (package, set) pair in turn,
 keeps going after a failure, and fails if any pair failed (`BATCHED_OS` in the
-script). A CI run then takes one macOS slot instead of one per crate.
-In `rust-crate-tests.yml` each set is a step running `--run <package> <set>`,
-in declared order and in one `target/`. Every set step runs even when an
-earlier one failed, and a failed set fails the job, so one failure never hides
-the sets after it. A job holds at most `MAX_SETS_PER_JOB` sets, the number of
-set steps in the workflow; a job with more is split into numbered parts
-(`aster_forge_auth/linux/msrv/part-2`) in set order, and only the part with
-`generic` installs the extra MSRV toolchain. The guard fails when a test, example or bench
+script). A run can use one macOS slot per selected toolchain.
+
+`rust-crate-tests.yml` has 20 individual set steps (`MAX_SETS_PER_JOB`).
+With only the `generic` set, parts retain contiguous groups of 20. If both
+implicit sets exist, part 1 runs only `generic` and `feature-tests`; remaining
+parts divide all declared sets in order. The number of parts remains
+ceil(N / 20), same as before. A part exceeding 20 sets uses `--run-batch`
+instead of individual steps, never both. Parts keep the group's components and
+services; only `generic` needs the extra MSRV.
+Both execution modes continue after a failed set and fail the job at the end.
+
+`CACHE_JOBS` selects the long jobs eligible for Rust build caches, keyed by
+job name (including the part) and toolchain. Only successful jobs on master
+pushes save; PRs and Full Validation can restore. A hit never skips a check.
+Compare like-sized matrices with the same toolchain and feature sets: track
+restores, bytes uploaded, save/restore time, total runner minutes and p50/p90
+wall time separately. Revisit the allowlist if net cost grows.
+
+The guard fails when a test, example or bench
 target with `required-features` is not run (or, for examples and benches,
 built) by any set whose features, expanded through the feature graph, enable
 those features; the generic set counts. It also rejects unknown fields,
@@ -234,11 +245,16 @@ master commit while unpublished versions remain produces a new plan (new
 `base_commit`) and a fresh release PR. The PR is both the audit record and the
 authorization: 47 reviews and merges it.
 
-Cargo validation jobs in Rust CI use the local sync-forge-dependencies composite
-action before dependency resolution. Its sync --locked mode normalizes only
-existing local package version identities in the runner checkout, then validates
-the committed lock using Cargo --locked; missing third-party entries remain
-failures. Forge Release Checks' `release-graph` job does not sync: it runs
+The Rust CI and Full Validation matrix producers run `forge-release sync --locked`
+once each. They normalize existing local identities and validate the committed
+lock. A clean result needs no artifact. Otherwise `dependency_snapshot.py`
+shares only the workspace and crate manifests and root lockfile edits. The
+snapshot identifies the workflow run, producing attempt, checked-out SHA
+(the merge SHA for a PR) and patch digest. A failed-job rerun can reuse the
+original producer's output. A dirty checkout, wrong identity, missing patch,
+unexpected path or digest mismatch fails setup. Each matrix runner still runs
+`cargo metadata --locked` with its own toolchain; missing dependencies fail.
+Coverage syncs independently. Forge Release Checks' `release-graph` job does not sync: it runs
 `forge-release check` on the committed tree, so a version-bump PR must commit the
 dependency-only pin edits and Cargo.lock (run `forge-release sync` locally). That
 check fails on an inconsistent pin or lock entry and on a dependency cycle among
@@ -312,11 +328,19 @@ even after multiple attempts"). That is infrastructure, not a code failure, but
 it fails the workflow and therefore blocks required checks and the release gate.
 `ci-retry.yml` listens to failed or cancelled `workflow_run` completions on
 master for Rust CI, Forge Release Checks and Rust Full Validation and runs
-`scripts/ci/retry-infra-cancellations.py`. Only when the run is for the current
-master commit, no non-rollup job failed, at least one job is a runner-allocation
-cancellation (cancelled, no runner, no steps, and the check-run annotation names
-the runner), and the run attempt is below 3, it re-runs the failed jobs of that
-same run; real failures are never retried.
+`scripts/ci/retry-infra-cancellations.py`. Only confirmed allocation refusals
+(cancelled, no runner, no steps, matching check annotation) qualify. A real
+failure, ordinary cancellation or unknown result blocks retries. The expected
+`Required Rust CI` rollup failure is not an independent failure. Stale events
+and attempts 3 and above are ignored. Transient GitHub reads have at most
+three attempts. The failed-jobs POST is never replayed automatically.
+
+Only current master is eligible, except for a push of the latest reviewed
+release plan still pending on master. `pendingRelease` checks the exact merged
+same-repository release PR, the latest plan edit, format 2 and a full base SHA.
+At least one planned version must be missing from crates.io; registry errors
+are not evidence of a missing version. A changed master invalidates that
+decision. No exception applies to Full Validation or to the publication gate.
 
 After a successful publish, the adoption job runs aster-automation's
 forge-adoption-issues mode on the release commit. Each repository listed in
@@ -347,8 +371,8 @@ actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 ```
 
 Push CI concurrency groups include the commit SHA; only superseded PR runs are
-cancelled. This applies to reusable workflows too (`template.yml`): inside a call, `github.workflow` and `github.ref` are the
-caller's, so a group keyed only on them let a newer master push cancel the
-previous push's job and fail its Required Rust CI gate. Preparation and publication share a queue with queue: max so pending
+cancelled. The reusable template and crate workflows leave concurrency to the
+caller. A separate group keyed by caller and ref would let a newer master push
+cancel a previous push's job. Preparation and publication share a queue with `queue: max` so pending
 releases are retained. GitHub supports this field; actionlint 1.7.12 does not yet
 recognize it, so the local command exempts only that exact schema diagnostic.

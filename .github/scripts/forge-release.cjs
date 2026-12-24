@@ -24,6 +24,31 @@ async function releasePr(github, repo, sha) {
   }
   return null;
 }
+async function pendingRelease({github, context, master, request = fetch}) {
+  const repo = context.repo;
+  const run = context.payload.workflow_run;
+  const sha = run.head_sha;
+  if (run.event !== 'push' || run.head_branch !== 'master' ||
+      run.head_repository?.full_name !== `${repo.owner}/${repo.repo}` ||
+      !required.includes(run.name) || !/^[0-9a-f]{40}$/.test(sha)) return '';
+  const path = 'release-plan.json';
+  const {data: changes} = await github.rest.repos.listCommits({...repo, sha: master, path, per_page: 1});
+  if (changes[0]?.sha !== sha || !await releasePr(github, repo, sha)) return '';
+  const {data} = await github.rest.repos.getContent({...repo, ref: sha, path});
+  const manifest = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
+  if (manifest.format_version !== 2 || !/^[0-9a-f]{40}$/.test(manifest.base_commit)) return '';
+  for (const {name, version} of releaseTags(manifest)) {
+    const response = await request(`https://crates.io/api/v1/crates/${name}/${encodeURIComponent(version)}`, {
+      headers: {'User-Agent': 'AsterForge CI (https://github.com/AsterCommunity/AsterForge)'},
+      signal: AbortSignal.timeout(10000), redirect: 'error',
+    });
+    await response.body?.cancel();
+    if (response.status === 404) return sha;
+    if (response.status !== 200) throw new Error(`Registry lookup for ${name} returned ${response.status}`);
+  }
+  return '';
+}
+
 async function gate({github, context, core}) {
   const repo = context.repo;
   const completion = context.eventName === 'workflow_run';
@@ -106,4 +131,4 @@ async function tagRelease({github, context, core, sha, plan}) {
   }
 }
 
-module.exports = {branch, trustedReleasePr, checksPassed, releasePr, gate, releaseTags, tagRelease};
+module.exports = {branch, trustedReleasePr, checksPassed, releasePr, pendingRelease, gate, releaseTags, tagRelease};

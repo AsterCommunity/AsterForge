@@ -52,7 +52,8 @@ jobs:
         id: plan
         run: |
           cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- prepare --auto
-          if git diff --quiet -- release-plan.json && ! git ls-files --others --exclude-standard | grep -qx release-plan.json; then
+          untracked=$(git ls-files --others --exclude-standard -- release-plan.json)
+          if git diff --quiet -- release-plan.json && test -z "$untracked"; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"

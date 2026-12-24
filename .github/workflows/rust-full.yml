@@ -100,14 +100,18 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plans.outputs.matrix }}
+      snapshot: ${{ steps.sync.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: Sync manually versioned local dependencies
-        uses: ./.github/actions/sync-forge-dependencies
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Sync manually versioned local dependencies
+        id: sync
+        uses: ./.github/actions/sync-forge-dependencies
+        with:
+          share: 'true'
       - name: Build the crate test matrix (RFC 0002)
         id: plans
         run: echo "matrix=$(uv run --locked scripts/ci/crate-test-plan.py --list)" >> "$GITHUB_OUTPUT"
@@ -118,6 +122,7 @@ jobs:
     uses: ./.github/workflows/rust-crate-tests.yml
     with:
       matrix: ${{ needs.crate-test-matrix.outputs.matrix }}
+      snapshot: ${{ needs.crate-test-matrix.outputs.snapshot }}
 
   template:
     uses: ./.github/workflows/template.yml

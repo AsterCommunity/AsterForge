@@ -3,7 +3,8 @@
 //! with no database collation involved.
 //!
 //! A product stores the name as the user wrote it and, next to it, the 16-byte
-//! [`NameKey`](crate::name_key::NameKey) of its [`FoldedName`](crate::name_key::FoldedName), in a 16-byte binary column (`aster_forge_db_migration::ddl::name_key`)
+//! [`crate::name_key::NameKey`] of its [`crate::name_key::FoldedName`], in a 16-byte
+//! binary column (`aster_forge_db_migration::ddl::name_key`)
 //! that takes the name's place in the unique index. A lookup goes by key and confirms with
 //! [`FoldedName::matches`](crate::name_key::FoldedName::matches):
 //!
