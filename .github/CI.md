@@ -255,7 +255,8 @@ runner, unless that completion succeeded. Pull request CI therefore never queues
 release runs ahead of the one a master merge needs.
 
 Pin every remote `uses:` in `forge-release.yml` to a full commit SHA and
-record the upstream tag beside it (`# v…`). When updating a pin, check
+record the upstream tag beside it (`# v…`; an unreleased commit after a release
+is `# post-vX.Y.Z`). When updating a pin, check
 `git ls-remote --tags https://github.com/OWNER/REPO.git 'refs/tags/TAG' 'refs/tags/TAG^{}'`;
 use the peeled `^{}` commit for an annotated tag, not the tag object. Forge
 Release Checks tests the single-line pin format offline, not tag provenance.

@@ -12,7 +12,7 @@ function invalidReleasePins(source) {
   const fields = source.matchAll(/^[ \t]*(?:-[ \t]+)?uses[ \t]*:(.*)$/gm);
   const remote = Array.from(fields, match => match[1].trim()).filter(action => !action.startsWith('./'));
   assert.ok(remote.length, 'no remote uses: fields found in the release workflow');
-  return remote.filter(action => !/^[^@\s]+@[0-9a-f]{40}\s+# v\d+(?:\.\d+)*$/.test(action));
+  return remote.filter(action => !/^[^@\s]+@[0-9a-f]{40}\s+# (?:v\d+(?:\.\d+)*|post-v\d+(?:\.\d+)*)$/.test(action));
 }
 
 test('every remote action in the publication workflow pins a full commit and names its upstream tag', () => {
@@ -28,6 +28,7 @@ test('release pins exclude local steps but reject floating refs, malformed SHAs 
     '- uses: ./.github/actions/sync-forge-dependencies',
     '# - uses: org/action@unused',
     `- uses: org/action@${commit} # v1.2.3`,
+    `- uses: org/action@${commit} # post-v1.2.3`,
     ...invalid.map(action => `- name: Named step\n  uses: ${action}`),
     '- uses: org/action@main',
   ];
@@ -154,7 +155,7 @@ test('dispatch errors stop the gate without falling back to a workflow_run uploa
 const {releaseTags, tagRelease} = require('./forge-release.cjs');
 
 function planOf(order) {
-  return {format_version: 1, plan: {changed: order, runtime_or_build_impact: order, dev_only_impact: [], publish_order: order}};
+  return {format_version: 2, base_commit: 'a'.repeat(40), plan: {changed: order, runtime_or_build_impact: order, dev_only_impact: [], publish_order: order}};
 }
 
 test('release tags follow crate_name/version in publish order', () => {
@@ -166,7 +167,7 @@ test('invalid or empty release plans cannot produce tags', () => {
   for (const plan of [
     null,
     {},
-    {format_version: 2, plan: {publish_order: [{name: 'a', version: '1.0.0'}]}},
+    {format_version: 1, plan: {publish_order: [{name: 'a', version: '1.0.0'}]}},
     planOf([]),
     planOf([{name: 'Bad Name', version: '1.0.0'}]),
     planOf([{name: 'ok', version: 'not a version'}]),

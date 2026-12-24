@@ -54,8 +54,8 @@ const CRATE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const VERSION = /^[0-9A-Za-z.+-]+$/;
 
 function releaseTags(plan) {
-  if (!plan || plan.format_version !== 1 || !plan.plan || !Array.isArray(plan.plan.publish_order)) {
-    throw new Error('Invalid release plan: expected format_version 1 with publish_order');
+  if (!plan || plan.format_version !== 2 || !plan.plan || !Array.isArray(plan.plan.publish_order)) {
+    throw new Error('Invalid release plan: expected format_version 2 with publish_order');
   }
   if (plan.plan.publish_order.length === 0) throw new Error('Release plan has no crates to tag');
   const tags = [];
