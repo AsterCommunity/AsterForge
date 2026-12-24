@@ -728,11 +728,14 @@ async fn a_writer_that_cannot_connect_is_unreachable() {
 }
 
 /// A URL option the driver refuses (sqlx's typed `Error::Configuration`) is a configuration
-/// error, not a network one: `DbOpenError::Connect` with `kind()` `Misconfigured`, at once, with
-/// no connect retry (#611). Neither URL reaches a server: the driver refuses it while parsing.
+/// error, not a network one: `DbOpenError::Connect` with `kind()` `Misconfigured`, with no
+/// connect retry (#611). The retry refusal is read from the captured log, not a wall-clock
+/// bound: a loaded runner can delay even a refused connection past a guessed threshold.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 #[tokio::test]
 async fn a_url_option_the_driver_refuses_is_misconfigured() {
+    use aster_forge_logging::test_support::CapturedLogs;
+
     let directory = aster_forge_test::temp::TestTempDir::new("open-misconfigured");
     let mut urls = Vec::new();
     if cfg!(feature = "sqlite") {
@@ -744,22 +747,32 @@ async fn a_url_option_the_driver_refuses_is_misconfigured() {
         urls.push("postgres://forge@127.0.0.1:1/forge?sslmode=bogus".to_owned());
     }
     for url in urls {
-        let started = std::time::Instant::now();
-        let error = DatabaseConfig {
+        let logs = CapturedLogs::new();
+        let config = DatabaseConfig {
             url: url.as_str().into(),
             pool_size: 1,
             retry_count: 5,
-        }
-        .opener()
-        .open()
-        .await
-        .expect_err("the driver refuses the option");
+        };
+        let error = logs
+            .capture_future(config.opener().open())
+            .await
+            .expect_err("the driver refuses the option");
         assert!(matches!(error, crate::DbOpenError::Connect(_)), "{error:?}");
         assert_eq!(error.kind(), crate::DbOpenErrorKind::Misconfigured, "{url}");
+        let events = logs.events();
+        let text = logs.text();
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "not retried: {:?}",
-            started.elapsed()
+            events
+                .iter()
+                .all(|event| event.message != "retrying database operation"),
+            "{url}: {text}"
+        );
+        assert!(
+            events.iter().any(|event| {
+                event.message == "database operation not retried"
+                    && event.field("reason") == Some("not_retryable")
+            }),
+            "{url}: {text}"
         );
     }
 }
