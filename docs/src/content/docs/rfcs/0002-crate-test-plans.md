@@ -98,7 +98,8 @@ services = ["postgres", "mysql"]
   - 写了 `test-args` 又没写 `tests` 时，整次运行：名字过滤至少要选中一个测试。
 
   这样文件级 `cfg` 把整个文件编译成空、或者名字过滤只命中了 lib，都不会让 CI 一片绿（来自 #171 和 #200 的 review）。不依赖 feature 的 target 可以一个测试都不跑：example、bench、没有单元测试的 lib 都是正常的。这条在执行时检查，不放在守卫里：守卫只读元数据，而要求每个测试集都写 `tests` 会让它不再跑 `--all-targets`，覆盖反而变少。执行时按 cargo 的 `Running <源文件>` 行逐个源文件统计通过的测试，先去掉 `CARGO_TERM_COLOR=always` 带来的颜色码。
-- `rust-crate-tests.yml` 是唯一的矩阵入口。超过 20 个测试集的分组保持既有分片数（测试集数量 ÷20 向上取整）；只调整首片分配。若有两个隐式集，首片只运行 `generic` 和 `feature-tests`，剩余声明集依序分配。单片超过工作流的 20 个独立步骤时改用 `--run-batch`；没有服务、主工具链不是 MSRV、没有共享缓存且不超过 3 个测试集的短 Linux job，也按最多 4 个 job 均衡合批。合批只改变 runner 的边界，不改变 `(包, 测试集)` 集合，每一对仍只执行一次。同一片共用一个 `target/`，前面的集失败不阻止后面的集，任一集失败则整片失败。`check-results.py` 和 ci-gate 只登记这一个入口。
+- `rust-crate-tests.yml` 是唯一的矩阵入口。超过 20 个测试集的分组保持既有分片数（测试集数量 ÷20 向上取整）；只调整首片分配。若有两个隐式集，首片只运行 `generic` 和 `feature-tests`，剩余声明集依序分配。单片超过工作流的 20 个独立步骤时改用 `--run-batch`。同一片共用一个 `target/`，前面的集失败不阻止后面的集，任一集失败则整片失败。`check-results.py` 和 ci-gate 只登记这一个入口。
+- 仅当选中的 Linux job 超过 20 个时，才对其中最多 3 个测试集、未声明服务、不使用 Rust 构建缓存的 stable job 合批。额外 MSRV 版本必须一致，每批最多 4 个 job。合批只改变 runner 的分配，每个 `(包, 测试集, 操作系统, 工具链)` 组合仍独立执行一次。
 
 ### 3. 只读元数据的守卫
 

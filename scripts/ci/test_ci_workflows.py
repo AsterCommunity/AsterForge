@@ -92,6 +92,11 @@ def test_real_matrix_preserves_every_set_and_limits_cache_writers(capsys):
     jobs = json.loads(capsys.readouterr().out)
     assert {job["name"] for job in jobs if job["cache"]} == plan.CACHE_JOBS
     assert len(plan.CACHE_JOBS) == 6
+    assert len({job["name"] for job in jobs}) == len(jobs)
+    linux_batches = [job for job in jobs if job["name"].startswith("batch/linux/")]
+    assert linux_batches
+    for job in linux_batches:
+        assert 2 <= len({pair["package"] for pair in job["batch"]}) <= 4
     expected = []
     packages, root = plan.workspace(None)
     for package in packages:
@@ -114,6 +119,58 @@ def test_real_matrix_preserves_every_set_and_limits_cache_writers(capsys):
     assert "save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}" in source
     assert "shared-key: crate-${{ matrix.name }}-${{ matrix.toolchain }}" in source
     assert "cache-on-failure: true" not in source
+
+
+def linux_job(index, size=1, msrv="1.95.0"):
+    return {
+        "name": f"probe{index}/linux",
+        "package": f"probe{index}",
+        "os": "linux",
+        "runner": "ubuntu-latest",
+        "toolchain": "stable",
+        "components": "clippy",
+        "msrv": msrv,
+        "services": [],
+        "sets": [plan.GENERIC, plan.FEATURE_TESTS, "extra", "long"][:size],
+    }
+
+
+def test_only_large_linux_matrices_batch_and_keep_ineligible_jobs_separate():
+    windows = {**linux_job(20), "os": "windows", "runner": "windows-latest", "name": "probe20/windows"}
+    independent = [
+        {**linux_job(0), "services": ["mysql"]},
+        {**linux_job(1), "toolchain": "nightly"},
+        {**linux_job(2), "toolchain": "1.95.0"},
+        linux_job(3, size=4),
+        {**linux_job(4), "name": "aster_forge_auth/linux"},
+        windows,
+    ]
+    jobs = independent + [linux_job(index) for index in range(5, 20)]
+    assert plan.batched(jobs) == [{**job, "batch": []} for job in jobs]
+    large = plan.batched([*jobs, linux_job(21, size=3)])
+    assert [job for job in large if not job["batch"]] == [{**job, "batch": []} for job in independent]
+    assert len(large) == len(independent) + 4
+
+
+def test_linux_batches_bound_members_even_when_set_counts_are_skewed():
+    sizes = [3, 3, 1, 3, 1, 1, 1]
+    jobs = [linux_job(index, size) for index, size in enumerate(sizes)]
+    jobs.extend(linux_job(index, size=4) for index in range(7, 21))
+    batches = [job["batch"] for job in plan.batched(jobs) if job["batch"]]
+    assert sorted(len({pair["package"] for pair in batch}) for batch in batches) == [3, 4]
+    assert sorted(len(batch) for batch in batches) == [6, 7]
+
+
+def test_linux_batch_names_and_toolchains_are_distinct_across_extra_msrv_versions():
+    jobs = [linux_job(index, msrv=version) for index, version in enumerate(["", "1.95.0", "1.96.0"] * 7)]
+    batches = plan.batched(jobs)
+    assert len(batches) == len({job["name"] for job in batches}) == 6
+    versions = {job["package"]: job["msrv"] for job in jobs}
+    for job in batches:
+        assert {versions[pair["package"]] for pair in job["batch"]} == {job["msrv"]}
+
+    lone = linux_job(21, msrv="1.97.0")
+    assert {**lone, "batch": []} in plan.batched([*jobs, lone])
 
 
 def test_sharding_preserves_job_count_and_leaves_the_feature_tests_in_the_first_part():

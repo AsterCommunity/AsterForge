@@ -286,11 +286,8 @@ class TestField:
                 {"package": "b", "set": "platform"},
             ],
         }
-        # Other OSes keep one job per package x OS x toolchain, with an empty batch.
-        others = {
-            job["name"]: job for job in jobs if job["os"] != "macos" and not job["name"].startswith("batch/linux/")
-        }
-        assert set(others) == {"a/linux/msrv", "a/windows/msrv", "b/linux/msrv"}
+        others = {job["name"]: job for job in jobs if job["os"] != "macos"}
+        assert set(others) == {"a/linux", "a/linux/msrv", "a/windows/msrv", "b/linux", "b/linux/msrv"}
         assert {len(job["batch"]) for job in others.values()} == {0}
         assert others["a/windows/msrv"]["sets"] == ["everywhere"]
 
@@ -314,31 +311,6 @@ class TestField:
         with pytest.raises(SystemExit) as raised:
             plan.batched(jobs)
         assert "1.95.0, 1.96.0" in str(raised.value)
-
-    def test_short_linux_jobs_are_batched_without_services_or_cache(self):
-        packages, root = plan.workspace(str(ROOT / "Cargo.toml"))
-        jobs = plan.batched(plan.matrix(packages, root))
-        linux_batches = [job for job in jobs if job["name"].startswith("batch/linux/")]
-        assert linux_batches
-        assert all(job["toolchain"] == "stable" for job in linux_batches)
-        assert all(job["services"] == [] for job in linux_batches)
-        assert all(
-            len(job["batch"]) <= plan.LINUX_BATCH_MAX_MEMBERS * plan.LINUX_BATCH_MAX_SETS for job in linux_batches
-        )
-        expected = sorted(
-            (job["package"], name)
-            for job in plan.matrix(packages, root)
-            for name in job["sets"]
-            if (
-                job["os"] == "linux"
-                and job["toolchain"] == "stable"
-                and not job["services"]
-                and job["name"] not in plan.CACHE_JOBS
-                and len(job["sets"]) <= plan.LINUX_BATCH_MAX_SETS
-            )
-        )
-        actual = sorted((pair["package"], pair["set"]) for job in linux_batches for pair in job["batch"])
-        assert actual == expected
 
     def test_run_batch_runs_every_pair_after_a_failure(self):
         calls = []
@@ -1195,17 +1167,6 @@ class TestWorkspace:
         mac = [job for job in batched if job["os"] in plan.BATCHED_OS]
         assert len(mac) == len({job["toolchain"] for job in on_batched_os})
         assert sorted((pair["package"], pair["set"]) for job in mac for pair in job["batch"]) == expected
-        linux_originals = [
-            job
-            for job in jobs
-            if job["os"] == "linux"
-            and job["toolchain"] == "stable"
-            and not job["services"]
-            and job["name"] not in plan.CACHE_JOBS
-            and len(job["sets"]) <= plan.LINUX_BATCH_MAX_SETS
-        ]
-        linux_batches = [job for job in batched if job["name"].startswith("batch/linux/")]
-        assert len(batched) - len(mac) - len(linux_batches) == len(jobs) - len(on_batched_os) - len(linux_originals)
 
 
 def test_runner_tests_leave_no_target_dir_override_behind():

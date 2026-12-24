@@ -122,12 +122,16 @@ On macOS, whose hosted runners allow only 5 concurrent jobs per account, those
 jobs are merged into one batched job per toolchain (`batch/macos/msrv`): its
 "Batched sets" step runs `--run-batch` over every (package, set) pair in turn,
 keeps going after a failure, and fails if any pair failed (`BATCHED_OS` in the
-script). A run can use one macOS slot per selected toolchain. Short Linux jobs
-without services, a stable primary toolchain and no shared cache are grouped
-by their extra MSRV version into bounded batches of at most four jobs; the
-batch is balanced by set count and uses the same `--run-batch` path.
-Primary-MSRV and cache jobs remain separate so their resource and timing
-signals stay visible.
+script). A run can use one macOS slot per selected toolchain.
+
+Up to 20 Linux jobs (`LINUX_PARALLEL_BUDGET`) stay independent. This is a
+scheduling heuristic, not a reservation of GitHub runners. Above that threshold,
+only stable Linux jobs with at most three sets, no declared services and no
+Rust build cache can share a runner. Jobs must agree on the extra MSRV version,
+including its absence. Each batch holds at most four jobs, balanced by set
+count. A singleton keeps its original name and steps. The other groups use
+`batch/linux/stable/<n>` and `--run-batch`; each set still has its own Cargo
+invocations, failure annotation and summary row.
 
 `rust-crate-tests.yml` has 20 individual set steps (`MAX_SETS_PER_JOB`).
 With only the `generic` set, parts retain contiguous groups of 20. If both

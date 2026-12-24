@@ -2521,9 +2521,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
-- **CI matrix batching** — Short Linux test jobs without services, a primary MSRV toolchain or a shared
-  cache now run in bounded balanced batches. The full package/set matrix and every command remain
-  unchanged; service, MSRV and cache jobs stay individually observable.
+- **CI matrix batching** — When more than 20 Linux jobs are selected, up to four short stable
+  jobs with the same extra MSRV requirement can share a runner. Jobs with declared services or
+  Rust build caches stay separate. The test sets and commands are unchanged.
 - **CI and release checks** — Each master push keeps its own template check. Rust CI and Full
   Validation share synchronized dependency inputs across each matrix and still verify the lock on
   every runner. Large plans keep their job count and coverage. Only confirmed runner shortages

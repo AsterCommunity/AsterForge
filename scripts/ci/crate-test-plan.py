@@ -101,9 +101,7 @@ MAX_SETS_PER_JOB = 20
 # run's jobs on such an OS collapse into one batched job per toolchain, so one CI run takes one slot
 # instead of one per crate; the batched job runs every (package, set) pair in one target/.
 BATCHED_OS = ("macos",)
-# Keep short Linux work together to amortize runner setup without putting a long or
-# infrastructure-sensitive job behind unrelated work. Stable jobs may still carry
-# the same extra MSRV check as the generic set; the primary toolchain is what matters.
+LINUX_PARALLEL_BUDGET = 20
 LINUX_BATCH_MAX_MEMBERS = 4
 LINUX_BATCH_MAX_SETS = 3
 CACHE_JOBS = {
@@ -445,15 +443,27 @@ def split(job: dict) -> list[dict]:
     ]
 
 
+def linux_batches(members: list[dict]) -> list[list[dict]]:
+    """Balance set counts without assigning a fifth job to a light batch."""
+    batches = [[] for _ in range(math.ceil(len(members) / LINUX_BATCH_MAX_MEMBERS))]
+    for member in members:
+        available = (batch for batch in batches if len(batch) < LINUX_BATCH_MAX_MEMBERS)
+        lightest = min(available, key=lambda batch: sum(len(job["sets"]) for job in batch))
+        lightest.append(member)
+    return batches
+
+
 def batched(jobs: list[dict]) -> list[dict]:
-    """Batch scarce and short runners by toolchain, never running a set twice."""
+    """Batch scarce runners and short Linux jobs when the Linux matrix exceeds one wave."""
     result: list[dict] = []
-    groups: dict[tuple, list[dict]] = {}
+    groups: dict[tuple[str, str, str], list[dict]] = {}
+    compact_linux = sum(job["os"] == "linux" for job in jobs) > LINUX_PARALLEL_BUDGET
     for job in jobs:
         if job["os"] in BATCHED_OS:
-            groups.setdefault((job["os"], job["toolchain"]), []).append(job)
+            groups.setdefault((job["os"], job["toolchain"], ""), []).append(job)
         elif (
-            job["os"] == "linux"
+            compact_linux
+            and job["os"] == "linux"
             and job["toolchain"] == "stable"
             and not job["services"]
             and job["name"] not in CACHE_JOBS
@@ -465,31 +475,25 @@ def batched(jobs: list[dict]) -> list[dict]:
             result.append({**job, "sets": [], "batch": batch})
         else:
             result.append({**job, "batch": []})
-    for group_key, members in groups.items():
-        if len(group_key) == 2:
-            os_name, tc = group_key
-        else:
-            os_name, tc, _ = group_key
+    linux_index = 0
+    for (os_name, tc, _), members in groups.items():
         msrv = sorted({job["msrv"] for job in members} - {""})
         if len(msrv) > 1:
             raise SystemExit(
                 f"error: the batched {os_name} jobs need MSRV toolchains {', '.join(msrv)}; "
                 "rust-crate-tests.yml installs one extra toolchain per job"
             )
-        if os_name == "macos":
-            member_groups = [members]
-        else:
-            member_groups = [[] for _ in range(math.ceil(len(members) / LINUX_BATCH_MAX_MEMBERS))]
-            weights = [0] * len(member_groups)
-            for member in members:
-                index = min(range(len(member_groups)), key=lambda candidate: (weights[candidate], candidate))
-                member_groups[index].append(member)
-                weights[index] += len(member["sets"])
-        for index, batch_members in enumerate(member_groups, start=1):
-            label = "/".join(batch_members[0]["name"].split("/")[2:]) or "stable"
-            suffix = "" if os_name == "macos" and label == "stable" else f"/{label}"
+        member_groups = linux_batches(members) if os_name == "linux" else [members]
+        for batch_members in member_groups:
             if os_name == "linux":
-                suffix = f"/{tc}/{index}"
+                if len(batch_members) == 1:
+                    result.append({**batch_members[0], "batch": []})
+                    continue
+                linux_index += 1
+                suffix = f"/{tc}/{linux_index}"
+            else:
+                label = "/".join(batch_members[0]["name"].split("/")[2:]) or "stable"
+                suffix = "" if label == "stable" else f"/{label}"
             result.append(
                 {
                     "name": f"batch/{os_name}{suffix}",
