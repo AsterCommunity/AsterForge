@@ -122,7 +122,12 @@ On macOS, whose hosted runners allow only 5 concurrent jobs per account, those
 jobs are merged into one batched job per toolchain (`batch/macos/msrv`): its
 "Batched sets" step runs `--run-batch` over every (package, set) pair in turn,
 keeps going after a failure, and fails if any pair failed (`BATCHED_OS` in the
-script). A run can use one macOS slot per selected toolchain.
+script). A run can use one macOS slot per selected toolchain. Short Linux jobs
+without services, a stable primary toolchain and no shared cache are grouped
+by their extra MSRV version into bounded batches of at most four jobs; the
+batch is balanced by set count and uses the same `--run-batch` path.
+Primary-MSRV and cache jobs remain separate so their resource and timing
+signals stay visible.
 
 `rust-crate-tests.yml` has 20 individual set steps (`MAX_SETS_PER_JOB`).
 With only the `generic` set, parts retain contiguous groups of 20. If both

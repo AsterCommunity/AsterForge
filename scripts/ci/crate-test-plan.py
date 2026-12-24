@@ -101,6 +101,11 @@ MAX_SETS_PER_JOB = 20
 # run's jobs on such an OS collapse into one batched job per toolchain, so one CI run takes one slot
 # instead of one per crate; the batched job runs every (package, set) pair in one target/.
 BATCHED_OS = ("macos",)
+# Keep short Linux work together to amortize runner setup without putting a long or
+# infrastructure-sensitive job behind unrelated work. Stable jobs may still carry
+# the same extra MSRV check as the generic set; the primary toolchain is what matters.
+LINUX_BATCH_MAX_MEMBERS = 4
+LINUX_BATCH_MAX_SETS = 3
 CACHE_JOBS = {
     "aster_forge_auth/linux",
     "aster_forge_auth/linux/msrv",
@@ -441,39 +446,66 @@ def split(job: dict) -> list[dict]:
 
 
 def batched(jobs: list[dict]) -> list[dict]:
-    """Batch scarce runners by toolchain and oversized parts in place, never running a set twice."""
+    """Batch scarce and short runners by toolchain, never running a set twice."""
     result: list[dict] = []
     groups: dict[tuple, list[dict]] = {}
     for job in jobs:
         if job["os"] in BATCHED_OS:
             groups.setdefault((job["os"], job["toolchain"]), []).append(job)
+        elif (
+            job["os"] == "linux"
+            and job["toolchain"] == "stable"
+            and not job["services"]
+            and job["name"] not in CACHE_JOBS
+            and len(job["sets"]) <= LINUX_BATCH_MAX_SETS
+        ):
+            groups.setdefault((job["os"], job["toolchain"], job["msrv"]), []).append(job)
         elif len(job["sets"]) > MAX_SETS_PER_JOB:
             batch = [{"package": job["package"], "set": name} for name in job["sets"]]
             result.append({**job, "sets": [], "batch": batch})
         else:
             result.append({**job, "batch": []})
-    for (os_name, tc), members in groups.items():
+    for group_key, members in groups.items():
+        if len(group_key) == 2:
+            os_name, tc = group_key
+        else:
+            os_name, tc, _ = group_key
         msrv = sorted({job["msrv"] for job in members} - {""})
         if len(msrv) > 1:
             raise SystemExit(
                 f"error: the batched {os_name} jobs need MSRV toolchains {', '.join(msrv)}; "
                 "rust-crate-tests.yml installs one extra toolchain per job"
             )
-        label = "/".join(members[0]["name"].split("/")[2:]) or "stable"
-        result.append(
-            {
-                "name": f"batch/{os_name}" + ("" if label == "stable" else f"/{label}"),
-                "package": "",
-                "os": os_name,
-                "runner": RUNNERS[os_name],
-                "toolchain": tc,
-                "msrv": msrv[0] if msrv else "",
-                "components": "clippy" if any(job["components"] for job in members) else "",
-                "services": [],
-                "sets": [],
-                "batch": [{"package": job["package"], "set": name} for job in members for name in job["sets"]],
-            }
-        )
+        if os_name == "macos":
+            member_groups = [members]
+        else:
+            member_groups = [[] for _ in range(math.ceil(len(members) / LINUX_BATCH_MAX_MEMBERS))]
+            weights = [0] * len(member_groups)
+            for member in members:
+                index = min(range(len(member_groups)), key=lambda candidate: (weights[candidate], candidate))
+                member_groups[index].append(member)
+                weights[index] += len(member["sets"])
+        for index, batch_members in enumerate(member_groups, start=1):
+            label = "/".join(batch_members[0]["name"].split("/")[2:]) or "stable"
+            suffix = "" if os_name == "macos" and label == "stable" else f"/{label}"
+            if os_name == "linux":
+                suffix = f"/{tc}/{index}"
+            result.append(
+                {
+                    "name": f"batch/{os_name}{suffix}",
+                    "package": "",
+                    "os": os_name,
+                    "runner": RUNNERS[os_name],
+                    "toolchain": tc,
+                    "msrv": msrv[0] if msrv else "",
+                    "components": "clippy" if any(job["components"] for job in batch_members) else "",
+                    "services": [],
+                    "sets": [],
+                    "batch": [
+                        {"package": job["package"], "set": name} for job in batch_members for name in job["sets"]
+                    ],
+                }
+            )
     return result
 
 
