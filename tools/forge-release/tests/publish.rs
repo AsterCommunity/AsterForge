@@ -15,7 +15,8 @@ fn batch() -> (forge_release::model::Workspace, ReleaseManifest) {
         package("aconsumer", vec![dependency("zbase", None)]),
     ]);
     let manifest = ReleaseManifest {
-        format_version: 1,
+        format_version: forge_release::model::RELEASE_FORMAT_VERSION,
+        base_commit: BASE_COMMIT.to_owned(),
         plan: workspace
             .plan(&["zbase".into(), "aconsumer".into()], &[])
             .unwrap(),
@@ -177,7 +178,8 @@ fn private_crate_registry_outage_and_cargo_failure_propagate() {
     private.publish = Some(vec![]);
     let ws = graph(vec![private]);
     let manifest = ReleaseManifest {
-        format_version: 1,
+        format_version: forge_release::model::RELEASE_FORMAT_VERSION,
+        base_commit: BASE_COMMIT.to_owned(),
         plan: ws.plan(&["private".into()], &[]).unwrap(),
     };
     assert!(
@@ -235,7 +237,8 @@ fn unpublished_versioned_dev_dependency_is_validated_before_upload() {
         package("support", vec![]),
     ]);
     let manifest = ReleaseManifest {
-        format_version: 1,
+        format_version: forge_release::model::RELEASE_FORMAT_VERSION,
+        base_commit: BASE_COMMIT.to_owned(),
         plan: workspace.plan(&["consumer".into()], &[]).unwrap(),
     };
     let mut publisher = FakePublisher::default();

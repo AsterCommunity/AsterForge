@@ -157,6 +157,47 @@ pub fn check_workspace(workspace: &Workspace, root: &Path) -> Result<Vec<Release
     Ok(issues)
 }
 
+/// The current commit of `root`'s Git checkout: the master commit a prepared plan is anchored to.
+pub fn repository_head(root: &Path) -> Result<String> {
+    let output = ProcessCommand::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .context("failed to run git rev-parse HEAD")?;
+    if !output.status.success() {
+        bail!(
+            "git rev-parse HEAD failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let head = String::from_utf8(output.stdout)
+        .context("git rev-parse HEAD returned non-UTF-8 output")?
+        .trim()
+        .to_owned();
+    if !crate::model::is_commit_sha(&head) {
+        bail!("git rev-parse HEAD returned an unexpected commit {head:?}");
+    }
+    Ok(head)
+}
+
+/// Require `base` to be a commit that is an ancestor of (or equal to) `root`'s HEAD.
+pub fn require_base_ancestor(root: &Path, base: &str) -> Result<()> {
+    if !crate::model::is_commit_sha(base) {
+        bail!("base_commit {base:?} is not a full 40-character commit SHA");
+    }
+    let output = ProcessCommand::new("git")
+        .args(["merge-base", "--is-ancestor", base, "HEAD"])
+        .current_dir(root)
+        .output()
+        .context("failed to run git merge-base --is-ancestor")?;
+    if !output.status.success() {
+        bail!(
+            "base_commit {base} is not an ancestor of the release commit; prepare a new release plan"
+        );
+    }
+    Ok(())
+}
+
 /// Let Cargo refresh path-package entries after a version pin update.
 pub fn refresh_lockfile(root: &Path) -> Result<()> {
     let status = ProcessCommand::new("cargo")

@@ -425,10 +425,10 @@ class TestField:
 
 
 class TestFeatureConfiguration:
-    """The implicit feature-builds (PR CI) and feature-tests (Full Validation) sets, #266/#267."""
+    """The implicit feature-tests set, #266/#267."""
 
-    def configs(self, package, full=False):
-        return [" ".join(plan.feature_args(package, config)) for config in plan.feature_configs(package, full)]
+    def configs(self, package):
+        return [" ".join(plan.feature_args(package, config)) for config in plan.feature_configs(package)]
 
     def test_no_default_features_then_each_feature_alone(self):
         package = pkg(features={"default": ["x"], "x": [], "y": [], "z": ["y"]})
@@ -438,6 +438,7 @@ class TestFeatureConfiguration:
             "--no-default-features --features x",
             "--no-default-features --features y",
             "--no-default-features --features z",
+            "--all-features",
         ]
         # A feature enabling exactly what the default build enables is skipped (generic covers it).
         assert "--no-default-features --features default" not in self.configs(pkg(features={"default": ["x"], "x": []}))
@@ -450,8 +451,8 @@ class TestFeatureConfiguration:
 
     def test_a_crate_without_features_has_no_configuration_and_no_set(self):
         package = pkg(features={})
-        assert plan.feature_configs(package, True) == []
-        assert [job["sets"] for job in plan.matrix([package], ROOT, full=True)] == [["generic"]]
+        assert plan.feature_configs(package) == []
+        assert [job["sets"] for job in plan.matrix([package], ROOT)] == [["generic"]]
         # An empty `default` still differs from no default features: `cfg(feature = "default")`.
         assert self.configs(pkg(features={"default": []})) == ["--no-default-features"]
 
@@ -463,24 +464,49 @@ class TestFeatureConfiguration:
             "--no-default-features --features aws",
             "--no-default-features --features native",
             "--no-default-features --features x",
+            "--no-default-features --features aws,x",
         ]
 
-    def test_full_validation_also_tests_every_compatible_feature(self):
+    def test_every_compatible_feature_is_tested_too(self):
         package = pkg(features={"default": ["aws"], "aws": [], "native": [], "x": []}, exclusive=[["aws", "native"]])
-        assert self.configs(package, full=True)[-1] == "--no-default-features --features aws,default,x"
+        assert self.configs(package)[-1] == "--no-default-features --features aws,default,x"
         # Without exclusive groups the compatible build is --all-features, unless an earlier
         # configuration already enables everything.
-        assert self.configs(pkg(features={"x": [], "y": []}), full=True)[-1] == "--all-features"
-        assert self.configs(pkg(features={"x": []}), full=True) == ["--no-default-features --features x"]
+        assert self.configs(pkg(features={"x": [], "y": []}))[-1] == "--all-features"
+        assert self.configs(pkg(features={"x": []})) == ["--no-default-features --features x"]
 
-    def test_checks_in_pr_ci_and_tests_in_full_validation(self):
+    def test_feature_tests_are_cargo_test_for_every_configuration(self):
         package = pkg(features={"default": ["x"], "x": [], "y": []})
-        assert [step["argv"] for step in plan.feature_steps(package, False)][::2] == [
-            ["cargo", "+stable", "check", "--locked", "-p", "a", "--all-targets", "--no-default-features"],
+        steps = plan.feature_steps(package)
+        assert [step["argv"] for step in steps] == [
             [
                 "cargo",
                 "+stable",
-                "check",
+                "test",
+                "--locked",
+                "-p",
+                "a",
+                "--all-targets",
+                "--no-default-features",
+                "--no-fail-fast",
+            ],
+            [
+                "cargo",
+                "+stable",
+                "test",
+                "--locked",
+                "-p",
+                "a",
+                "--all-targets",
+                "--no-default-features",
+                "--features",
+                "x",
+                "--no-fail-fast",
+            ],
+            [
+                "cargo",
+                "+stable",
+                "test",
                 "--locked",
                 "-p",
                 "a",
@@ -488,39 +514,24 @@ class TestFeatureConfiguration:
                 "--no-default-features",
                 "--features",
                 "y",
+                "--no-fail-fast",
             ],
+            ["cargo", "+stable", "test", "--locked", "-p", "a", "--all-targets", "--all-features", "--no-fail-fast"],
         ]
-        assert plan.feature_steps(package, True)[2]["argv"] == [
-            "cargo",
-            "+stable",
-            "test",
-            "--locked",
-            "-p",
-            "a",
-            "--all-targets",
-            "--no-default-features",
-            "--features",
-            "y",
-            "--no-fail-fast",
-        ]
-        assert [step["features"] for step in plan.feature_steps(package, False)] == [
+        assert [step["features"] for step in steps] == [
             "--no-default-features",
             "--no-default-features --features x",
             "--no-default-features --features y",
+            "--all-features",
         ]
 
     def test_feature_tests_must_run_a_test_in_each_gated_target_they_build(self):
         package = pkg(features={"x": [], "y": []}, targets=[("on-x", "test", ["x"]), ("on-xy", "test", ["x", "y"])])
-        assert [step.get("count") for step in plan.feature_steps(package, True)] == [["on-x"], [], ["on-x", "on-xy"]]
-        assert {tuple(step.get("count", ())) for step in plan.feature_steps(package, False)} == {()}
+        assert [step.get("count") for step in plan.feature_steps(package)] == [["on-x"], [], ["on-x", "on-xy"]]
 
     def test_the_feature_set_joins_the_linux_stable_job_after_generic(self):
         package = pkg(features={"x": []}, sets=[{"name": "mac", "os": ["macos"], "checks": ["test"]}])
         assert {job["name"]: job["sets"] for job in plan.matrix([package], ROOT)} == {
-            "a/linux": ["generic", "feature-builds"],
-            "a/macos": ["mac"],
-        }
-        assert {job["name"]: job["sets"] for job in plan.matrix([package], ROOT, full=True)} == {
             "a/linux": ["generic", "feature-tests"],
             "a/macos": ["mac"],
         }
@@ -545,14 +556,18 @@ class TestFeatureConfiguration:
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
-            assert plan.run_feature_set(package, False, ROOT, False) == 1
+            assert plan.run_feature_set(package, ROOT, False) == 1
             summary = (Path(tmp) / "summary.md").read_text()
-        assert ran == ["--no-default-features --features x", "--no-default-features --features y"]
-        assert "1 of 2 feature configuration(s) of a failed: --no-default-features --features x" in err.getvalue()
+        assert ran == [
+            "--no-default-features --features x",
+            "--no-default-features --features y",
+            "--all-features",
+        ]
+        assert "1 of 3 feature configuration(s) of a failed: --no-default-features --features x" in err.getvalue()
         assert "| `--no-default-features --features x` | failed |" in summary
         assert "| `--no-default-features --features y` | passed |" in summary
         with mock.patch.object(plan, "execute", return_value=None), mock.patch.dict(os.environ, {}, clear=True):
-            assert plan.run_feature_set(package, True, ROOT, False) == 0
+            assert plan.run_feature_set(package, ROOT, False) == 0
 
     def test_coverage_takes_the_features_of_linux_test_sets_without_services(self):
         db = pkg(
@@ -987,8 +1002,7 @@ class TestRunner:
         assert code == 1
         assert "no test set named ghost" in stderr
 
-    def test_feature_builds_check_each_configuration_with_cargo(self):
-        assert self.run_sets(self.root, "feature-builds")[0] == 0
+    def test_feature_tests_test_each_configuration_with_cargo(self):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             code = plan.main(
@@ -1041,13 +1055,13 @@ class TestRunner:
         with contextlib.redirect_stdout(io.StringIO()) as stdout, mock.patch.object(plan, "UNCOVERED", {}):
             assert plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--list", "--packages", "probe"]) == 0
         jobs = json.loads(stdout.getvalue())
-        # The implicit feature-builds set follows generic.
+        # The implicit feature-tests set follows generic.
         assert [(job["name"], job["sets"]) for job in jobs] == [
             (
                 "probe/linux",
                 [
                     "generic",
-                    "feature-builds",
+                    "feature-tests",
                     "both",
                     "one",
                     "both-isolated",
@@ -1107,18 +1121,13 @@ class TestWorkspace:
         assert {p["name"] for p in packages} == {job["package"] for job in jobs if "generic" in job["sets"]}
         assert [job["name"] for job in jobs if job["services"] and job["os"] != "linux"] == []
 
-    def test_real_crates_with_features_check_them_in_pr_ci_and_test_them_in_full_validation(self):
+    def test_real_crates_with_features_test_every_configuration_in_ci(self):
         packages, root = plan.workspace(str(ROOT / "Cargo.toml"))
-        with_features = {p["name"] for p in packages if plan.feature_configs(p, False)}
-        assert "aster_forge_auth" in with_features  # Full Validation no longer excludes it (#195)
-        for full, name, other in (
-            (False, plan.FEATURE_BUILDS, plan.FEATURE_TESTS),
-            (True, plan.FEATURE_TESTS, plan.FEATURE_BUILDS),
-        ):
-            jobs = plan.matrix(packages, root, full)
-            assert {job["package"] for job in jobs if name in job["sets"]} == with_features
-            assert [job["name"] for job in jobs if other in job["sets"]] == []
-            assert {job["os"] for job in jobs if name in job["sets"]} == {"linux"}
+        with_features = {p["name"] for p in packages if plan.feature_configs(p)}
+        assert "aster_forge_auth" in with_features
+        jobs = plan.matrix(packages, root)
+        assert {job["package"] for job in jobs if plan.FEATURE_TESTS in job["sets"]} == with_features
+        assert {job["os"] for job in jobs if plan.FEATURE_TESTS in job["sets"]} == {"linux"}
 
     def test_real_coverage_features_keep_what_coverage_enabled_by_hand(self):
         packages, root = plan.workspace(str(ROOT / "Cargo.toml"))
@@ -1140,11 +1149,14 @@ class TestWorkspace:
         } <= set(features)
         assert [f for f in features if f.split("/")[1] in plan.SERVICE_FEATURES] == []
 
-    def test_full_validation_reads_the_plans(self):
+    def test_ci_reads_the_plans(self):
+        rust = (ROOT / ".github/workflows/rust.yml").read_text()
+        assert "crate-test-plan.py --list --packages" in rust
+        assert "--full" not in rust
         workflow = (ROOT / ".github/workflows/rust-full.yml").read_text()
         assert "--exclude" not in workflow
         assert "cargo hack" not in workflow
-        assert "crate-test-plan.py --list --full" in workflow
+        assert "crate-test-plan.py --list)" in workflow
         assert "crate-test-plan.py --coverage-features" in workflow
 
     def test_real_batched_matrix_runs_every_macos_set_once(self):

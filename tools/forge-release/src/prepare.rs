@@ -2,7 +2,10 @@
 
 use crate::{
     manifest::{ManifestWorkspace, PinUpdate},
-    model::{CrateVersion, RegistryVersions, ReleaseManifest, ReleasePlan, RunMode, Workspace},
+    model::{
+        CrateVersion, RELEASE_FORMAT_VERSION, RegistryVersions, ReleaseManifest, ReleasePlan,
+        RunMode, Workspace,
+    },
     registry::Registry,
 };
 use anyhow::{Context, Result, bail};
@@ -68,10 +71,15 @@ pub fn prepare(
     Ok(PrepareResult { pin_updates, plan })
 }
 
-/// Write only a deterministic, explicit release set; a merge is the publication approval.
-pub fn write_release_manifest(path: &Path, plan: &ReleasePlan) -> Result<()> {
+/// Write only a deterministic, explicit release set anchored to its `base_commit`; a merge is
+/// the publication approval.
+pub fn write_release_manifest(path: &Path, base_commit: &str, plan: &ReleasePlan) -> Result<()> {
+    if !crate::model::is_commit_sha(base_commit) {
+        bail!("base_commit must be a full 40-character commit SHA, got {base_commit:?}");
+    }
     let manifest = ReleaseManifest {
-        format_version: 1,
+        format_version: RELEASE_FORMAT_VERSION,
+        base_commit: base_commit.to_owned(),
         plan: plan.clone(),
     };
     let mut content = serde_json::to_string_pretty(&manifest)?;

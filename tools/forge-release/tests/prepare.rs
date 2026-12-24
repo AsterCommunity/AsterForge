@@ -37,7 +37,7 @@ fn prepare_updates_aliased_inherited_and_target_pins_without_bumping_consumers()
     let lock = fs::read(root.join("Cargo.lock")).unwrap();
     refresh_lockfile(root).unwrap();
     assert_eq!(lock, fs::read(root.join("Cargo.lock")).unwrap());
-    write_release_manifest(&root.join("release-plan.json"), &result.plan).unwrap();
+    write_release_manifest(&root.join("release-plan.json"), BASE_COMMIT, &result.plan).unwrap();
     forge_release::publish::validate_manifest(
         &load_workspace(root).unwrap(),
         &forge_release::publish::read_manifest(&root.join("release-plan.json")).unwrap(),
@@ -199,6 +199,73 @@ fn unconsumed_root_alias_is_checked_and_private_or_existing_roots_are_rejected()
 }
 
 #[test]
+fn base_commit_is_the_current_head_and_must_be_a_full_ancestor_commit() {
+    let dir = fixture();
+    let root = dir.path();
+    assert!(forge_release::checks::repository_head(root).is_err());
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+            ])
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "fixture"]);
+    let head = forge_release::checks::repository_head(root).unwrap();
+    assert_ne!(head, BASE_COMMIT);
+    forge_release::checks::require_base_ancestor(root, &head).unwrap();
+    let error =
+        forge_release::checks::require_base_ancestor(root, "f".repeat(40).as_str()).unwrap_err();
+    assert!(error.to_string().contains("not an ancestor"), "{error}");
+    assert!(forge_release::checks::require_base_ancestor(root, "not-a-sha").is_err());
+}
+
+#[test]
+fn release_manifest_requires_the_current_format_and_a_commit_anchor() {
+    let dir = fixture();
+    let root = dir.path();
+    let mut manifests = ManifestWorkspace::load(root).unwrap();
+    let result = prepare(
+        &mut manifests,
+        &["zbase".into()],
+        &FakeRegistry {
+            versions: [("zbase".to_owned(), versions(&["1.0.0"]))]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+        RunMode::DryRun,
+    )
+    .unwrap();
+    assert!(write_release_manifest(&root.join("bad.json"), "not-a-sha", &result.plan).is_err());
+    let manifest = forge_release::model::ReleaseManifest {
+        format_version: 1,
+        base_commit: BASE_COMMIT.to_owned(),
+        plan: result.plan,
+    };
+    let workspace = load_workspace(root).unwrap();
+    assert!(forge_release::publish::validate_manifest(&workspace, &manifest).is_err());
+    let encoded = serde_json::to_value(forge_release::model::ReleaseManifest {
+        format_version: forge_release::model::RELEASE_FORMAT_VERSION,
+        base_commit: BASE_COMMIT.to_owned(),
+        plan: manifest.plan,
+    })
+    .unwrap();
+    assert!(serde_json::from_value::<forge_release::model::ReleaseManifest>(encoded).is_ok());
+}
+
+#[test]
 fn malformed_manifest_and_missing_lockfile_are_reported() {
     let dir = fixture();
     let root = dir.path();
@@ -306,7 +373,7 @@ fn prepare_reload_validate_use_post_edit_dev_dependency_order() {
     )
     .unwrap();
     assert_eq!(result.plan.publish_order[0].name, "zsupport");
-    write_release_manifest(&root.join("release-plan.json"), &result.plan).unwrap();
+    write_release_manifest(&root.join("release-plan.json"), BASE_COMMIT, &result.plan).unwrap();
     let loaded = load_workspace(root).unwrap();
     let manifest = forge_release::publish::read_manifest(&root.join("release-plan.json")).unwrap();
     forge_release::publish::validate_manifest(&loaded, &manifest).unwrap();

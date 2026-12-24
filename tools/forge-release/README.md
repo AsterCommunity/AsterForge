@@ -9,30 +9,33 @@ versions.
 
 1. Change a crate's package.version in your normal feature/fix PR. This is release
    intent. Do not bump downstream package versions just because they depend on it.
-2. Normal CI syncs local dependency pins in its disposable checkout. Its locked
-   mode permits only existing local package version identities to change and
-   rejects missing third-party lock entries rather than regenerating the lock,
-   then tests the changed crates and their transitive consumers. Fix incompatible
-   APIs in the owning repositories; bump additional packages when you intend to
-   publish their changes too.
+2. Run `forge-release sync` in the version PR and commit its dependency-only edits
+   and Cargo.lock. Forge Release Checks runs `forge-release check` on the committed
+   tree and rejects a stale pin or lock entry. Rust CI still syncs local pins in its
+   disposable checkout (existing local package identities only, never missing
+   third-party lock entries) and tests the changed crates and their transitive
+   consumers. Fix incompatible APIs in the owning repositories; bump additional
+   packages when you intend to publish their changes too.
 3. After main CI succeeds, Prepare Forge release PR queries crates.io and opens or
    updates automation/forge-release. Its PR records dependency-only manifest edits,
-   Cargo.lock and release-plan.json. Existing versions, including yanked versions,
-   are never treated as new release intent. Registry failures abort preparation.
+   Cargo.lock and release-plan.json (format 2, anchored to `base_commit`, the master
+   commit prepare ran on). Existing versions, including yanked versions, are never
+   treated as new release intent. Registry failures abort preparation. Because
+   `base_commit` changes with every master commit, any later master commit while
+   versions remain unpublished produces a new plan and release PR; the merged
+   release PR's own commit is skipped, so preparation is not recursive.
 4. Review and merge that PR. Both Rust CI and Forge Release Checks must succeed
-   for the exact merge SHA. Publication also verifies that this SHA belongs to a
-   merged release PR from this repository's automation branch which changes the
-   release plan. CI completion dispatches a separate workflow_dispatch run with
-   that fixed SHA, because crates.io rejects workflow_run OIDC identities. The
-   dispatched run repeats the same review and CI gates. A label or a plan file
-   alone does not authorize publication. Before requesting credentials, the
-   dispatched run also requires the most recent completed Rust Full Validation
-   (`rust-full.yml`) run on master to be green and to cover the release inputs:
-   it ran on the release commit, or on an ancestor with no change since to a
-   released crate, the root Cargo.toml or Cargo.lock (#268, .github/CI.md
-   "Release automation"). Otherwise publish is skipped and the run fails with a
-   link to that run. To recover, dispatch `rust-full.yml` on master, wait for it
-   to pass, then rerun Publish Forge release plan with the full release SHA.
+   for the exact merge SHA. Publication verifies that this SHA belongs to a merged
+   release PR from this repository's automation branch which changes the release
+   plan. CI completion dispatches a separate workflow_dispatch run with that fixed
+   SHA, because crates.io rejects workflow_run OIDC identities. The dispatched run
+   repeats the same gates and rejects a plan that is not format 2; `validate`
+   requires `base_commit` to be an ancestor of the release commit and the plan to
+   equal the workspace recomputation. There is no Rust Full Validation gate
+   (`.github/CI.md` "Release automation"). A transient publish failure is retried
+   by rerunning Publish Forge release plan with the same release SHA. A code or
+   test failure is fixed on master, which produces a fresh release PR and merge
+   SHA for the same unpublished versions without bumping any version again.
 5. The publisher checks the entire explicit batch, verifies normalized package
    archives, then uploads in dependency order, including versioned dev dependencies. Cargo performs its
    usual per-package build verification and registry visibility wait. The tool
@@ -89,8 +92,8 @@ crates are selected, so check rejects it on the change that adds the edge and li
 each cycle's edges with their kinds, for example
 `aster_forge_db -> aster_forge_test (dev); aster_forge_test -> aster_forge_db (dev)`.
 Remove one edge: when it exists only for a test, move that test into the crate that
-depends on the other. Forge Release Checks runs check, after the same pin sync as
-Rust CI, on every pull request that changes a manifest or Cargo.lock.
+depends on the other. Forge Release Checks runs check on the committed tree (no
+sync) on every pull request that changes a manifest, Cargo.lock or the tool.
 
 For an explicit subset, use prepare --package NAME... instead of --auto. Prepare
 refuses already-published versions and regressions within the same release line;
@@ -98,7 +101,8 @@ maintenance releases on older lines remain possible. It updates inherited,
 renamed, target-specific and direct local path dependencies, including dev/build
 requirements. It never increments a package.version. Concurrent manifest edits
 are detected before writes; Cargo resolution failures leave edits visible for
-repair and do not write a fresh release plan. Review the diff before committing.
+repair and do not write a fresh release plan. Apply mode records the current Git
+HEAD as `base_commit` in release-plan.json; review the diff before committing.
 
 ```sh
 cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- validate
@@ -114,7 +118,9 @@ For a rate limit or partial failure, honor the registry's retry time, then
 manually rerun Publish Forge release plan with the full original merge SHA.
 Already-published versions are skipped; yanked versions abort. Retrying checks the
 same reviewed plan and CI evidence. No automatic busy retry loop or forced yank
-is performed. Only the publish command without --dry-run can upload.
+is performed. Only the publish command without --dry-run can upload. `validate`
+and `publish` refuse a plan whose `base_commit` is not an ancestor of the checked
+out commit (fetch full history when running against a release commit).
 
 ## Validation
 

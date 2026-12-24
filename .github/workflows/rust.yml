@@ -35,10 +35,10 @@ on:
       - '.github/workflows/**'
 
 concurrency:
-  # One run per ref: a newer push to a pull request or to master supersedes the
-  # older run, so consecutive merges test only the latest master commit.
-  group: rust-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded pull request runs are cancelled; every master push keeps its own
+  # run because the release gate requires the exact merge SHA's push run.
+  group: rust-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

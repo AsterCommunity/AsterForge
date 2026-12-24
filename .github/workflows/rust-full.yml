@@ -18,9 +18,9 @@ permissions:
 jobs:
   # What each crate tests lives in its manifest (RFC 0002). The crate tests below run every set of
   # every crate on every OS it declares, including each crate's implicit generic set (the MSRV
-  # check, Clippy with default and with every compatible feature, docs.rs rustdoc) and, with
-  # `--full`, its feature-tests set (tests with no default features, each feature alone and every
-  # compatible feature, continuing past failures). This workflow adds only what isn't per crate.
+  # check, Clippy with default and with every compatible feature, docs.rs rustdoc) and its
+  # feature-tests set (tests with no default features, each feature alone and every compatible
+  # feature, continuing past failures). This workflow adds only what isn't per crate.
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
@@ -110,7 +110,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build the crate test matrix (RFC 0002)
         id: plans
-        run: echo "matrix=$(uv run --locked scripts/ci/crate-test-plan.py --list --full)" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(uv run --locked scripts/ci/crate-test-plan.py --list)" >> "$GITHUB_OUTPUT"
 
   crate-tests:
     name: Crate tests

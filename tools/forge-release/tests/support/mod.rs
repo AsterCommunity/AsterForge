@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const BASE_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
 pub fn package(name: &str, dependencies: Vec<Dependency>) -> Package {
     Package {
         id: name.into(),

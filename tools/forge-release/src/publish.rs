@@ -1,7 +1,9 @@
 //! Publication validates a reviewed batch before delegating archives and uploads.
 
 use crate::{
-    model::{CrateVersion, ReleaseManifest, RunMode, Workspace},
+    model::{
+        CrateVersion, RELEASE_FORMAT_VERSION, ReleaseManifest, RunMode, Workspace, is_commit_sha,
+    },
     prepare::validate_new_version,
     registry::Registry,
 };
@@ -151,10 +153,17 @@ pub fn read_manifest(path: &Path) -> Result<ReleaseManifest> {
 
 /// Reject stale versions, duplicate roots, publish=false members and reordered batch metadata.
 pub fn validate_manifest(workspace: &Workspace, manifest: &ReleaseManifest) -> Result<()> {
-    if manifest.format_version != 1 {
+    if manifest.format_version != RELEASE_FORMAT_VERSION {
         bail!(
-            "unsupported release plan format {}",
-            manifest.format_version
+            "unsupported release plan format {} (expected {}); prepare a new release plan",
+            manifest.format_version,
+            RELEASE_FORMAT_VERSION
+        );
+    }
+    if !is_commit_sha(&manifest.base_commit) {
+        bail!(
+            "release plan base_commit {:?} is not a full 40-character commit SHA",
+            manifest.base_commit
         );
     }
     let names: Vec<_> = manifest

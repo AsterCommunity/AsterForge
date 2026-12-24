@@ -1,7 +1,10 @@
 //! CLI dispatch keeps local preparation separate from registry-authorized publication.
 
 use crate::{
-    checks::{check_workspace, load_workspace, refresh_lockfile, repository_root},
+    checks::{
+        check_workspace, load_workspace, refresh_lockfile, repository_head, repository_root,
+        require_base_ancestor,
+    },
     manifest::ManifestWorkspace,
     model::RunMode,
     output::{print_plan, print_prepare, print_publish, print_release_issues},
@@ -158,7 +161,12 @@ pub fn run() -> Result<()> {
                 refresh_lockfile(&root).context(
                     "dependency edits are present; fix Cargo resolution and rerun prepare",
                 )?;
-                write_release_manifest(&root.join("release-plan.json"), &result.plan)?;
+                let base_commit = repository_head(&root)?;
+                write_release_manifest(
+                    &root.join("release-plan.json"),
+                    &base_commit,
+                    &result.plan,
+                )?;
                 let description = format!(
                     "## Forge release\n\nOnly manually versioned crates are published. Downstream package versions stay unchanged.\n\n{}\n\nCI verifies all affected consumers. Security release scope is maintainer-owned.\n",
                     result
@@ -180,11 +188,15 @@ pub fn run() -> Result<()> {
         }
         Command::Validate => {
             let workspace = checked_workspace(&root)?;
-            validate_manifest(&workspace, &read_manifest(&root.join("release-plan.json"))?)?;
+            let manifest = read_manifest(&root.join("release-plan.json"))?;
+            validate_manifest(&workspace, &manifest)?;
+            require_base_ancestor(&root, &manifest.base_commit)?;
         }
         Command::Publish { dry_run, format } => {
             let workspace = checked_workspace(&root)?;
             let manifest = read_manifest(&root.join("release-plan.json"))?;
+            validate_manifest(&workspace, &manifest)?;
+            require_base_ancestor(&root, &manifest.base_commit)?;
             let registry = CratesIoRegistry::new("https://crates.io/api/v1/crates")?;
             let mut publisher = CargoPublisher::new(&root);
             let mode = if dry_run {

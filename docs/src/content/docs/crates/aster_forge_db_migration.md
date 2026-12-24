@@ -624,7 +624,7 @@ uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqli
 uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-links
 ```
 
-打开 SQLite 的单元测试都标了 `#[cfg(feature = "sqlite")]`，用 SQLite 的集成测试 target 在 `required-features` 里带 `sqlite`；容器套件也在 SQLite 上跑同样的用例，所以 `database-container-tests` 带上 `sqlite`。不需要数据库的单元测试在每种构建里都跑。Full Validation 的 `feature-tests` 逐个 feature 配置单独跑 `cargo test -p`，没有别的 workspace 成员替它补 feature。
+打开 SQLite 的单元测试都标了 `#[cfg(feature = "sqlite")]`，用 SQLite 的集成测试 target 在 `required-features` 里带 `sqlite`；容器套件也在 SQLite 上跑同样的用例，所以 `database-container-tests` 带上 `sqlite`。不需要数据库的单元测试在每种构建里都跑。隐式的 `feature-tests` 逐个 feature 配置单独跑 `cargo test -p`，没有别的 workspace 成员替它补 feature。
 
 单元测试覆盖配置边界、SQLite commit/rollback、跨数据库 SQL 生成、索引幂等行为和非法 identifier。容器测试使用真实 PostgreSQL 与 MySQL，验证相同 namespace 的并发串行化，以及 callback 失败后锁可以继续获取。产品仓库仍需通过本地 Cargo patch 保留 migration history、fresh database 和滚动升级兼容测试。
 

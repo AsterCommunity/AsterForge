@@ -125,12 +125,16 @@ fn duplicate_package_names_and_stale_manifest_are_rejected() {
     );
     let workspace = graph(vec![package("base", vec![])]);
     let mut manifest = forge_release::model::ReleaseManifest {
-        format_version: 1,
+        format_version: forge_release::model::RELEASE_FORMAT_VERSION,
+        base_commit: BASE_COMMIT.to_owned(),
         plan: workspace.plan(&["base".into()], &[]).unwrap(),
     };
     manifest.plan.changed[0].version = "9.0.0".into();
     assert!(validate_manifest(&workspace, &manifest).is_err());
-    manifest.format_version = 2;
+    manifest.format_version = 1;
+    assert!(validate_manifest(&workspace, &manifest).is_err());
+    manifest.format_version = forge_release::model::RELEASE_FORMAT_VERSION;
+    manifest.base_commit = "not-a-sha".into();
     assert!(validate_manifest(&workspace, &manifest).is_err());
 }
 
