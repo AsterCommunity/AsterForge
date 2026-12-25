@@ -8,11 +8,15 @@ const workflow = name => readFileSync(join(__dirname, '..', 'workflows', name), 
 
 // Check the release workflow's single-line `uses:` fields, including named steps.
 // Reviewers verify the tag against upstream; release checks must work offline.
+// AsterCommunity/aster-automation is the organization's own action: it is
+// pinned to its moving vX.Y tag, which the action's tag ruleset only moves
+// forward within the minor line.
+const AUTOMATION_TAG = /^AsterCommunity\/aster-automation@v\d+\.\d+$/;
 function invalidReleasePins(source) {
   const fields = source.matchAll(/^[ \t]*(?:-[ \t]+)?uses[ \t]*:(.*)$/gm);
   const remote = Array.from(fields, match => match[1].trim()).filter(action => !action.startsWith('./'));
   assert.ok(remote.length, 'no remote uses: fields found in the release workflow');
-  return remote.filter(action => !/^[^@\s]+@[0-9a-f]{40}\s+# (?:v\d+(?:\.\d+)*|post-v\d+(?:\.\d+)*)$/.test(action));
+  return remote.filter(action => !AUTOMATION_TAG.test(action) && !/^[^@\s]+@[0-9a-f]{40}\s+# (?:v\d+(?:\.\d+)*|post-v\d+(?:\.\d+)*)$/.test(action));
 }
 
 test('every remote action in the publication workflow pins a full commit and names its upstream tag', () => {
@@ -24,11 +28,13 @@ test('release pins exclude local steps but reject floating refs, malformed SHAs 
   const invalid = ['v1', 'stable', commit.slice(1), commit + '0', commit.slice(1) + 'z']
     .map(ref => `org/action@${ref} # v1`);
   invalid.push(`org/action@${commit}`);
+  invalid.push('AsterCommunity/aster-automation@v0.1.12', 'AsterCommunity/aster-automation@main');
   const steps = [
     '- uses: ./.github/actions/sync-forge-dependencies',
     '# - uses: org/action@unused',
     `- uses: org/action@${commit} # v1.2.3`,
     `- uses: org/action@${commit} # post-v1.2.3`,
+    '- uses: AsterCommunity/aster-automation@v0.1',
     ...invalid.map(action => `- name: Named step\n  uses: ${action}`),
     '- uses: org/action@main',
   ];
