@@ -68,7 +68,6 @@ use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::{MailOutboxCreate, MailSupersede, MailTemplateCode};
 use aster_forge_tasks::TaskWakeup;
-use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use aster_forge_utils::url::PublicSiteOrigins;
 use aster_forge_validation::email::NormalizedEmail;
