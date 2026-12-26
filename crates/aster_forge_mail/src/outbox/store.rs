@@ -242,7 +242,7 @@ impl MailOutboxStore {
     /// # Waking the dispatcher
     ///
     /// `create_in` writes only inside `txn`; it cannot know when the product commits, so it does
-    /// not notify the dispatcher. Notify the consumer's [`wakeup`](crate::MailOutboxConsumer::wakeup)
+    /// not notify the dispatcher. Notify the consumer's `wakeup` (feature `runtime-component`)
     /// **after the commit** — right after it, or from the product's own
     /// [`TransactionEffects`](aster_forge_db::transaction::TransactionEffects) when the outcome
     /// may have committed (committed or unknown; an extra wake is harmless), as Forge's account
