@@ -1,0 +1,87 @@
+[package]
+name = "aster_forge_captcha"
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Feature-gated captcha provider drivers for Aster services"
+readme = "README.md"
+keywords = ["captcha", "turnstile", "authentication"]
+categories = ["authentication"]
+publish = true
+
+[package.metadata.aster-forge]
+# Protocol only: the provider drivers over L0 crates, no tables. `aster_forge_auth`'s `captcha`
+# feature holds the challenge kernel.
+layer = "L1"
+# `CaptchaRenderPreset` implements `SettingValue` like the mail settings (`captcha → config`).
+same-layer-deps = ["aster_forge_config"]
+
+# Isolated consumers keep the image renderer out of a build that only verifies tokens, and the
+# HTTP client out of a build that only renders images.
+[[package.metadata.aster-forge.test]]
+name = "feature-consumers"
+script = "scripts/test-http-crypto-features.py"
+toolchain = "msrv"
+
+# Each driver alone, the way a product with one captcha kind builds it. The implicit
+# `feature-tests` set tests these builds; `cargo test` does not fail on warnings, so this set
+# adds Clippy.
+[[package.metadata.aster-forge.test]]
+name = "image-only"
+no-default-features = true
+features = ["image"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "turnstile-only"
+no-default-features = true
+features = ["turnstile"]
+checks = ["clippy"]
+
+[package.metadata.docs.rs]
+# No TLS backend: the product chooses one on `aster_forge_http`.
+features = ["image", "turnstile"]
+
+[features]
+default = []
+# The server-rendered text captcha (`captcha-rs`, JPEG data URI).
+image = ["dep:captcha-rs", "dep:tokio", "tokio/rt"]
+# Cloudflare Turnstile token verification (`siteverify`).
+turnstile = [
+    "dep:aster_forge_http",
+    "dep:aster_forge_tls",
+    "dep:serde_json",
+    "dep:url",
+]
+
+[dependencies]
+aster_forge_config.workspace = true
+aster_forge_http = { workspace = true, optional = true }
+aster_forge_logging.workspace = true
+aster_forge_macros.workspace = true
+aster_forge_tls = { workspace = true, optional = true }
+aster_forge_utils.workspace = true
+async-trait.workspace = true
+captcha-rs = { workspace = true, features = ["text", "jpeg"], optional = true }
+serde.workspace = true
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The verification tests pin their mock server's needs only: a self-signed certificate for the
+# pinned siteverify host and a TLS listener under the one rustls provider.
+aster_forge_http = { workspace = true, features = ["rustls-aws-lc-rs"] }
+rcgen.workspace = true
+# `reqwest::Certificate` for the pinned test root.
+reqwest.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

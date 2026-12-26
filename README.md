@@ -89,6 +89,7 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 | [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE layer |
 | [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Bridge contracts for Apple File Provider extensions |
 | [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | External auth provider drivers: the OIDC and OAuth2 protocol, the claims-to-profile mapping and its evidence; protocol only |
+| [`aster_forge_captcha`](https://forge.docs.astercosm.com/crates/aster_forge_captcha/) | Captcha provider drivers: the image renderer (`captcha-rs`) and Cloudflare Turnstile verification; protocol only |
 
 ### L2: domains
 
