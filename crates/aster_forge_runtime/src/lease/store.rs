@@ -201,15 +201,17 @@ impl RuntimeLeaseDbStore {
 
     /// Who holds the lease `lease_id` now, by the store's clock (the one set on
     /// the `ForgeReady` it was connected from): its owner, the generation of
-    /// that owner's acquisition and the stored expiry.
+    /// that owner's acquisition and the stored expiry. It takes no `now`
+    /// parameter by design: the store reads its own clock (#286), so callers
+    /// pass no time.
     ///
     /// - `None` when no row exists (the lease was never acquired).
-    /// - `None` when the lease has expired at `now` (`expires_at <= now`,
+    /// - `None` when the lease has expired at the store's reading `now` (`expires_at <= now`,
     ///   compared at the stored microsecond precision), including a released
     ///   lease (its expiry is the Unix epoch): it is the same boundary at which another owner's acquisition
     ///   takes the lease over, so this returns `Some` exactly when
-    ///   [`try_acquire`](Self::try_acquire) by another owner at
-    ///   `now` would stay standby. An expired lease that nobody has taken over
+    ///   [`try_acquire`](Self::try_acquire) by another owner at the same reading would stay
+    ///   standby. An expired lease that nobody has taken over
     ///   is not held, even though its owner's fence still passes
     ///   [`check_fence_in`](Self::check_fence_in) until a takeover.
     /// - Otherwise the stored owner, generation and expiry.
