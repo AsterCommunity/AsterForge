@@ -179,7 +179,7 @@ macro_rules! cache_backend_forward {
             ready: &'life1 $crate::GcraReady,
             key: &'life2 str,
             limit: $crate::GcraLimit,
-            clock: &'life3 dyn aster_forge_utils::time::TimeSource,
+            clock: &'life3 $crate::__private::TimeSource<'life3>,
             fallback: $crate::GcraFallback,
         ) -> ::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = ::std::result::Result<$crate::GcraOutcome, $crate::GcraError>> + ::std::marker::Send + 'async_trait>>
         where 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait, Self: 'async_trait {

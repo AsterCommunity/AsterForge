@@ -735,3 +735,32 @@ async fn test_delete_one_in_group_removes_only_the_named_leaf() {
         "the delete voids the fill the lookup issued"
     );
 }
+
+/// The forwarding macro names every type through `$crate`: a caller whose scope shadows (or does
+/// not depend on) `aster_forge_utils` still compiles the expansion.
+mod without_utils_in_scope {
+    use std::sync::Arc;
+
+    use aster_forge_cache::CacheBackend as _;
+
+    /// Shadow the external crate for this module so a bare `aster_forge_utils::` path in the
+    /// expansion fails to resolve.
+    mod aster_forge_utils {}
+
+    struct Wrapper(Arc<dyn aster_forge_cache::CacheBackend>);
+
+    #[async_trait::async_trait]
+    impl aster_forge_cache::CacheBackend for Wrapper {
+        aster_forge_cache::cache_backend_forward!(0);
+    }
+
+    #[tokio::test]
+    async fn the_forwarding_macro_resolves_types_through_its_own_crate() {
+        let inner: Arc<dyn aster_forge_cache::CacheBackend> = Arc::new(
+            aster_forge_cache::MemoryCache::new(60, aster_forge_cache::CacheMetrics::disabled()),
+        );
+        let wrapper = Wrapper(inner);
+        assert_eq!(wrapper.backend_name(), "memory");
+        assert_eq!(wrapper.scope(), aster_forge_cache::CacheScope::Process);
+    }
+}

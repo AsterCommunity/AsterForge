@@ -22,6 +22,8 @@
 
 use std::borrow::Cow;
 
+#[doc(hidden)]
+pub mod __private;
 mod backend;
 mod group;
 #[cfg(feature = "runtime-component")]
