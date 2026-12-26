@@ -3,7 +3,7 @@
 Shared API response and pagination helpers for Aster services.
 
 This crate contains small HTTP-facing types that are useful across service boundaries:
-bounded limit query parsing, limit/offset pagination, cursor-page response shapes, cursor
+bounded limit query parsing, cursor pagination, cursor-page response shapes, cursor
 validation helpers, overfetch trimming, and simple sort-order serialization. It deliberately
 avoids depending on any concrete web framework or product entity so handlers can adapt it to
 Axum, Actix, `OpenAPI` generation, or test-only fixtures.

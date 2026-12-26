@@ -41,9 +41,10 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# With second factors and invitations (as AsterDrive adopts it): the MFA store, the
-# verification tokens and cooldowns, the decision events, the account import and the account flows
-# (with the invitations) on SQLite, with the accounts, verification and MFA sets migrated.
+# With second factors and invitations (AsterDrive's account kernel without external sign-in): the
+# MFA store, the verification tokens and cooldowns, the decision events, the account import and the
+# account flows (with the invitations) on SQLite, with the accounts, verification and MFA sets
+# migrated. `server-mfa-invitations` lints the full Drive build, external sign-in included.
 [[package.metadata.aster-forge.test]]
 name = "mfa"
 no-default-features = true
@@ -67,8 +68,8 @@ checks = ["test", "doctest", "clippy", "doc"]
 # What each product's server builds, without the migration crate or the test support, linted
 # and documented (rustdoc with `-D warnings` catches links to items that exist only with another
 # feature or with `migrations`): AsterYggdrasil's `accounts` + `external` + `invitations`,
-# AsterDrive's `accounts` + `mfa` + `invitations`. The implicit `feature-tests` set tests each
-# feature alone.
+# AsterDrive's `accounts` + `mfa` + `invitations` + `external` (`password` is implied by
+# `accounts`). The implicit `feature-tests` set tests each feature alone.
 [[package.metadata.aster-forge.test]]
 name = "server-external-invitations"
 no-default-features = true
@@ -79,7 +80,7 @@ checks = ["clippy", "doc"]
 [[package.metadata.aster-forge.test]]
 name = "server-mfa-invitations"
 no-default-features = true
-features = ["mfa", "invitations"]
+features = ["mfa", "invitations", "external"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 

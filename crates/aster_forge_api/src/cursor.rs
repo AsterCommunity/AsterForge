@@ -115,11 +115,13 @@ pub struct IdCursor {
     pub id: i64,
 }
 
-/// String value plus numeric id cursor for resources sorted by text and then id.
+/// String value plus numeric id cursor for a resource ordered by an opaque string position and
+/// then id. `value` is chosen by the endpoint (commonly a JSON-encoded sort value) and the
+/// endpoint decides how to decode it; Forge only checks that it is non-blank.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
 pub struct StringIdCursor {
-    /// Cursor string value.
+    /// Cursor position value, opaque to Forge: the endpoint encodes and decodes it.
     pub value: String,
     /// Cursor numeric id used as a stable tie breaker.
     pub id: i64,
