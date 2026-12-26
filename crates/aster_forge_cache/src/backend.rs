@@ -3,6 +3,8 @@
 //! (`memory`, `redis`) with the reservation set they share, and [`create_cache`], the one
 //! constructor.
 
+// Only the doc comment lives there: `cache_backend_forward!` is exported at the crate root.
+mod forward;
 #[cfg(feature = "memory")]
 pub(super) mod memory;
 #[cfg(feature = "redis")]
@@ -242,6 +244,13 @@ pub trait CacheBackend: Send + Sync {
     ) -> FillOutcome;
     /// Removes the entries `leaves` of `group`, and voids the fills of lookups that read them.
     async fn delete_in_group(&self, group: &CacheGroup, leaves: &[&str]);
+    /// Removes the entry `leaf` of `group`, and voids the fills of lookups that read it: the
+    /// one-leaf form of [`delete_in_group`](Self::delete_in_group), so a caller does not build a
+    /// one-element slice. Backends with a direct single-leaf delete may override it; the default
+    /// calls `delete_in_group` with that one leaf.
+    async fn delete_one_in_group(&self, group: &CacheGroup, leaf: &str) {
+        self.delete_in_group(group, &[leaf]).await;
+    }
     /// Invalidates every entry of `group` and of every group under it, at a cost independent of
     /// how many there are: the group's generation is dropped, so lookups no longer match the
     /// entries tagged with it, and fills of earlier lookups store nothing. The entries are not

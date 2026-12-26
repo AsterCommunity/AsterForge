@@ -181,7 +181,12 @@ impl GroupLookup {
 /// any change committed before the load either is in the loaded value or is followed by an
 /// invalidation that makes the fill refuse.
 ///
+/// It is `Clone`: a cloned fill compares the same guard as the original, so only the first of two
+/// fills from one lookup can land, and the other stores nothing. Use it where a fill must travel
+/// through a value shared by several tasks; it cannot forge a fill for another entry.
+///
 /// [`CacheBackend::fill_in_group`]: crate::CacheBackend::fill_in_group
+#[derive(Clone)]
 pub struct GroupFill(pub(crate) FillGuard);
 
 /// Shows the kind of guard only, never the entry name.
@@ -199,6 +204,7 @@ impl std::fmt::Debug for GroupFill {
 }
 
 /// What a fill must still find for it to land.
+#[derive(Clone)]
 pub(crate) enum FillGuard {
     /// Issued by Redis: the raw generations and entry version the lookup saw.
     #[cfg(feature = "redis")]
@@ -212,6 +218,7 @@ pub(crate) enum FillGuard {
 
 /// A fill issued by Redis.
 #[cfg(feature = "redis")]
+#[derive(Clone)]
 pub(crate) struct RedisFill {
     pub(crate) group: CacheGroup,
     pub(crate) leaf: Box<str>,
@@ -222,6 +229,7 @@ pub(crate) struct RedisFill {
 
 /// A fill issued by a memory group store.
 #[cfg(feature = "memory")]
+#[derive(Clone)]
 pub(crate) struct MemoryFill {
     /// The store that issued it: a fill never lands in another store.
     pub(crate) store: u64,
