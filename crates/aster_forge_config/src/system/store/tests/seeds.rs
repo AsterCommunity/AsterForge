@@ -1,5 +1,5 @@
 //! Seeding one value and rewriting a stored one: both take a string the store checks with its
-//! registry in its own transaction (#613).
+//! registry in the store's transaction (#613, #1012).
 
 use super::*;
 
@@ -96,6 +96,119 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
             .await
             .expect("find")
             .is_none()
+    );
+}
+
+/// A row ensured inside the caller's transaction commits or rolls back with it, and a refused
+/// value leaves nothing for the caller to commit.
+#[tokio::test]
+async fn ensure_system_value_if_missing_in_shares_the_callers_transaction() {
+    let store = sqlite_store().await;
+    transaction::with_transaction(&store.db, async |txn| {
+        assert_eq!(
+            store
+                .ensure_system_value_if_missing_in(txn, PRIMARY_KEY, "value")
+                .await?,
+            Seeded::Inserted
+        );
+        assert_eq!(
+            store.find_in(txn, PRIMARY_KEY).await?.map(|row| row.value),
+            Some("value".to_owned()),
+            "the caller's transaction sees its own insert"
+        );
+        assert_eq!(
+            store
+                .ensure_system_value_if_missing_in(txn, PRIMARY_KEY, "other")
+                .await?,
+            Seeded::AlreadyPresent
+        );
+        Ok::<_, SystemConfigStoreError>(())
+    })
+    .await
+    .expect("commit");
+    assert_eq!(
+        store
+            .find(PRIMARY_KEY)
+            .await
+            .expect("find")
+            .expect("row")
+            .value,
+        "value"
+    );
+
+    let txn = transaction::begin_write(&store.db).await.expect("begin");
+    assert_eq!(
+        store
+            .ensure_system_value_if_missing_in(&txn, ARRAY_KEY, r#"["https://example.com"]"#)
+            .await
+            .expect("insert"),
+        Seeded::Inserted
+    );
+    transaction::rollback(txn).await.expect("rollback");
+    assert!(
+        store.find(ARRAY_KEY).await.expect("find").is_none(),
+        "the insert rolled back with the caller's transaction"
+    );
+
+    let refused = transaction::with_transaction(&store.db, async |txn| {
+        let unknown = store
+            .ensure_system_value_if_missing_in(txn, "unknown_config_key", "value")
+            .await
+            .expect_err("unregistered key");
+        assert!(
+            matches!(
+                &unknown,
+                SystemConfigStoreError::UnregisteredSystemKey { key }
+                    if key == "unknown_config_key"
+            ),
+            "{unknown:?}"
+        );
+        Err::<(), _>(
+            store
+                .ensure_system_value_if_missing_in(txn, ARRAY_KEY, "a, b")
+                .await
+                .expect_err("refused value"),
+        )
+    })
+    .await
+    .expect_err("the refused value fails the transaction");
+    assert!(
+        matches!(&refused, SystemConfigStoreError::RefusedValue(_)),
+        "{refused:?}"
+    );
+    assert!(store.find(ARRAY_KEY).await.expect("find").is_none());
+}
+
+/// The dependency validator reads the rows of the caller's transaction, its own uncommitted
+/// writes included: the ensured `plain = on` satisfies `checked = true` in one transaction.
+#[tokio::test]
+async fn ensure_system_value_if_missing_in_checks_against_the_transactions_rows() {
+    let log = std::sync::Arc::new(aster_forge_db::testing::statement_log::StatementLog::default());
+    let store = recorded_store(&log).await;
+    transaction::with_transaction(&store.db, async |txn| {
+        assert_eq!(
+            store
+                .ensure_system_value_if_missing_in(txn, "plain", "on")
+                .await?,
+            Seeded::Inserted
+        );
+        assert_eq!(
+            store
+                .ensure_system_value_if_missing_in(txn, "checked", "true")
+                .await?,
+            Seeded::Inserted
+        );
+        Ok::<_, SystemConfigStoreError>(())
+    })
+    .await
+    .expect("the validator reads the row inserted in the same transaction");
+    assert_eq!(
+        store
+            .find("checked")
+            .await
+            .expect("find")
+            .map(|row| row.value),
+        Some("true".to_owned())
     );
 }
 

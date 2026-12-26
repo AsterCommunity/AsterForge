@@ -409,10 +409,10 @@ registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `Co
 
 `normalize_value(lookup, key, value)` 是完整校验，按顺序执行：查找定义、输入结构校验、解析成设置类型并存它的 `Display`（拒绝时是 `ConfigCoreError::InvalidTypedValue`）、输出结构校验、dependency validator。boolean 类型的定义先去掉首尾空白再解析。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新；validator 用 `ConfigKey::read(lookup)` 读其他设置。
 
-**写入只收 registry 造的值**（#522）：`normalize_value` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`storage_value` 和 `value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。`upsert` / `upsert_in` 只收 `StorageValue`（`SystemConfigUpsert.value` 持有它，测试 helper 可以直接返回一个 upsert）。`ensure_system_value_if_missing(key, value)` 和 `rewrite_value_in` 的闭包给的是存储字符串，但由 store 用自己的 registry 在自己的事务里检查（#613），拒绝时返回 `SystemConfigStoreError::RefusedValue`，什么都不写。请求值的大小限制与 registry 默认值的错误分类见下文“值的上限”。
+**写入只收 registry 造的值**（#522）：`normalize_value` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`storage_value` 和 `value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。`upsert` / `upsert_in` 只收 `StorageValue`（`SystemConfigUpsert.value` 持有它，测试 helper 可以直接返回一个 upsert）。`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 和 `rewrite_value_in` 的闭包给的是存储字符串，但由 store 用自己的 registry 在事务里检查（#613），拒绝时返回 `SystemConfigStoreError::RefusedValue`，什么都不写。请求值的大小限制与 registry 默认值的错误分类见下文“值的上限”。
 
 - **秘密**：以密封形式存的设置用 `SealedSecret` 类型（`SettingValue::SEALED`）：要么未设置（空文本），要么是格式正确的 secret envelope（`aster_forge_crypto::SecretEnvelope`），明文会被写入检查拒绝（`InvalidTypedValue`）。这样的定义自动是 sensitive，请求路径（`value_to_storage_for_key`）直接拒绝它（`ConfigCoreError::SealedSetting`）。产品先按自己的规则检查明文、密封（`SecretSealer::seal`），再把信封交给 `normalize_value`。
-- **lookup**：请求路径上的 `normalize_value` 只是基于调用方快照的预检。带依赖校验器的 `upsert` / `upsert_in` 先取共享依赖锁，再锁定或插入目标行，按写事务中的值重验目标键。`ensure_system_value_if_missing` 和 `rewrite_value_in` 也在事务里检查候选值，只有带依赖校验器的键才为此读取已存行。先修复被依赖的旧格式，再修依赖它的设置。
+- **lookup**：请求路径上的 `normalize_value` 只是基于调用方快照的预检。带依赖校验器的 `upsert` / `upsert_in` 先取共享依赖锁，再锁定或插入目标行，按写事务中的值重验目标键。`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 和 `rewrite_value_in` 也在事务里检查候选值，只有带依赖校验器的键才为此读取已存行。先修复被依赖的旧格式，再修依赖它的设置。
 
 **跨键保证的范围**：所有写入方必须使用同一 registry，并在每一个可能破坏组合的键上声明对应规则。例如 A 与 B 不能同时开启，A 和 B 都要校验对方。store 只运行目标键的校验器，不会反向查找依赖它的键。没有校验器的普通键不参与串行化；未注册的 custom 键没有可供校验器读取的 `ConfigKey`，它的 upsert 和删除都只锁目标行。单独加锁不能验证删除后的组合。
 
@@ -543,19 +543,20 @@ system_config_store.ensure_defaults().await?;
 | `delete_custom_in(txn, key)` | 产品事务 | 只删除当前 registry 未声明的 custom 行；已注册的键即使尚未从 custom 接管为 system 也拒绝删除 |
 | `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 看锁住的行，返回新的存储字符串才写，store 用自己的 registry 在事务里检查，拒绝是 `RefusedValue`（#613）；返回 `ValueRewrite::{Rewritten, AlreadyStored, Declined, NoRow}`；`updated_at`、`updated_by` 不变 |
 | `ensure_defaults()` | store 的连接，自带事务 | 删除 deprecated key、插入缺失默认值、修复 system 行元数据，返回 `SeedReport` |
-| `ensure_system_value_if_missing(key, value)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}`；值由 store 在事务里检查，有 dependency validator 才读已存行（#613） |
+| `ensure_system_value_if_missing(key, value)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}`；值由 store 在事务里检查，有 dependency validator 才读已存行（#613）；自带事务就是调用下面的 `_in` |
+| `ensure_system_value_if_missing_in(txn, key, value)` | 产品事务 | 同上的事务内形式（#1012）：插入随调用方事务提交或回滚，dependency validator 读的是 `txn` 里的行（含本事务未提交写入）；插入后补时间失败返回 `AfterInsert`，调用方必须回滚 `txn` |
 
 store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出来的 store 读 reader。需要和产品数据一起提交的写入只有 `_in` 形式，类型上要求事务。
 
 **事务内读取**。不在事务里时用 `find` / `list_all`。持有事务时用 `find_in` / `list_all_in`：连接池读取会另取一个连接，看不到事务自己未提交的写入；SQLite 的写连接池只有一个连接，事务占着它，池读取会一直等这个连接，事务不结束就无法执行，直到连接池的获取超时让它失败。`_in` 读取不加锁：PostgreSQL / MySQL 上别的事务可以在本事务提交前改这一行；要按某个值决策再写，用 `lock_key_in`（SQLite 的写事务从 `BEGIN` 起持有写锁，期间没有别的写者）。例如 CLI 的 `config set` / `config import` 在写入事务里用 `list_all_in(txn)` 读当前配置，而不是在事务之前读。
 
-**时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`Clock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）。
+**时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`Clock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）；`ensure_system_value_if_missing_in` 在调用方事务里走同一段逻辑，`AfterInsert` 时由调用方回滚 `txn`。
 
-**值的上限**。三个后端上 config 值都最多 65 535 字节（`SYSTEM_CONFIG_VALUE_MAX_BYTES`，MySQL `TEXT` 的容量；PostgreSQL、SQLite 能存更多，但按同一上限拒绝）。`upsert` / `upsert_in`、`rewrite_value_in`、`ensure_system_value_if_missing` 遇到更长的值返回 `SystemConfigStoreError::ValueTooLarge { key, max_bytes }`，什么都不写；产品把它映射成校验错误。唯一的例外：已存的超长值（PostgreSQL、SQLite 上的旧行）被 `rewrite_value_in` 原样保留时不算写入，也不报错，启动规范化不会因此失败。registry 的默认值超长是 registry 的错误，`ensure_defaults` 在事务之前返回 `InvalidRegistry`（来源是 `ConfigValueProblem::TooLarge`），不是 `ValueTooLarge`。
+**值的上限**。三个后端上 config 值都最多 65 535 字节（`SYSTEM_CONFIG_VALUE_MAX_BYTES`，MySQL `TEXT` 的容量；PostgreSQL、SQLite 能存更多，但按同一上限拒绝）。`upsert` / `upsert_in`、`rewrite_value_in`、`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 遇到更长的值返回 `SystemConfigStoreError::ValueTooLarge { key, max_bytes }`，什么都不写；产品把它映射成校验错误。唯一的例外：已存的超长值（PostgreSQL、SQLite 上的旧行）被 `rewrite_value_in` 原样保留时不算写入，也不报错，启动规范化不会因此失败。registry 的默认值超长是 registry 的错误，`ensure_defaults` 在事务之前返回 `InvalidRegistry`（来源是 `ConfigValueProblem::TooLarge`），不是 `ValueTooLarge`。
 
 **写入**。`SystemConfigUpsert { value, visibility, sensitivity, updated_by }`，`value: StorageValue` 带着 key：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
 
-**锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。所有 `_in` 方法（`list_all_in`、`find_in`、`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
+**锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。所有 `_in` 方法（`list_all_in`、`find_in`、`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`、`ensure_system_value_if_missing_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
 
 **跨域锁序**。涉及依赖校验的写入优先使用独立短事务。必须与审计等操作原子提交时，顺序是 **共享依赖锁 → 配置行 → 其他领域的锁**（各领域内部仍按自己的锁序）。第一步对带校验器的键调用 `lock_key_in`、`upsert_in` 或 `rewrite_value_in`，它们会在目标行之前隐式锁住 `aster_forge_system_config_lock` 的单行，首次使用时建行。不要先锁普通键、custom 行或账号等产品行再进入这一步。
 
@@ -573,12 +574,12 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | --- | --- |
 | `KeyNotFound { key }` | `lock_key_in`、`delete_custom_in`、`delete_any`（`test-support`）；`upsert` 冲突后两次都找不到行 |
 | `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 找到 system 行或当前 registry 已声明的键（包括旧 custom 行） |
-| `UnregisteredSystemKey { key }` | `rewrite_value_in` / `ensure_system_value_if_missing` 的 key 不在 store 的 registry 里（什么都没写） |
+| `UnregisteredSystemKey { key }` | `rewrite_value_in` / `ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 的 key 不在 store 的 registry 里（什么都没写） |
 | `ForeignCheckedValue { key }` | `upsert*` 收到的 `CheckedValue` 不是 store 的 registry 造的（它带的 `RegistryId` 不同，包括同名 key 的另一个定义；什么都没写） |
 | `RefusedValue(ConfigCoreError)` | 单值播种、改写、upsert 或新默认值与存量值的组合被拒绝。自带事务会回滚；`_in` 调用方必须回滚整个事务，不能在插入后忽略拒绝继续提交 |
 | `RegisteredKeyAsCustom { key }` | `upsert*` 收到 store 的 registry 声明的 key 的 `CustomValue`（什么都没写） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
-| `ValueTooLarge { key, max_bytes }` | `upsert*`、`rewrite_value_in`（只在改写改变了值时）、`ensure_system_value_if_missing` 的值超过 `SYSTEM_CONFIG_VALUE_MAX_BYTES`（三个后端相同；什么都没写）。产品映射成校验错误 |
+| `ValueTooLarge { key, max_bytes }` | `upsert*`、`rewrite_value_in`（只在改写改变了值时）、`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 的值超过 `SYSTEM_CONFIG_VALUE_MAX_BYTES`（三个后端相同；什么都没写）。产品映射成校验错误 |
 | `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过设置类型的写入检查或依赖校验，或超过 `SYSTEM_CONFIG_VALUE_MAX_BYTES`（来源是 `ConfigValueProblem::TooLarge`） |
 | `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类。依赖锁行连续两次插入冲突时归为可重试的 `SerializationFailure`，应重试整个事务，不是配置键缺失；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 

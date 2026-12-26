@@ -139,7 +139,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **Template catalog validate-only entry point (`aster_forge_mail`, #986)** — `MailTemplateCatalog::validate_registrars(&[MailTemplateRegistrar])` applies the build-time rules without keeping a catalog, for a product that builds the catalog lazily (`OnceLock`); it agrees with `from_registrars` (`validate_registrars(r) == from_registrars(r).map(|_| ())`).
 - **Stable `MailConfigError::code()` (`aster_forge_mail`, #986)** — a `&'static str` label composing the refused setting and the rule (`<field>.<problem>`, such as `from_address.invalid_email`), never the value, for metrics and log labels; products branch on `field`/`problem` and label with `code()`. `MailTemplateCode` documents its `Cow<'static, str>` (so `Clone`, not `Copy`), and `MailSender::send_timeout` documents that it is required by design.
 - **`aster_forge_cache::cache_backend_forward!` (`test-support`) and group ergonomics (#989)** — the test-support feature (enable it in `[dev-dependencies]`, never in production builds) adds the forwarding macro for a `CacheBackend` test double: inside a `#[async_trait::async_trait]` `impl` block it writes every method forwarding to an inner backend and leaves `except` methods to the caller, so a double cannot silently skip a required method. Production wrappers write forwarding by hand (the trait deliberately has no default implementations and production builds do not compile the macro). `GroupFill` is `Clone` (a clone is the same guard; only the first fill lands), and `CacheBackend::delete_one_in_group` deletes one leaf (the default calls `delete_in_group` with that one leaf). Product adoption: AsterDrive's forwarding test doubles open the feature in `[dev-dependencies]` and drop their hand-written forwarding, and its single-leaf `delete_in_group(..., &[leaf])` calls use `delete_one_in_group`.
-- **`RuntimeCorsPolicy::default()` and `PublicSiteOrigins::try_from(Vec<String>)` (#976)** — `RuntimeCorsPolicy::default()` is the disabled policy (no origins, credentials refused, no preflight cache or public origin), for a product literal that only overrides a few fields. `PublicSiteOrigins::try_from(Vec<String>)` normalizes and de-duplicates a list the way `FromStr` does (blank entries dropped; an empty list is valid), so products stop round-tripping a list through JSON text.
+- **`RuntimeCorsPolicy::default()` and `PublicSiteOrigins::try_from(Vec<String>)` (#976)** — `RuntimeCorsPolicy::default()` is the disabled policy (`CorsGrant::Disabled`, no preflight cache or public origin), for a product literal that only overrides a few fields. `PublicSiteOrigins::try_from(Vec<String>)` normalizes and de-duplicates a list the way `FromStr` does (blank entries dropped; an empty list is valid), so products stop round-tripping a list through JSON text.
+- **`SystemConfigStore::ensure_system_value_if_missing_in` (`aster_forge_config`, #1012)** — the in-transaction form of `ensure_system_value_if_missing`: it takes `txn: &impl InTransaction`, checks the value with the store's registry in `txn` (a dependency validator reads the rows of `txn`, uncommitted writes included), inserts with `insert_locked` and stamps from the store's clock, so the insert commits or rolls back with the caller's transaction. `ensure_system_value_if_missing` opens its own transaction and calls it. Product adoption: AsterDrive `src/db/repository/system_initialization_repo.rs` calls it inside the storage-topology write transaction instead of the workaround (`find_in` + `upsert_in`); no other product call site exists.
 
 - **`aster_forge_mail::MailOutboxDispatchConfigError` and `MailOutboxDispatchConfig::mark_sent_retry_delays_ms(delays)`** — dispatch configuration is validated at construction; retry delays go through a setter capped at 300,000 ms total (#506).
 - **`aster_forge_storage_core::S3BucketProblem` and `S3ConfigError::InvalidBucket`** — S3 bucket names are validated against the S3 rules (3–63 chars, `[a-z0-9.-]`, alphanumeric ends, no adjacent dots) (#506).
@@ -8888,6 +8889,33 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `0.1.0-alpha.6` to `0.1.0-alpha.7` for automatic rate-limit bucket cleanup
   and the scrape Basic auth feature; no other in-workspace crate depends on it
   at runtime.
+- **Mail security and runtime CORS policy take enums, not bools (breaking, `aster_forge_mail`,
+  `aster_forge_middleware`, #956)** — the field-level bools left from #687 are gone:
+  - `aster_forge_mail`: `MailRuntimeSettings::encryption_enabled: bool` is `security: MailSecurity`
+    (`Plaintext` or `Auto`: implicit TLS on port 465, required STARTTLS on every other port), and
+    `DEFAULT_MAIL_SECURITY` is `MailSecurity::Auto`; `MailSecurity::encrypts()` answers whether the
+    policy encrypts. The product's `mail_security` toggle stays a boolean in configuration
+    (`Switch`); map it once where runtime settings are built. `MailDeliveryError::Tls`'s
+    `TlsNotCompiled::what` now names the `mail_security` setting.
+  - `aster_forge_middleware`: `RuntimeCorsPolicy`'s `enabled`, `allowed_origins` and
+    `allow_credentials` fields are one `grant: CorsGrant` (`Disabled`, `Wildcard`, or
+    `List { origins, credentials: CorsCredentials }`), so a wildcard cannot carry credentials.
+    `RuntimeCorsPolicy::validate` and `sends_wildcard_origin` are gone, and `CorsAllowedOrigins`
+    is only the product's parsed origins value. Build the grant where configuration is parsed
+    with `CorsGrant::new(origins, credentials)`, which refuses `CorsAllowedOrigins::Any` with
+    `CorsCredentials::Allowed` (the `InvalidPolicy` error and text are unchanged) and maps
+    `CorsAllowedOrigins::None` to `CorsGrant::Disabled`. `CorsMiddlewareErrorKind::InvalidPolicy`
+    is now returned only by `CorsGrant::new`; a middleware `map_error` only sees `InvalidRequest`
+    and `InvalidResponse`. `RuntimeCorsPolicy::default()` remains the disabled policy.
+    Product adoption: AsterDrive `src/config/mail.rs` and `src/config/definitions.rs` map the
+    `mail_security` boolean to `MailSecurity` (default from `DEFAULT_MAIL_SECURITY.encrypts()`);
+    its `src/config/cors.rs`, `src/api/middleware/cors/mod.rs` tests and `src/config/cors.rs`
+    tests build `CorsGrant::new` / `CorsGrant` literals instead of the removed policy fields.
+    AsterYggdrasil `src/config/mail.rs` maps `MAIL_SECURITY.get()` to `MailSecurity`;
+    `src/config/cors.rs` builds `CorsGrant::new` in `build_cors_policy` and the write checks, and
+    its tests assert `policy.grant`. AsterGate `src/services/system_settings/mail.rs` maps
+    `SmtpSecurity::LoopbackPlaintext` to `MailSecurity::Plaintext` and the TLS variants to
+    `MailSecurity::Auto`.
 
 ### Fixed
 
