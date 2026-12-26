@@ -12,8 +12,10 @@
   sign-in must be recent (`Recency::Recent`), the same proof as adding a way into the account —
   and an account that has a password answers the new `PasswordChange::CurrentPasswordRequired`
   without it (`Some` for a passwordless account is checked and refused as `WrongPassword`). The
-  change's transaction re-reads the account under its lock: a password set meanwhile (a racing
-  change, a reset or an administrator's) answers `CurrentPasswordRequired` with nothing written.
+  change's transaction re-reads the account under its lock: if the session version did not move
+  yet the account has a password, it answers `CurrentPasswordRequired` with nothing written; a
+  racing change, a reset or an administrator's password bumps the version, so the lock answers
+  `SignInAgain` first.
   Second factors work as for a change (a TOTP account gives its code). `FlowPolicy` gains
   `with_external_password_change(PasswordChangeDue::{Waived, Required})` (feature `external`,
   default `Waived`): `Required` makes a provider-created account start `Password::NoneMustChange`
