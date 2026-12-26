@@ -19,7 +19,7 @@ const RESET: MailTemplateCode = MailTemplateCode::new("password_reset");
 /// says.
 fn reset(to_address: &str, idempotency_key: &str, supersede: MailSupersede) -> MailOutboxCreate {
     MailOutboxCreate {
-        idempotency_key: key(idempotency_key),
+        idempotency_key: idempotency_key.to_owned(),
         template_code: RESET,
         supersede,
         ..request(to_address)

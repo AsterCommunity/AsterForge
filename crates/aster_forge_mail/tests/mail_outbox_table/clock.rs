@@ -394,7 +394,7 @@ pub(super) async fn a_failed_stamp_rolls_back_and_a_retry_queues_once(backend: B
     let clock = ManualClock::new(at(30, 0));
     let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
-        idempotency_key: key("once:1"),
+        idempotency_key: "once:1".to_owned(),
         ..request("once@example.com")
     };
 

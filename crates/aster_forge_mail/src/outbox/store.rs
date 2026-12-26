@@ -92,6 +92,13 @@ pub enum MailOutboxStoreError {
         /// Why it was refused.
         problem: MailOutboxFieldProblem,
     },
+    /// The request's idempotency key is not a valid
+    /// [`IdempotencyKey`](aster_forge_utils::idempotency_key::IdempotencyKey): empty, longer than
+    /// [`IdempotencyKey::MAX_BYTES`](aster_forge_utils::idempotency_key::IdempotencyKey::MAX_BYTES),
+    /// or holding a byte outside printable ASCII other than space. Nothing was written. Retrying
+    /// the same request fails the same way; the caller built the key wrong.
+    #[error("the mail outbox idempotency key is invalid")]
+    InvalidIdempotencyKey(#[from] aster_forge_utils::idempotency_key::IdempotencyKeyError),
     /// The idempotency key is already taken by a row created from a different request: another
     /// mail, or the same mail with different content. Nothing was written. Retrying the same
     /// request fails the same way; the caller reused a key for two requests.
@@ -232,10 +239,23 @@ impl MailOutboxStore {
     /// The returned entry equals what a later read returns, on every backend: the store's clock
     /// readings are in stored form (microseconds, outside a leap second).
     ///
+    /// # Waking the dispatcher
+    ///
+    /// `create_in` writes only inside `txn`; it cannot know when the product commits, so it does
+    /// not notify the dispatcher. Notify the consumer's `wakeup` (feature `runtime-component`)
+    /// **after the commit** — right after it, or from the product's own
+    /// [`TransactionEffects`](aster_forge_db::transaction::TransactionEffects) when the outcome
+    /// may have committed (committed or unknown; an extra wake is harmless), as Forge's account
+    /// flows do. A wake sent before the commit can reach the runner while the row is still
+    /// invisible; the row then waits for the runner's next poll (one poll interval, not lost).
+    /// The wakeup is only an optimization either way: polling finds every due row.
+    ///
     /// # Errors
     ///
     /// [`MailOutboxStoreError::InvalidEntry`] when the request is invalid,
-    /// [`MailOutboxStoreError::IdempotencyConflict`] when its key belongs to a different request,
+    /// [`MailOutboxStoreError::InvalidIdempotencyKey`] when its key text is not a valid
+    /// `IdempotencyKey`, [`MailOutboxStoreError::IdempotencyConflict`] when its key belongs to a
+    /// different request,
     /// [`MailOutboxStoreError::AfterInsert`] when the row was inserted and setting its times
     /// failed (roll the transaction back), and [`MailOutboxStoreError::Database`] when a
     /// statement fails. An insert that skipped the row but whose read then finds no row under

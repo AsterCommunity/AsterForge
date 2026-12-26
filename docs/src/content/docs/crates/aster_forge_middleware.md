@@ -469,7 +469,7 @@ let identifier = ExactIdentifier::new(WEBDAV_NAMESPACE, credentials.username())?
 
 - `RuntimeCors`
 - `RuntimeCorsConfig`
-- `RuntimeCorsPolicy`
+- `RuntimeCorsPolicy`（`Default` 是禁用策略：无来源、不允许 credentials、无 preflight 缓存、无公开源站；#976）
 - `CorsAllowedOrigins`
 - `CorsMiddlewareError`
 - `CorsMiddlewareErrorKind`

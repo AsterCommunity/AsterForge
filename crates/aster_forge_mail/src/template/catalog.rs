@@ -139,16 +139,26 @@ impl MailTemplateCatalog {
     pub fn from_registrars(
         registrars: &[MailTemplateRegistrar],
     ) -> Result<Self, MailTemplateCatalogError> {
-        let mut builder = MailTemplateCatalogBuilder {
-            definitions: Vec::new(),
-        };
-        for registrar in registrars {
-            registrar(&mut builder);
-        }
-        validate_definitions(builder.definitions.iter().copied())?;
         Ok(Self {
-            definitions: builder.definitions,
+            definitions: collect_and_validate(registrars)?,
         })
+    }
+
+    /// Runs the registrars and validates their definitions without keeping the catalog: the
+    /// validate-only entry point for a product that builds the catalog lazily (`OnceLock`) and
+    /// wants an invalid registration to refuse startup before anything uses it.
+    ///
+    /// It applies the same rules as [`Self::from_registrars`], which is
+    /// `from_registrars(registrars).map(|_| ())`: a catalog that passes here builds there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MailTemplateCatalogError`] when any registrar adds an invalid or duplicate
+    /// template.
+    pub fn validate_registrars(
+        registrars: &[MailTemplateRegistrar],
+    ) -> Result<(), MailTemplateCatalogError> {
+        collect_and_validate(registrars).map(|_| ())
     }
 
     /// Returns registered definitions in registration order.
@@ -217,6 +227,21 @@ pub enum MailTemplateCatalogError {
         /// Duplicated variable key.
         key: &'static str,
     },
+}
+
+/// Runs each registrar on a fresh builder and validates what they added, returning the
+/// definitions in registration order.
+fn collect_and_validate(
+    registrars: &[MailTemplateRegistrar],
+) -> Result<Vec<&'static MailTemplateDefinition>, MailTemplateCatalogError> {
+    let mut builder = MailTemplateCatalogBuilder {
+        definitions: Vec::new(),
+    };
+    for registrar in registrars {
+        registrar(&mut builder);
+    }
+    validate_definitions(builder.definitions.iter().copied())?;
+    Ok(builder.definitions)
 }
 
 fn validate_definitions<'a, I>(definitions: I) -> Result<(), MailTemplateCatalogError>

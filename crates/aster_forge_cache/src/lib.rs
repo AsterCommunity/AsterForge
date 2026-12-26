@@ -22,6 +22,10 @@
 
 use std::borrow::Cow;
 
+// Macro expansion support for the test-support `cache_backend_forward!`; see `backend.rs`.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod __private;
 mod backend;
 mod group;
 #[cfg(feature = "runtime-component")]

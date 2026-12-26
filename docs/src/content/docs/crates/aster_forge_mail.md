@@ -69,7 +69,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - `MailTemplateSubject` 会 trim，不能为空，不能包含换行，最长 255 字节。
 - `MailTemplateBody`（multiline）会把 CRLF/CR 规范化成 LF，不能为空，最长 64 KiB。
 
-拒绝时返回 `MailConfigError { field, problem }`：`field` 是 `MailConfigField`（`SmtpHost`、`FromAddress`、`FromName`、`TemplateSubject`、`TemplateBody`，`as_str()` 给出 snake_case 标签），`problem` 是 `MailConfigProblem`（`Empty`、`ContainsWhitespace`、`MultipleLines`、`TooLong { max_bytes }`、`InvalidEmail(ValidationError)`，它的 `Display` 就是地址违反的那条规则，例如 `email domain must contain a dot`；分类用 `error.kind()`）。`Display` 只写设置名和规则（如 `invalid mail setting from_name: must be at most 128 bytes`），从不包含取值，也不包含产品的配置 key：key 由 `ConfigKey` 加上，registry 的拒绝是 `ConfigCoreError::InvalidTypedValue`，source 就是这个 `MailConfigError`。
+拒绝时返回 `MailConfigError { field, problem }`：`field` 是 `MailConfigField`（`SmtpHost`、`FromAddress`、`FromName`、`TemplateSubject`、`TemplateBody`，`as_str()` 给出 snake_case 标签），`problem` 是 `MailConfigProblem`（`Empty`、`ContainsWhitespace`、`MultipleLines`、`TooLong { max_bytes }`、`InvalidEmail(ValidationError)`，它的 `Display` 就是地址违反的那条规则，例如 `email domain must contain a dot`；分类用 `error.kind()`）。`Display` 只写设置名和规则（如 `invalid mail setting from_name: must be at most 128 bytes`），从不包含取值，也不包含产品的配置 key：key 由 `ConfigKey` 加上，registry 的拒绝是 `ConfigCoreError::InvalidTypedValue`，source 就是这个 `MailConfigError`。`MailConfigError::code()` 给出稳定的指标/日志标签：`<field>.<problem>`（如 `from_address.invalid_email`、`from_name.too_long`），不含量，产品按 `field`/`problem` 分支，用 `code()` 打标签（#986）。
 
 `MailRuntimeSettings` 是发送前的产品无关 SMTP 设置快照：
 
@@ -158,7 +158,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 - `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailSupersede`、`MailOutboxCreateOutcome`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
 - `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`，返回 `aster_forge_db_migration::legacy::LegacyImport`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
-- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：产品测试检查 outbox 的读取 `MailOutboxStore::find` / `find_latest`（见下）和测试 sender 用的 `SmtpFailure::refused`。
+- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：这是产品测试唯一的 Forge 测试面（#1001 确认，不改路径/可见性）：outbox 的读取 `MailOutboxStore::find` / `find_latest`（见下）与 `MailOutboxConsumer::dispatch_pass`（在 `runtime-component` 下，见下）、测试 sender 用的 `SmtpFailure::refused` 和 `testing::MemoryMailSender`（`messages()` / `last_message()` 是读已发邮件的唯一方式；`sender()` 返回交给被测代码的 `Arc<dyn MailSender>` 句柄，不读邮件；`memory_sender_ref` 已删除）。`MailOutboxRetryPolicy::delivery_failure_decision` 仍是 crate 私有（`MailOutboxDeliveryFailureDecision`），没有产品测试调用它，所以不导出；真有产品测试需要时再放到 `test-support` 下。`CapturedLogs` 在 `aster_forge_logging::test_support`（不在 mail）。
 
 如果产品要用 `MailOutboxConsumer::component(..)` 把 outbox 接进 runtime，开启：
 
@@ -225,7 +225,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready, instance)?;
 
 - `create_in(txn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`txn` 是任何 `InTransaction`（#255）：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`，在 `AuthConnection` 的事务里先绑定 `let txn = auth.transaction();`（按值返回的 `TransactionRef`，`Copy`，#404）再传 `&txn`；连接池不能编译。邮件随产品的写入一起提交，事务回滚则这行不存在。
   - 没有单独的 `create`：AsterDrive（9 处）和 AsterYggdrasil 的每一处生产入队都已经传入产品事务，因为每封邮件都属于一次业务写入（签发 token、修改邮箱、邀请）；独立的 `create` 只会诱导把邮件和它的写入拆进两个事务。确实没有业务写入的邮件，自己开一个 `with_transaction` 再调用 `create_in`。审计不同：普通审计条目走尽力而为的 `AuditWriter`，它从不加入业务事务；原子审计用 `create_in`（#272）。邮件没有尽力而为的路径，因为每一次入队都属于一次业务写入。
-  - `MailOutboxCreate::idempotency_key`（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。
+  - `MailOutboxCreate::idempotency_key` 是文本（必填，`String`），标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。`create_in` 按 `aster_forge_utils::idempotency_key::IdempotencyKey` 的规则校验它（1 到 191 字节的可打印 ASCII，不含空格），不合法时在写任何语句之前返回 `MailOutboxStoreError::InvalidIdempotencyKey(IdempotencyKeyError)`（#984）；产品只映射这一个 typed error，不用自己构造 `IdempotencyKey`。入队之后在事务提交时唤醒 dispatcher：`create_in` 不知道产品何时提交，所以不通知；提交后调 `consumer.wakeup().notify()`（或放进产品自己的 `TransactionEffects`，committed 或 unknown 时都调），见下。
   - 先是一条 `aster_forge_db::lock::insert_locked`（PostgreSQL 和 SQLite 上是不带目标的 `ON CONFLICT DO NOTHING`，任何唯一键被占都跳过这一行；MySQL 上是 `ON DUPLICATE KEY UPDATE id = id`，不是会吞掉其他错误的 `INSERT IGNORE`）。插入成功后读 store 的时钟、用一条 `UPDATE` 写入三个时间，返回 `MailOutboxCreateOutcome::Created(entry)`：由请求、insert 报告的 id 和写入的时间构造，不回读（#211），与之后读到的行在三个后端上完全相同。
   - 键已被占用时，用加锁读读出那一行，比较请求摘要：相同返回 `AlreadyPresent(entry)`（行的当前状态，可能已 claim、已发送、payload 已清空）；不同返回 `MailOutboxStoreError::IdempotencyConflict`（`Display` 不含任何值）。两种情况都没有写入。插入时键被占、读时行已不在（中间被删除）是可重试的 `Database` 错误（归为 serialization failure），同样没有写入。
   - 请求摘要是 SHA-256，只覆盖邮件内容：template code、收件地址、收件人名和 payload 字节，不含任何时间。它在插入时写入，此后不变，所以行被 retry 推迟 `next_attempt_at` 或发送后清空 payload 都不影响比较。编码带版本标签、字段长度前缀，由测试钉住。
@@ -244,7 +244,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready, instance)?;
   - `find(id)`：这一行的当前状态（`status`、`attempt_count`、`last_error`，sent/failed 之后 `payload_json` 是 `StoredMailPayload::CLEARED_JSON`），没有这一行是 `None`。
   - `find_latest(&[MailTemplateCode])`：这些 code 里最近入队的一行（id 最大），不按状态过滤；没有匹配或传空切片是 `None`。测试从它取刚入队的验证链接或邀请；自己检查 `status` / `payload_json`，这样已经发出（payload 已清空）的邮件不会被误当成更早的 pending 行。
   - 产品自己的 `deliver` 无法渲染的行（产品不发送的合法 code、无法解码的 payload）照常用 `create_in` 入队：`create_in` 接受任何合法的 `MailTemplateCode` 和任意 payload 文本，不需要另一个插入入口。
-- **发送：`MailOutboxConsumer`（#452、#100）**。它只作为自己的 runtime 组件运行（`consumer.component(config, after)`，见下文 Runtime Component）：它的 `TaskConsumer` 实现是 crate 私有的，不能放进产品自己的 `BackgroundTaskComponent` 组（那样没有 drain，组件名也不是 `MAIL_OUTBOX_COMPONENT`）；测试用 `task_consumer()`（feature `test-support`）单步 claim / execute：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）。consumer 自己持有唤醒句柄 `consumer.wakeup()`（`TaskWakeup`），产品克隆它，在入队的事务提交之后 `notify()`；账号流程也必须拿这一个句柄：另造的 `TaskWakeup::default()` 能编译，但唤醒不了任何东西，邮件要等下一次轮询。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
+- **发送：`MailOutboxConsumer`（#452、#100）**。它只作为自己的 runtime 组件运行（`consumer.component(config, after)`，见下文 Runtime Component）：它的 `TaskConsumer` 实现是 crate 私有的，不能放进产品自己的 `BackgroundTaskComponent` 组（那样没有 drain，组件名也不是 `MAIL_OUTBOX_COMPONENT`）；测试用 `task_consumer()`（feature `test-support`）单步 claim / execute：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）。consumer 自己持有唤醒句柄 `consumer.wakeup()`（`TaskWakeup`），产品克隆它，在入队的事务提交之后 `notify()`（`create_in` 不通知，因为它不知道产品何时提交；放进产品自己的 `TransactionEffects` 时 committed 或 unknown 都调，多唤醒一次无害；提交前就调可能赶在行可见之前，那次邮件等下一次轮询，不丢）；账号流程也必须拿这一个句柄：另造的 `TaskWakeup::default()` 能编译，但唤醒不了任何东西，邮件要等下一次轮询。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
   - 每封邮件约两次往返：claim 是一条带 fence 的 `UPDATE`，结果标记再一条；一批列出共用一次 `SELECT`。
   - claim 了但还没开始的行（runner 停止或没有空位时）立即释放：一个立即到期的 retry 标记，`attempt_count` 不变。已经开始的发送不会在关机时取消，它在发送超时内结束。
   - `drain()` 在关机时一轮接一轮地发送到期的行，直到某一轮什么都没 claim 或跑满 `drain_max_rounds` 轮（每轮列出最多 `batch_size` 行，逐行 claim、发送）。产品测试要逐轮推进时用 `dispatch_pass()`（feature `test-support`，只放进 dev-dependencies）；生产只用 consumer 的 runner。claim 一批时中途某条 claim 失败，这批已经 claim 到的行立即释放（立即到期，`attempt_count` 和 `last_error` 不变），不会白等整个窗口。
@@ -306,7 +306,7 @@ AsterRuntime::builder()
 
 没有第四步：runner、它的取消 token、状态和关机 drain 都在组件里（#605）。`drain()` 是 crate 私有的，只由组件的关机阶段调用。
 
-错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称）× `MailOutboxFieldProblem`：空值、超长；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）、`IdempotencyConflict`、`Clock(TimestampProblem)`（dispatch 时钟读数无法存储，读它的那一步什么都没写）、`AfterInsert(StampError)`（入队的行已写入，之后写时间失败：读数无法存储或 `UPDATE` 失败，产品回滚事务）和 `Database(DbError)`（`DbError` 连同重试分类作为 source，驱动文本不进 `Display`、`Debug` 和链，与 `AuditLogStoreError` 同形）。`MailOutboxConsumer` 的 `drain()`、`dispatch_pass()` 和 runner 的 claim/执行都以它报错；产品 `deliver` 的错误只在 DEBUG 级转义记录，不存储。
+错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称）× `MailOutboxFieldProblem`：空值、超长；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）、`InvalidIdempotencyKey(IdempotencyKeyError)`（幂等键文本不合 `IdempotencyKey` 规则，同样什么都没写）、`IdempotencyConflict`、`Clock(TimestampProblem)`（dispatch 时钟读数无法存储，读它的那一步什么都没写）、`AfterInsert(StampError)`（入队的行已写入，之后写时间失败：读数无法存储或 `UPDATE` 失败，产品回滚事务）和 `Database(DbError)`（`DbError` 连同重试分类作为 source，驱动文本不进 `Display`、`Debug` 和链，与 `AuditLogStoreError` 同形）。`MailOutboxConsumer` 的 `drain()`、`dispatch_pass()` 和 runner 的 claim/执行都以它报错；产品 `deliver` 的错误只在 DEBUG 级转义记录，不存储。
 
 ## Sender
 
@@ -326,7 +326,7 @@ AsterRuntime::builder()
 
 测试用的内存 sender 在 `testing` 模块（#615）。它是一个可以廉价 clone 的句柄，clone 共享同一个消息列表：测试留一份读 `messages()` / `last_message()`，把 `mailbox.sender()`（一个 `Arc<dyn MailSender>`）交给被测代码，不需要 downcast。`MailSender` 没有 `as_any`，生产实现也不用为测试提供任何钩子；原来生产构建里公开的 `memory_sender()`、`memory_sender_ref()` 和根路径的 `MemoryMailSender` 已删除。产品测试的迁移：`let mailbox = MemoryMailSender::default();` 把 `mailbox.sender()` 放进 state，原来 `memory_sender_ref(&state.mail_sender).unwrap().last_message()` 改成 `mailbox.last_message()`。
 
-`MailSender` 除了 `send` 还要求 `send_timeout()`：经这个 sender 的一次投递最长可以运行多久。outbox dispatcher 超过它就放弃投递，并从它派生接管窗口（#239）。`MailSendTimeout::new(duration)` 在构造时校验：为零返回 `MailSendTimeoutError::Zero`，超过 `MailSendTimeout::MAX`（1 小时）返回 `MailSendTimeoutError::TooLong { max_secs }`；启动时构造一次，非法值让启动失败。`MailSendTimeout::DEFAULT` 是 15 秒。
+`MailSender` 除了 `send` 还要求 `send_timeout()`：经这个 sender 的一次投递最长可以运行多久。outbox dispatcher 超过它就放弃投递，并从它派生接管窗口（#239）。它是必填、没有默认值（#986）：默认值可能让实际跑得比超时更久的 sender 认领一个盖不住它的窗口；没有别的选择的 sender 用 `MailSendTimeout::DEFAULT`（15 秒）。`MailSendTimeout::new(duration)` 在构造时校验：为零返回 `MailSendTimeoutError::Zero`，超过 `MailSendTimeout::MAX`（1 小时）返回 `MailSendTimeoutError::TooLong { max_secs }`；启动时构造一次，非法值让启动失败。`MailSendTimeout::DEFAULT` 是 15 秒。
 
 只有 Forge 的 SMTP sender 会产生 `MailDeliveryError::Smtp`、`InvalidAddress` 和 `Message`（它们的载荷没有公开构造函数）。测试里代替服务器的 sender 返回 `Smtp(SmtpFailure::refused(code).expect("a 4yz or 5yz code"))`（feature `test-support`）。产品自己实现的生产 sender 只能返回 `NotConfigured` 或 `TimedOut`，outbox 都会重试；它目前无法报告永久拒绝，等真的出现这种 sender 时再给 Forge 加变体，不预先提供公开构造函数。
 
@@ -416,7 +416,7 @@ assert_eq!(
 );
 ```
 
-违反规则时的 `MailOutboxFieldProblem`：`Empty`、`TooLong { max_bytes: 64 }`、`InvalidStart`、`InvalidCharacter`。code 应是产品的静态常量，不要从用户输入或其他无界的值构造（它会成为指标 label）。今天两个产品存储的 code（`register_activation`、`password_reset`、`user_invitation` 等）都满足这些规则，已有行无需迁移。
+违反规则时的 `MailOutboxFieldProblem`：`Empty`、`TooLong { max_bytes: 64 }`、`InvalidStart`、`InvalidCharacter`。code 应是产品的静态常量，不要从用户输入或其他无界的值构造（它会成为指标 label）。`MailTemplateCode` 内部是 `Cow<'static, str>`（`new` 借静态字面量，`parse` 拥有运行时的值），所以是 `Clone`、不是 `Copy`：`const fn code(self) -> MailTemplateCode` 每次调用构造一个新值（借用字面量，不复制文本），比较和哈希借用它（#986）。今天两个产品存储的 code（`register_activation`、`password_reset`、`user_invitation` 等）都满足这些规则，已有行无需迁移。
 
 产品仍然维护自己的 payload enum、模板文件、链接构造、变量列表和渲染分支。模板目录（`MailTemplateDefinition::code`）用的也是同一个 `MailTemplateCode`，所以注册的模板和 outbox 里存的 code 是同一个类型。
 
@@ -521,6 +521,7 @@ let message = MailMessage {
 
 - `MailTemplateDefinition`
 - `MailTemplateCatalog::from_registrars(&[MailTemplateRegistrar])`：唯一的模板注册表，构造时校验
+- `MailTemplateCatalog::validate_registrars(&[MailTemplateRegistrar])`：只校验、不保留 catalog（懒加载 `OnceLock` 的产品在启动时提前拒绝非法注册，规则与 `from_registrars` 相同，`validate_registrars(r) == from_registrars(r).map(|_| ())`；#986）
 - `MailTemplateCatalogBuilder::register_all(&'static [MailTemplateDefinition])`：registrar 拿到的参数
 - `MailTemplateRegistrar`（`fn(&mut MailTemplateCatalogBuilder)`）
 - `MailTemplateCatalogError`

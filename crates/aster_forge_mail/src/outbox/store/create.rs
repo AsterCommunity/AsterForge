@@ -43,10 +43,16 @@ pub struct MailOutboxCreate {
     /// fresh random value per attempt. Keys starting with `legacy:` are taken by imported legacy
     /// rows.
     ///
+    /// The store validates it as an
+    /// [`IdempotencyKey`](aster_forge_utils::idempotency_key::IdempotencyKey) at `create_in`
+    /// (1 to 191 bytes of printable ASCII other than space), so a product derives the key as text
+    /// and maps one typed error, [`MailOutboxStoreError::InvalidIdempotencyKey`], rather than
+    /// building the type itself.
+    ///
     /// TODO(1.0): the reserved `legacy:<id>` key keeps imported legacy rows apart from new mail;
     /// remove when every product has squashed its migration history and no imported row's key can
     /// still collide (#399).
-    pub idempotency_key: IdempotencyKey,
+    pub idempotency_key: String,
     /// The product's template code.
     pub template_code: MailTemplateCode,
     /// Recipient email address.
@@ -81,9 +87,12 @@ pub enum MailSupersede {
 }
 
 impl MailOutboxCreate {
-    /// The request as every backend stores it, validated.
+    /// The request as every backend stores it, validated: the key parsed out of its text and
+    /// the content checked.
     fn into_stored(self) -> Result<StoredMailOutbox> {
         validate_create(&self)?;
+        let idempotency_key = IdempotencyKey::parse(&self.idempotency_key)
+            .map_err(MailOutboxStoreError::InvalidIdempotencyKey)?;
         let supersede = match self.supersede {
             MailSupersede::Never => None,
             MailSupersede::Unsent => Some(
@@ -95,7 +104,7 @@ impl MailOutboxCreate {
                 })?,
             ),
         };
-        Ok(StoredMailOutbox::new(self, supersede))
+        Ok(StoredMailOutbox::new(self, idempotency_key, supersede))
     }
 }
 
@@ -109,12 +118,18 @@ const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 #[derive(Clone)]
 struct StoredMailOutbox {
     request: MailOutboxCreate,
+    /// The validated key from `request.idempotency_key`.
+    idempotency_key: IdempotencyKey,
     digest: [u8; REQUEST_DIGEST_BYTES],
     supersede: Option<[u8; SUPERSEDE_KEY_BYTES]>,
 }
 
 impl StoredMailOutbox {
-    fn new(request: MailOutboxCreate, supersede: Option<[u8; SUPERSEDE_KEY_BYTES]>) -> Self {
+    fn new(
+        request: MailOutboxCreate,
+        idempotency_key: IdempotencyKey,
+        supersede: Option<[u8; SUPERSEDE_KEY_BYTES]>,
+    ) -> Self {
         let digest = request_digest(&RequestFields {
             template_code: request.template_code.as_str(),
             to_address: &request.to_address,
@@ -123,6 +138,7 @@ impl StoredMailOutbox {
         });
         Self {
             request,
+            idempotency_key,
             digest,
             supersede,
         }
@@ -131,12 +147,13 @@ impl StoredMailOutbox {
     fn into_active_model(self) -> ActiveModel {
         let Self {
             request,
+            idempotency_key,
             digest,
             supersede,
         } = self;
         ActiveModel {
             id: sea_orm::ActiveValue::NotSet,
-            idempotency_key: Set(KeyColumn(request.idempotency_key)),
+            idempotency_key: Set(KeyColumn(idempotency_key)),
             request_digest: Set(digest.to_vec()),
             template_code: Set(request.template_code),
             to_address: Set(request.to_address),
@@ -159,10 +176,14 @@ impl StoredMailOutbox {
 
     /// The pending row this request became under the id the insert reported, stamped `now`.
     fn into_entry(self, id: i64, now: DateTime<Utc>) -> MailOutboxEntry {
-        let Self { request, .. } = self;
+        let Self {
+            request,
+            idempotency_key,
+            ..
+        } = self;
         MailOutboxEntry {
             id,
-            idempotency_key: request.idempotency_key,
+            idempotency_key,
             template_code: request.template_code,
             to_address: request.to_address,
             to_name: request.to_name,
@@ -295,7 +316,7 @@ async fn already_present(
     // A locking read: the row as committed, kept from changing until the transaction ends.
     // (`SQLite` has one writer and no row locks; sea-query renders no lock clause there.)
     let existing = Entity::find()
-        .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
+        .filter(Column::IdempotencyKey.eq(stored.idempotency_key.as_str()))
         .one_for_share(txn)
         .await
         .map_err(database)?

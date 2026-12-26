@@ -336,6 +336,70 @@ fn public_site_origins_reject_invalid_entries() {
     }
 }
 
+/// A list built in code normalizes like the JSON text: trimmed, blank entries dropped,
+/// lower-cased, de-duplicated in order, and the same entries as the JSON form.
+#[test]
+fn public_site_origins_from_a_list_normalize_like_the_json_form() {
+    let from_vec = PublicSiteOrigins::try_from(vec![
+        " HTTPS://Forge.EXAMPLE.com/ ".to_string(),
+        String::new(),
+        "   ".to_string(),
+        "https://Panel.example.com".to_string(),
+        "https://forge.example.com".to_string(),
+    ])
+    .expect("valid origins");
+    assert_eq!(
+        from_vec.as_slice(),
+        [
+            "https://forge.example.com".to_string(),
+            "https://panel.example.com".to_string()
+        ]
+    );
+    // The same entries through the stored JSON text are the same setting.
+    assert_eq!(
+        from_vec,
+        r#"[" HTTPS://Forge.EXAMPLE.com/ ","","https://Panel.example.com","https://forge.example.com"]"#
+            .parse::<PublicSiteOrigins>()
+            .expect("valid JSON origins")
+    );
+    // An empty list is the default, and the stored form round-trips through the list form.
+    assert_eq!(
+        PublicSiteOrigins::try_from(Vec::new()).expect("empty"),
+        PublicSiteOrigins::default()
+    );
+    assert_eq!(
+        PublicSiteOrigins::try_from(from_vec.clone().into_vec()).expect("normalized"),
+        from_vec
+    );
+}
+
+/// An invalid entry is refused with the same typed error the JSON form gives, never echoing it.
+#[test]
+fn public_site_origins_from_a_list_reject_invalid_entries() {
+    for (entries, expected) in [
+        (
+            vec!["https://forge.example.com/app".to_string()],
+            UrlProblem::HasPath,
+        ),
+        (
+            vec!["ftp://forge.example.com".to_string()],
+            UrlProblem::UnsupportedScheme,
+        ),
+        (vec!["*".to_string()], UrlProblem::Wildcard),
+        (vec!["not-an-origin".to_string()], UrlProblem::MissingScheme),
+    ] {
+        let error = PublicSiteOrigins::try_from(entries).unwrap_err();
+        assert_eq!(
+            error,
+            UtilsError::InvalidUrl {
+                field: "public_site_url",
+                problem: expected
+            }
+        );
+        assert!(!error.to_string().contains("forge.example.com"), "{error}");
+    }
+}
+
 #[test]
 fn for_request_picks_the_named_origin_else_the_first() {
     let origins: PublicSiteOrigins = r#"["https://forge.example.com",

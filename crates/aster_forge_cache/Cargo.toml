@@ -47,6 +47,16 @@ tests = ["lib"]
 test-args = ["a_tls_endpoint", "fallback_to_memory"]
 checks = ["test", "clippy"]
 
+# The forwarding macro is test support (`cache_backend_forward!`): only `CacheBackend` doubles
+# compile it, from `[dev-dependencies]`; production wrappers write forwarding by hand because the
+# trait deliberately has no default implementations. This set enables the feature and runs the
+# macro's tests and doctest.
+[[package.metadata.aster-forge.test]]
+name = "test-support"
+features = ["test-support"]
+tests = ["cache"]
+checks = ["test", "doctest"]
+
 [package.metadata.docs.rs]
 # The Redis backend, with `redis-rustls` (default) as its TLS backend.
 features = ["redis", "runtime-component"]
@@ -64,6 +74,10 @@ redis = ["memory", "dep:aster_forge_redis", "dep:redis"]
 # amendment of 2026-12-08).
 redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]
 runtime-component = ["dep:aster_forge_runtime"]
+# Test-only: the `cache_backend_forward!` forwarding macro for `CacheBackend` doubles. Enable it in
+# `[dev-dependencies]`, never in `[dependencies]`; production wrappers must forward every method
+# themselves because the trait deliberately has no default implementations.
+test-support = []
 
 [dependencies]
 aster_forge_config.workspace = true

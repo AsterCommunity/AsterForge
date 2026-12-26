@@ -172,7 +172,7 @@ fn fresh_key() -> IdempotencyKey {
 /// A request to `to_address` with a fresh key; the store stamps its times from its clock.
 fn request(to_address: &str) -> MailOutboxCreate {
     MailOutboxCreate {
-        idempotency_key: fresh_key(),
+        idempotency_key: fresh_key().into_string(),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: to_address.to_owned(),
         to_name: Some("Operator".to_owned()),

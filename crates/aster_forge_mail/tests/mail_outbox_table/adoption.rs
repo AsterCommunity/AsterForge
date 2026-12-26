@@ -117,7 +117,7 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
         );
     }
     let legacy_request = MailOutboxCreate {
-        idempotency_key: key("legacy:3"),
+        idempotency_key: "legacy:3".to_owned(),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: "legacy3@example.com".to_owned(),
         to_name: None,
@@ -263,7 +263,7 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         &store,
         &db,
         MailOutboxCreate {
-            idempotency_key: key("legacy:7"),
+            idempotency_key: "legacy:7".to_owned(),
             ..request("product@example.com")
         },
     )

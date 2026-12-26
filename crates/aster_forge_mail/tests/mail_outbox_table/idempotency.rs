@@ -15,7 +15,7 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
     let clock = ManualClock::new(instant());
     let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = MailOutboxCreate {
-        idempotency_key: key("password_reset:42"),
+        idempotency_key: "password_reset:42".to_owned(),
         ..request("retry@example.com")
     };
     let created = enqueue(at_time(&store, &clock, at(10, 5)), &db, first.clone())
@@ -76,7 +76,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
     )
     .expect("store");
     let first = MailOutboxCreate {
-        idempotency_key: key("verify:7"),
+        idempotency_key: "verify:7".to_owned(),
         ..request("first@example.com")
     };
     let created = enqueue(&store, &db, first.clone())
@@ -127,7 +127,7 @@ pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend
     let clock = ManualClock::new(at(10, 0));
     let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = MailOutboxCreate {
-        idempotency_key: key("verify:rebuilt"),
+        idempotency_key: "verify:rebuilt".to_owned(),
         ..request("rebuilt@example.com")
     };
     let created = enqueue(&store, &db, first.clone())
@@ -180,7 +180,7 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
             &store,
             &db,
             MailOutboxCreate {
-                idempotency_key: key(value),
+                idempotency_key: value.to_owned(),
                 ..request("case@example.com")
             },
         )
@@ -205,7 +205,7 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
     let clock = ManualClock::new(at(40, 0));
     let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
-        idempotency_key: key("login_code:session-9"),
+        idempotency_key: "login_code:session-9".to_owned(),
         ..request("lost@example.com")
     };
     let scenario = Scenario::new();
@@ -257,7 +257,7 @@ pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(bac
     let clock = ManualClock::new(at(40, 0));
     let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
-        idempotency_key: key("login_code:session-10"),
+        idempotency_key: "login_code:session-10".to_owned(),
         ..request("unstamped@example.com")
     };
     let scenario = Scenario::new();
@@ -324,7 +324,7 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
     )
     .expect("store");
     let mail = MailOutboxCreate {
-        idempotency_key: key("snapshot:1"),
+        idempotency_key: "snapshot:1".to_owned(),
         ..request("snapshot@example.com")
     };
     let other = second_connection(&database).await;
@@ -364,7 +364,7 @@ pub(super) async fn concurrent_creates_of_one_request_queue_one_row(backend: Bac
     )
     .expect("store");
     let mail = MailOutboxCreate {
-        idempotency_key: key("invite:team-3:user-8"),
+        idempotency_key: "invite:team-3:user-8".to_owned(),
         ..request("race@example.com")
     };
     let mut connections = Vec::new();

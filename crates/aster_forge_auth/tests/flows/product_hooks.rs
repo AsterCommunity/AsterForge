@@ -202,9 +202,9 @@ impl AccountHooks for Hooks {
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {
             idempotency_key: if stray {
-                IdempotencyKey::parse("product:password_reset").expect("key")
+                "product:password_reset".to_owned()
             } else {
-                mail.idempotency_key().clone()
+                mail.idempotency_key().as_str().to_owned()
             },
             template_code,
             to_address: if stray {

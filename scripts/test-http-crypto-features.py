@@ -426,9 +426,8 @@ aster_forge_captcha = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_captc
     # An intermediate crate never chooses TLS: the default build has none (#166).
     assert not {"__tls", "__rustls", "native-tls"} & turnstile_deps.get("reqwest", set()), turnstile_deps["reqwest"]
     assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & turnstile_deps.keys(), turnstile_deps.keys()
-    assert (
-        not {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy"}
-        & turnstile_deps.get("reqwest", set())
+    assert not {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy"} & turnstile_deps.get(
+        "reqwest", set()
     ), turnstile_deps["reqwest"]
 
 

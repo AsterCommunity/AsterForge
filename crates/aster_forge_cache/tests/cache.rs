@@ -363,6 +363,7 @@ async fn test_redis_cache_satisfies_the_group_contract() {
 }
 
 /// A forwarding wrapper keeps the group contract: every group call reaches the inner backend.
+#[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_a_forwarding_wrapper_satisfies_the_group_contract() {
     group_contract::run_all("forwarding-group", || async {
@@ -389,85 +390,41 @@ async fn test_memory_cache_satisfies_the_gcra_contract() {
     .await;
 }
 
-/// A decorator that forwards every call: `check_gcra_support` and `gcra_acquire` have no default
-/// implementation, so a wrapper must forward them, and then it satisfies the same contract.
+/// A test double that forwards every call with the macro: `cache_backend_forward!` keeps the
+/// "no default implementation" rule (every method is still written, by the macro) and forwards
+/// `check_gcra_support` and `gcra_acquire` too, so the wrapper satisfies the same contracts.
+/// Test support: the macro exists only with the `test-support` feature.
+#[cfg(feature = "test-support")]
 struct Forwarding(std::sync::Arc<dyn aster_forge_cache::CacheBackend>);
 
+#[cfg(feature = "test-support")]
 #[async_trait::async_trait]
 impl aster_forge_cache::CacheBackend for Forwarding {
-    fn backend_name(&self) -> &'static str {
-        self.0.backend_name()
-    }
-    fn scope(&self) -> aster_forge_cache::CacheScope {
-        self.0.scope()
-    }
-    async fn health_check(&self) -> aster_forge_cache::Result<()> {
-        self.0.health_check().await
-    }
-    async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        self.0.get_bytes(key).await
-    }
-    async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        self.0.take_bytes(key).await
-    }
-    async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
-        self.0.set_bytes(key, value, ttl_secs).await;
-    }
-    async fn set_bytes_if_absent(
-        &self,
-        key: &str,
-        value: Vec<u8>,
-        ttl_secs: Option<u64>,
-    ) -> aster_forge_cache::SetIfAbsent {
-        self.0.set_bytes_if_absent(key, value, ttl_secs).await
-    }
-    async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
-        self.0.increment(key, delta, ttl_secs).await
-    }
-    async fn check_gcra_support(
-        &self,
-        eviction: aster_forge_cache::RedisEvictionPolicy,
-    ) -> Result<(), aster_forge_cache::GcraStartupError> {
-        self.0.check_gcra_support(eviction).await
-    }
-    async fn gcra_acquire(
-        &self,
-        ready: &aster_forge_cache::GcraReady,
-        key: &str,
-        limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_utils::time::TimeSource,
-        fallback: aster_forge_cache::GcraFallback,
-    ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
-        self.0
-            .gcra_acquire(ready, key, limit, clock, fallback)
-            .await
-    }
+    aster_forge_cache::cache_backend_forward!(0);
+}
+
+/// A narrow spy that overrides one method and lets the macro forward the rest: the override
+/// sees the call and the unoverridden ones still reach the inner backend.
+#[cfg(feature = "test-support")]
+#[derive(Clone)]
+struct Spy {
+    inner: std::sync::Arc<dyn aster_forge_cache::CacheBackend>,
+    deletes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "test-support")]
+#[async_trait::async_trait]
+impl aster_forge_cache::CacheBackend for Spy {
+    aster_forge_cache::cache_backend_forward!(inner; except delete);
+
     async fn delete(&self, key: &str) {
-        self.0.delete(key).await;
-    }
-    async fn lookup_in_group(
-        &self,
-        group: &aster_forge_cache::CacheGroup,
-        leaf: &str,
-    ) -> aster_forge_cache::GroupLookup {
-        self.0.lookup_in_group(group, leaf).await
-    }
-    async fn fill_in_group(
-        &self,
-        fill: aster_forge_cache::GroupFill,
-        value: Vec<u8>,
-        ttl_secs: Option<u64>,
-    ) -> aster_forge_cache::FillOutcome {
-        self.0.fill_in_group(fill, value, ttl_secs).await
-    }
-    async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
-        self.0.delete_in_group(group, leaves).await;
-    }
-    async fn invalidate_group(&self, group: &aster_forge_cache::CacheGroup) {
-        self.0.invalidate_group(group).await;
+        self.deletes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.delete(key).await;
     }
 }
 
+#[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_a_forwarding_wrapper_satisfies_the_gcra_contract() {
     let inner: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
@@ -485,9 +442,12 @@ async fn test_a_forwarding_wrapper_satisfies_the_gcra_contract() {
 }
 
 /// A backend that stores nothing cannot decide atomically: its startup check says so, so no
-/// limiter is ever built on it.
+/// limiter is ever built on it. Only the forwarding-wrapper test builds it, so it is gated with
+/// that test's `test-support` feature.
+#[cfg(feature = "test-support")]
 struct Noop;
 
+#[cfg(feature = "test-support")]
 #[async_trait::async_trait]
 impl aster_forge_cache::CacheBackend for Noop {
     fn backend_name(&self) -> &'static str {
@@ -555,6 +515,7 @@ impl aster_forge_cache::CacheBackend for Noop {
 
 /// A backend that cannot run GCRA refuses to start a limiter under either eviction setting, and
 /// a forwarding wrapper passes the refusal on instead of hiding it.
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn test_a_limiter_refuses_to_start_on_a_backend_without_gcra() {
     use aster_forge_cache::{GcraLimiter, GcraStartupError, RedisEvictionPolicy};
@@ -632,6 +593,7 @@ async fn test_a_limiter_starts_on_memory_and_takes_configured_limits() {
 
 /// The scope is the constructed backend's: memory is per process, a wrapper forwards it, and a
 /// limiter reports the scope and name of the cache it was built on.
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn test_the_scope_is_the_constructed_backends() {
     use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
@@ -707,4 +669,112 @@ fn test_outcomes_can_be_built_outside_the_crate() {
     );
     assert!(local.is_allowed());
     assert_eq!(local.source(), GcraSource::LocalFallback);
+}
+
+/// The forwarding macro leaves an overridden method to the test double and forwards the rest to
+/// the inner backend: the override counts the delete, and a group entry deleted through the
+/// macro-forwarded group calls still disappears.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn test_the_forwarding_macro_keeps_an_override_and_forwards_the_rest() {
+    use aster_forge_cache::{CacheGroup, FillOutcome};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let deletes = std::sync::Arc::new(AtomicUsize::new(0));
+    let inner: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
+        aster_forge_cache::MemoryCache::new(60, aster_forge_cache::CacheMetrics::disabled()),
+    );
+    let spy: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(Spy {
+        inner: std::sync::Arc::clone(&inner),
+        deletes: std::sync::Arc::clone(&deletes),
+    });
+    spy.set_bytes("k", b"v".to_vec(), Some(60)).await;
+    assert_eq!(spy.get_bytes("k").await, Some(b"v".to_vec()));
+    spy.delete("k").await;
+    assert_eq!(deletes.load(Ordering::SeqCst), 1, "the override ran");
+    assert_eq!(spy.get_bytes("k").await, None, "and forwarded the delete");
+
+    // Group calls go through the macro's forwarding bodies.
+    let group = CacheGroup::new("forwarding").child("g");
+    let lookup = spy.lookup_in_group(&group, "leaf").await;
+    assert_eq!(
+        spy.fill_in_group(lookup.fill, b"value".to_vec(), Some(60))
+            .await,
+        FillOutcome::Stored
+    );
+    assert_eq!(
+        spy.lookup_in_group(&group, "leaf").await.value,
+        Some(b"value".to_vec())
+    );
+    spy.delete_one_in_group(&group, "leaf").await;
+    assert_eq!(spy.lookup_in_group(&group, "leaf").await.value, None);
+    assert_eq!(spy.backend_name(), inner.backend_name());
+    assert_eq!(
+        spy.scope(),
+        aster_forge_cache::CacheScope::Process,
+        "the macro forwards scope instead of letting it default"
+    );
+}
+
+/// `delete_one_in_group` removes only the named leaf and voids its fills: its default calls
+/// `delete_in_group` with that one leaf, and the group's other entries are untouched.
+#[tokio::test]
+async fn test_delete_one_in_group_removes_only_the_named_leaf() {
+    use aster_forge_cache::{CacheGroup, FillOutcome, MemoryCache};
+    let cache = MemoryCache::new(60, aster_forge_cache::CacheMetrics::disabled());
+    let group = CacheGroup::new("one-leaf").child("g");
+    for leaf in ["a", "b"] {
+        let lookup = cache.lookup_in_group(&group, leaf).await;
+        assert_eq!(
+            cache
+                .fill_in_group(lookup.fill, leaf.as_bytes().to_vec(), Some(60))
+                .await,
+            FillOutcome::Stored
+        );
+    }
+    let stale = cache.lookup_in_group(&group, "a").await;
+    cache.delete_one_in_group(&group, "a").await;
+    assert_eq!(cache.lookup_in_group(&group, "a").await.value, None);
+    assert_eq!(
+        cache.lookup_in_group(&group, "b").await.value,
+        Some(b"b".to_vec()),
+        "the sibling leaf is untouched"
+    );
+    // The fill issued before the delete no longer lands.
+    assert_eq!(
+        cache
+            .fill_in_group(stale.fill, b"late".to_vec(), Some(60))
+            .await,
+        FillOutcome::NotStored,
+        "the delete voids the fill the lookup issued"
+    );
+}
+
+/// The forwarding macro names every type through `$crate`: a caller whose scope shadows (or does
+/// not depend on) `aster_forge_utils` still compiles the expansion.
+#[cfg(feature = "test-support")]
+mod without_utils_in_scope {
+    use std::sync::Arc;
+
+    use aster_forge_cache::CacheBackend as _;
+
+    /// Shadow the external crate for this module so a bare `aster_forge_utils::` path in the
+    /// expansion fails to resolve.
+    mod aster_forge_utils {}
+
+    struct Wrapper(Arc<dyn aster_forge_cache::CacheBackend>);
+
+    #[async_trait::async_trait]
+    impl aster_forge_cache::CacheBackend for Wrapper {
+        aster_forge_cache::cache_backend_forward!(0);
+    }
+
+    #[tokio::test]
+    async fn the_forwarding_macro_resolves_types_through_its_own_crate() {
+        let inner: Arc<dyn aster_forge_cache::CacheBackend> = Arc::new(
+            aster_forge_cache::MemoryCache::new(60, aster_forge_cache::CacheMetrics::disabled()),
+        );
+        let wrapper = Wrapper(inner);
+        assert_eq!(wrapper.backend_name(), "memory");
+        assert_eq!(wrapper.scope(), aster_forge_cache::CacheScope::Process);
+    }
 }

@@ -364,6 +364,7 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for OutboxRunner<H> {
         match error {
             MailOutboxStoreError::Clock(_) => "clock",
             MailOutboxStoreError::InvalidEntry { .. }
+            | MailOutboxStoreError::InvalidIdempotencyKey(_)
             | MailOutboxStoreError::IdempotencyConflict
             | MailOutboxStoreError::AfterInsert(_)
             | MailOutboxStoreError::Database(_) => "database",

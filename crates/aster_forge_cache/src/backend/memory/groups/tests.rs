@@ -184,3 +184,39 @@ async fn generations_outlive_their_entries() {
             > Duration::from_secs(590)
     );
 }
+
+/// A cloned `GroupFill` compares the same guard as the original: the first fill from either
+/// copy stores the value, and the second one stores nothing because the entry's version moved
+/// with the first fill. Both copies still refuse after an invalidation.
+#[tokio::test]
+async fn a_cloned_group_fill_is_the_same_guard() {
+    let store = GroupStore::new(600);
+    let group = CacheGroup::new("cloned").child("a");
+
+    let lookup = store.lookup(&group, "x", store.epoch()).await;
+    let copies = (lookup.fill.clone(), lookup.fill);
+    assert_eq!(
+        store.fill(copies.0, b"first".to_vec(), Some(600)).await,
+        FillOutcome::Stored
+    );
+    assert_eq!(
+        store.fill(copies.1, b"second".to_vec(), Some(600)).await,
+        FillOutcome::NotStored,
+        "the second fill from the same lookup loses the compare-and-set"
+    );
+    assert_eq!(
+        store.lookup(&group, "x", store.epoch()).await.value,
+        Some(b"first".to_vec())
+    );
+
+    let lookup = store.lookup(&group, "y", store.epoch()).await;
+    let copy = lookup.fill.clone();
+    store.invalidate(&group).await;
+    for fill in [lookup.fill, copy] {
+        assert_eq!(
+            store.fill(fill, b"late".to_vec(), Some(600)).await,
+            FillOutcome::NotStored,
+            "a copy issued before the invalidation stores nothing"
+        );
+    }
+}

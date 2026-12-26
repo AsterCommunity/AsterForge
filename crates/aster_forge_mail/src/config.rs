@@ -123,6 +123,43 @@ impl MailConfigError {
     const fn new(field: MailConfigField, problem: MailConfigProblem) -> Self {
         Self { field, problem }
     }
+
+    /// A stable code for metrics and log labels: the refused setting and the rule it broke,
+    /// joined by `.` (`from_address.invalid_email`, say). It never holds the value, so a metric
+    /// label built from it is bounded and safe. Products that branch on the refusal match
+    /// [`Self::field`] and [`Self::problem`] instead; this is for labeling only.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        use MailConfigField as F;
+        use MailConfigProblem as P;
+        match (self.field, &self.problem) {
+            (F::SmtpHost, P::Empty) => "smtp_host.empty",
+            (F::SmtpHost, P::ContainsWhitespace) => "smtp_host.contains_whitespace",
+            (F::SmtpHost, P::MultipleLines) => "smtp_host.multiple_lines",
+            (F::SmtpHost, P::TooLong { .. }) => "smtp_host.too_long",
+            (F::SmtpHost, P::InvalidEmail(_)) => "smtp_host.invalid_email",
+            (F::FromAddress, P::Empty) => "from_address.empty",
+            (F::FromAddress, P::ContainsWhitespace) => "from_address.contains_whitespace",
+            (F::FromAddress, P::MultipleLines) => "from_address.multiple_lines",
+            (F::FromAddress, P::TooLong { .. }) => "from_address.too_long",
+            (F::FromAddress, P::InvalidEmail(_)) => "from_address.invalid_email",
+            (F::FromName, P::Empty) => "from_name.empty",
+            (F::FromName, P::ContainsWhitespace) => "from_name.contains_whitespace",
+            (F::FromName, P::MultipleLines) => "from_name.multiple_lines",
+            (F::FromName, P::TooLong { .. }) => "from_name.too_long",
+            (F::FromName, P::InvalidEmail(_)) => "from_name.invalid_email",
+            (F::TemplateSubject, P::Empty) => "template_subject.empty",
+            (F::TemplateSubject, P::ContainsWhitespace) => "template_subject.contains_whitespace",
+            (F::TemplateSubject, P::MultipleLines) => "template_subject.multiple_lines",
+            (F::TemplateSubject, P::TooLong { .. }) => "template_subject.too_long",
+            (F::TemplateSubject, P::InvalidEmail(_)) => "template_subject.invalid_email",
+            (F::TemplateBody, P::Empty) => "template_body.empty",
+            (F::TemplateBody, P::ContainsWhitespace) => "template_body.contains_whitespace",
+            (F::TemplateBody, P::MultipleLines) => "template_body.multiple_lines",
+            (F::TemplateBody, P::TooLong { .. }) => "template_body.too_long",
+            (F::TemplateBody, P::InvalidEmail(_)) => "template_body.invalid_email",
+        }
+    }
 }
 
 /// The mail setting a [`MailConfigError`] refers to, one per setting type.

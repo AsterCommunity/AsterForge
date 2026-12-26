@@ -660,14 +660,42 @@ impl std::str::FromStr for PublicSiteOrigins {
     /// Returns [`UtilsError::InvalidUrl`] when the value is empty, is not a JSON array of strings,
     /// or an entry is not a concrete public-site origin.
     fn from_str(value: &str) -> Result<Self> {
-        let mut origins = Vec::new();
-        for origin in parse_public_site_origin_entries(value)? {
-            let normalized = normalize_public_site_origin(&origin)?;
-            if !origins.contains(&normalized) {
-                origins.push(normalized);
-            }
+        let entries = parse_public_site_origin_entries(value)?;
+        normalize_public_site_origins(entries)
+    }
+}
+
+/// Normalizes each entry the way `FromStr` does: trimmed, blank entries dropped, deduplicated in
+/// the order given.
+fn normalize_public_site_origins(entries: Vec<String>) -> Result<PublicSiteOrigins> {
+    let mut origins = Vec::new();
+    for origin in entries {
+        if origin.trim().is_empty() {
+            continue;
         }
-        Ok(Self(origins))
+        let normalized = normalize_public_site_origin(&origin)?;
+        if !origins.contains(&normalized) {
+            origins.push(normalized);
+        }
+    }
+    Ok(PublicSiteOrigins(origins))
+}
+
+/// A list of origins built in code, as the stored setting holds it: each entry is normalized and
+/// deduplicated in the order given, blank entries are dropped. An empty list is valid here,
+/// unlike the empty JSON text `FromStr` refuses.
+///
+/// For the product's setting this is the direct path: a stored row parses through
+/// [`FromStr`](std::str::FromStr), while a list already in hand (a runtime config, a test)
+/// becomes the setting without a JSON round trip.
+impl TryFrom<Vec<String>> for PublicSiteOrigins {
+    type Error = UtilsError;
+
+    /// # Errors
+    ///
+    /// Returns [`UtilsError::InvalidUrl`] when an entry is not a concrete public-site origin.
+    fn try_from(entries: Vec<String>) -> Result<Self> {
+        normalize_public_site_origins(entries)
     }
 }
 

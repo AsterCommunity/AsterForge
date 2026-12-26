@@ -36,6 +36,8 @@ use crate::{
     MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload,
 };
 
+mod validation;
+
 /// A product without migrations of its own.
 struct NoProduct;
 
@@ -138,8 +140,7 @@ async fn enqueue(
 /// its times.
 fn create_request() -> MailOutboxCreate {
     MailOutboxCreate {
-        idempotency_key: IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string())
-            .expect("a UUID is a valid key"),
+        idempotency_key: uuid::Uuid::new_v4().to_string(),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
@@ -186,82 +187,6 @@ async fn mail_outbox_store_rejects_invalid_create_values() {
     assert_eq!(
         error.to_string(),
         "mail outbox recipient address must not be empty"
-    );
-}
-
-/// Every field and problem, at the limit and one byte past it. The template code is valid by
-/// construction (`outbox::tests::mail_template_code_length_boundaries`).
-#[tokio::test]
-async fn mail_outbox_store_reports_each_invalid_field_exactly() {
-    let store = sqlite_store().await;
-    let at_limit = |length: usize| "a".repeat(length);
-    let cases = [
-        (
-            MailOutboxCreate {
-                to_address: String::new(),
-                ..create_request()
-            },
-            MailOutboxField::RecipientAddress,
-            MailOutboxFieldProblem::Empty,
-        ),
-        (
-            MailOutboxCreate {
-                to_address: at_limit(256),
-                ..create_request()
-            },
-            MailOutboxField::RecipientAddress,
-            MailOutboxFieldProblem::TooLong { max_bytes: 255 },
-        ),
-        (
-            MailOutboxCreate {
-                to_name: Some(at_limit(256)),
-                ..create_request()
-            },
-            MailOutboxField::RecipientName,
-            MailOutboxFieldProblem::TooLong { max_bytes: 255 },
-        ),
-    ];
-    for (request, field, problem) in cases {
-        let error = enqueue(&store, request).await.expect_err("invalid");
-        assert!(
-            matches!(
-                error,
-                MailOutboxStoreError::InvalidEntry { field: f, problem: p } if f == field && p == problem
-            ),
-            "{error:?}"
-        );
-    }
-    assert_eq!(
-        store.count_active().await.expect("count"),
-        0,
-        "nothing written"
-    );
-    for request in [
-        MailOutboxCreate {
-            to_address: at_limit(255),
-            ..create_request()
-        },
-        MailOutboxCreate {
-            to_name: Some(at_limit(255)),
-            ..create_request()
-        },
-        MailOutboxCreate {
-            to_name: Some(String::new()),
-            ..create_request()
-        },
-    ] {
-        enqueue(&store, request)
-            .await
-            .expect("at the limit")
-            .created();
-    }
-    assert_eq!(
-        MailOutboxStoreError::InvalidEntry {
-            field: MailOutboxField::RecipientName,
-            problem: MailOutboxFieldProblem::TooLong { max_bytes: 255 },
-        }
-        .to_string(),
-        "mail outbox recipient name must be at most 255 bytes"
     );
 }
 

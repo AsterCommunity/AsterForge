@@ -585,7 +585,7 @@ impl<H: AccountHooks> Inner<H> {
         // reports its own change). Exact, as the flow holds the account's lock before it reads
         // anything.
         let outbox_row = MailOutboxCreate {
-            idempotency_key: mail.idempotency_key().clone(),
+            idempotency_key: mail.idempotency_key().as_str().to_owned(),
             to_address: mail.recipient().to_owned(),
             supersede: mail.supersede(),
             ..outbox_row

@@ -306,7 +306,7 @@ impl aster_forge_mail::MailOutboxHandler for ProductMail {
 
 1. 实现 `MailOutboxHandler`（上面）；
 2. 启动时 `let consumer = MailOutboxConsumer::new(store, MAIL_OUTBOX_DISPATCH_CONFIG, ProductMail { .. })`，把 `consumer.component(consumer_config, &[BACKGROUND_TASKS_COMPONENT])` 交给 `AsterRuntime::builder().component(..)`：Forge 运行 runner，服务停止时停止 claim，关机时在后台任务组之后 drain，再轮到审计记录和数据库关闭（审计和数据库组件的依赖写 `MAIL_OUTBOX_COMPONENT`）；
-3. 入队的事务提交之后调用 `consumer.wakeup().notify()`（把 `consumer.wakeup().clone()` 存进 state，账号流程也拿这一个）。
+3. 入队的事务提交之后调用 `consumer.wakeup().notify()`（把 `consumer.wakeup().clone()` 存进 state，账号流程也拿这一个；`create_in` 不自己通知，提交前就调可能赶在行可见之前，那次邮件等下一次轮询，不丢）。
 
 不要再注册一个定时的 mail dispatch 任务。产品不要再自己拼 claimable 查询、claim 或标记。
 
