@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use aster_forge_captcha::turnstile::{TurnstileConfig, TurnstileProvider};
+use aster_forge_captcha::providers::turnstile::{TurnstileConfig, TurnstileProvider};
 use aster_forge_captcha::{CaptchaFieldProblem, CaptchaProviderError, TokenVerifier, Verdict};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::rustls::{

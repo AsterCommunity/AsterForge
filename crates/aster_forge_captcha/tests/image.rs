@@ -1,7 +1,7 @@
 //! The built-in image renderer: a JPEG data URI, the requested length and the shared charset.
 #![cfg(feature = "image")]
 
-use aster_forge_captcha::image::ImageProvider;
+use aster_forge_captcha::providers::image::ImageProvider;
 use aster_forge_captcha::{
     CaptchaLength, CaptchaRenderPreset, ImageChallengeProvider, ImageOptions,
 };

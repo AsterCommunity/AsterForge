@@ -7,7 +7,9 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 L1 provider drivers over L0/L1 crates; no tables, no cache, no clock, no policy. The kernel is
 `aster_forge_auth`'s `captcha` feature (`aster_forge_auth::captcha`), which re-exports its
 bounded settings and builds on these provider types. One domain, so every public item is at the
-crate root; the drivers are feature-gated public submodules `image` and `turnstile` (RFC 0004).
+crate root; the drivers are feature-gated public submodules under `providers`:
+`providers::image` and `providers::turnstile`, each a folder with its private submodules (RFC
+0004).
 
 ## Boundaries
 

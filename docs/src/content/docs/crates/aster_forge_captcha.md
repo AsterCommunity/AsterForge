@@ -22,8 +22,8 @@ title: "aster_forge_captcha"
 
 默认 feature：无。可选：
 
-- `image`：`ImageProvider` 与 `ImageOptions`（`CaptchaRenderPreset`、`CaptchaLength`）。
-- `turnstile`：`TurnstileProvider`、`TurnstileConfig`。
+- `image`：`providers::image::ImageProvider` 与 `ImageOptions`（`CaptchaRenderPreset`、`CaptchaLength`）。
+- `turnstile`：`providers::turnstile::{TurnstileProvider, TurnstileConfig}`（内部按 `config`/`siteverify`/`reply` 拆分）。
 
 ```toml
 aster_forge_captcha = { git = "https://github.com/AsterCommunity/AsterForge", features = ["image"] }

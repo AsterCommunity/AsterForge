@@ -14,9 +14,9 @@
 //! - [`ImageOptions`] and its bounded settings ([`CaptchaRenderPreset`], [`CaptchaLength`]) are
 //!   the image driver's knobs; `TurnstileConfig` (feature `turnstile`) is the Turnstile driver's.
 //!
-//! Feature-gated driver modules: `image` (`image::ImageProvider`) and `turnstile`
-//! (`turnstile::TurnstileProvider`). The crate names no TLS backend: a product selects one on
-//! `aster_forge_http`.
+//! Feature-gated driver modules under [`providers`]: `providers::image` (`ImageProvider`) and
+//! `providers::turnstile` (`TurnstileProvider`). The crate names no TLS backend: a product
+//! selects one on `aster_forge_http`.
 #![deny(missing_docs)]
 #![cfg_attr(
     not(test),
@@ -30,16 +30,14 @@
     )
 )]
 
+mod driver;
 mod error;
 mod kind;
 mod options;
-mod provider;
 
-#[cfg(feature = "image")]
-pub mod image;
-#[cfg(feature = "turnstile")]
-pub mod turnstile;
+pub mod providers;
 
+pub use driver::{CaptchaProvider, ImageChallengeProvider, TokenVerifier};
 pub use error::{
     CaptchaFieldProblem, CaptchaPresentation, CaptchaProviderError, ImageRenderError, IssuedImage,
     Result, Verdict,
@@ -50,7 +48,6 @@ pub use kind::CaptchaKind;
 pub use options::{
     CaptchaLength, CaptchaLengthBounds, CaptchaRenderParams, CaptchaRenderPreset, ImageOptions,
 };
-pub use provider::{CaptchaProvider, ImageChallengeProvider, TokenVerifier};
 
 #[cfg(all(test, feature = "image"))]
 mod tests;

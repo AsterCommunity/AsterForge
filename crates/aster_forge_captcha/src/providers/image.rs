@@ -1,10 +1,9 @@
 //! The built-in server-rendered image driver (`captcha-rs`).
 
 use crate::Result;
-use crate::error::CaptchaProviderError;
-use crate::error::{ImageRenderError, IssuedImage};
+use crate::driver::ImageChallengeProvider;
+use crate::error::{CaptchaProviderError, ImageRenderError, IssuedImage};
 use crate::options::ImageOptions;
-use crate::provider::ImageChallengeProvider;
 
 /// The alphabet generated answers use: digits and uppercase letters that cannot be confused.
 const CAPTCHA_CHARSET: &[char] = &[

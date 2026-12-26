@@ -18,8 +18,8 @@ aster_forge_captcha = { git = "https://github.com/AsterCommunity/AsterForge", fe
 
 ## Features
 
-Default features: none. Available: `image` (the `captcha-rs` renderer), `turnstile` (Cloudflare
-Turnstile verification). The crate names no TLS backend: a product selects one on
+Default features: none. Available: `image` (`providers::image`, the `captcha-rs` renderer),
+`turnstile` (`providers::turnstile`, Cloudflare Turnstile verification). The crate names no TLS backend: a product selects one on
 `aster_forge_http`.
 
 ## Documentation

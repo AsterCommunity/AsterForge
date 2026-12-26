@@ -14,7 +14,7 @@ use crate::{CaptchaPresentation, Result};
 #[async_trait::async_trait]
 pub trait ImageChallengeProvider: Send + Sync {
     /// Generates one challenge with `options`. The built-in
-    /// [`image::ImageProvider`](crate::image::ImageProvider) renders on the blocking thread pool.
+    /// [`ImageProvider`](crate::providers::image::ImageProvider) renders on the blocking thread pool.
     async fn render(&self, options: &ImageOptions) -> Result<IssuedImage>;
 }
 
@@ -53,7 +53,7 @@ impl CaptchaProvider {
     }
 
     /// What the browser renders for this provider. A widget carries the verifier's public site
-    /// key; the built-in [`TurnstileProvider`](crate::turnstile::TurnstileProvider) refuses a
+    /// key; the built-in [`TurnstileProvider`](crate::providers::turnstile::TurnstileProvider) refuses a
     /// blank one at construction.
     #[must_use]
     pub fn presentation(&self) -> CaptchaPresentation {
