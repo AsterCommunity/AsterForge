@@ -253,7 +253,9 @@ impl MailOutboxStore {
     /// # Errors
     ///
     /// [`MailOutboxStoreError::InvalidEntry`] when the request is invalid,
-    /// [`MailOutboxStoreError::IdempotencyConflict`] when its key belongs to a different request,
+    /// [`MailOutboxStoreError::InvalidIdempotencyKey`] when its key text is not a valid
+    /// `IdempotencyKey`, [`MailOutboxStoreError::IdempotencyConflict`] when its key belongs to a
+    /// different request,
     /// [`MailOutboxStoreError::AfterInsert`] when the row was inserted and setting its times
     /// failed (roll the transaction back), and [`MailOutboxStoreError::Database`] when a
     /// statement fails. An insert that skipped the row but whose read then finds no row under

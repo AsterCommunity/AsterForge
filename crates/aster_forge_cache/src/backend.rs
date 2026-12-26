@@ -3,7 +3,7 @@
 //! (`memory`, `redis`) with the reservation set they share, and [`create_cache`], the one
 //! constructor.
 
-// Only the doc comment lives there: `cache_backend_forward!` is exported at the crate root.
+// Holds `cache_backend_forward!`, exported at the crate root by `#[macro_export]`.
 mod forward;
 #[cfg(feature = "memory")]
 pub(super) mod memory;
