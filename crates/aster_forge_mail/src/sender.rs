@@ -103,6 +103,11 @@ pub trait MailSender: Send + Sync {
     /// The longest one delivery through this sender may run; the outbox dispatcher abandons a
     /// delivery after it and derives its takeover window from it
     /// (`MailOutboxDispatchConfig::processing_stale`, feature `runtime-component`).
+    ///
+    /// Required, with no default, because the takeover window is derived from it: a default
+    /// could let a sender that runs longer than its timeout claim a window that does not cover it.
+    /// `MailSendTimeout::DEFAULT` (15 seconds) is available for a sender that has no reason to
+    /// choose another.
     fn send_timeout(&self) -> MailSendTimeout;
 }
 

@@ -138,8 +138,7 @@ async fn enqueue(
 /// its times.
 fn create_request() -> MailOutboxCreate {
     MailOutboxCreate {
-        idempotency_key: IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string())
-            .expect("a UUID is a valid key"),
+        idempotency_key: uuid::Uuid::new_v4().to_string(),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
@@ -186,6 +185,84 @@ async fn mail_outbox_store_rejects_invalid_create_values() {
     assert_eq!(
         error.to_string(),
         "mail outbox recipient address must not be empty"
+    );
+}
+
+/// The request carries the idempotency key as text, and the store validates it: an empty, an
+/// over-long, or a non-printable-ASCII key is refused before any statement, as
+/// `InvalidIdempotencyKey` carrying the key rule; nothing is written and no row is queued.
+#[tokio::test]
+async fn mail_outbox_store_rejects_an_invalid_idempotency_key_before_writing() {
+    use aster_forge_utils::idempotency_key::IdempotencyKeyError;
+    let store = sqlite_store().await;
+
+    let empty = enqueue(
+        &store,
+        MailOutboxCreate {
+            idempotency_key: String::new(),
+            ..create_request()
+        },
+    )
+    .await
+    .expect_err("empty key");
+    assert!(
+        matches!(
+            empty,
+            MailOutboxStoreError::InvalidIdempotencyKey(IdempotencyKeyError::Empty)
+        ),
+        "{empty:?}"
+    );
+    let too_long = enqueue(
+        &store,
+        MailOutboxCreate {
+            idempotency_key: "k".repeat(IdempotencyKey::MAX_BYTES + 1),
+            ..create_request()
+        },
+    )
+    .await
+    .expect_err("over-long key");
+    assert!(
+        matches!(
+            too_long,
+            MailOutboxStoreError::InvalidIdempotencyKey(IdempotencyKeyError::TooLong { max_bytes })
+                if max_bytes == IdempotencyKey::MAX_BYTES
+        ),
+        "{too_long:?}"
+    );
+    let bad_char = enqueue(
+        &store,
+        MailOutboxCreate {
+            idempotency_key: "has a space".to_owned(),
+            ..create_request()
+        },
+    )
+    .await
+    .expect_err("non-printable key");
+    assert!(
+        matches!(
+            bad_char,
+            MailOutboxStoreError::InvalidIdempotencyKey(IdempotencyKeyError::InvalidCharacter)
+        ),
+        "{bad_char:?}"
+    );
+    assert_eq!(
+        bad_char.to_string(),
+        "the mail outbox idempotency key is invalid"
+    );
+    assert!(!bad_char.to_string().contains("has a space"));
+    assert_eq!(store.count_active().await.expect("count"), 0);
+    // The boundary key at the limit is accepted.
+    let at_limit = MailOutboxCreate {
+        idempotency_key: "k".repeat(IdempotencyKey::MAX_BYTES),
+        ..create_request()
+    };
+    let created = enqueue(&store, at_limit)
+        .await
+        .expect("at-limit key")
+        .created();
+    assert_eq!(
+        created.idempotency_key.as_str(),
+        "k".repeat(IdempotencyKey::MAX_BYTES)
     );
 }
 

@@ -412,7 +412,8 @@ impl aster_forge_cache::CacheBackend for Spy {
     aster_forge_cache::cache_backend_forward!(inner; except delete);
 
     async fn delete(&self, key: &str) {
-        self.deletes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.deletes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.delete(key).await;
     }
 }
@@ -727,7 +728,9 @@ async fn test_delete_one_in_group_removes_only_the_named_leaf() {
     );
     // The fill issued before the delete no longer lands.
     assert_eq!(
-        cache.fill_in_group(stale.fill, b"late".to_vec(), Some(60)).await,
+        cache
+            .fill_in_group(stale.fill, b"late".to_vec(), Some(60))
+            .await,
         FillOutcome::NotStored,
         "the delete voids the fill the lookup issued"
     );

@@ -120,6 +120,34 @@ fn catalog_builder_rejects_duplicate_variable_keys() {
     );
 }
 
+/// `validate_registrars` applies the build-time rules without keeping a catalog: valid
+/// registrations pass, an invalid one fails with the same error `from_registrars` gives.
+#[test]
+fn validate_registrars_checks_without_keeping_a_catalog() {
+    fn duplicates(builder: &mut MailTemplateCatalogBuilder) {
+        builder.register_all(DUPLICATE_CODE_DEFINITIONS);
+    }
+    assert_eq!(
+        MailTemplateCatalog::validate_registrars(&[register_welcome, register_password_reset]),
+        Ok(())
+    );
+    assert_eq!(
+        MailTemplateCatalog::validate_registrars(&[]),
+        Ok(()),
+        "an empty registrar list is valid"
+    );
+    let error = MailTemplateCatalog::validate_registrars(&[duplicates]).unwrap_err();
+    assert_eq!(
+        error,
+        MailTemplateCatalog::from_registrars(&[duplicates]).unwrap_err(),
+        "the validate-only path applies the same rules as the build"
+    );
+    assert_eq!(
+        error,
+        MailTemplateCatalogError::DuplicateTemplateCode { code: WELCOME }
+    );
+}
+
 #[test]
 fn render_template_replaces_subject_html_and_text_placeholders() {
     let rendered = render_template(

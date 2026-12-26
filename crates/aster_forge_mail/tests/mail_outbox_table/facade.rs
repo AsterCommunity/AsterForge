@@ -18,8 +18,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     let code = format!("share_notice_{}", long("x", 64 - "share_notice_".len()));
     let full = MailOutboxCreate {
         // A key at its limit.
-        idempotency_key: IdempotencyKey::parse(&long("k", IdempotencyKey::MAX_BYTES))
-            .expect("a 191-byte key"),
+        idempotency_key: long("k", IdempotencyKey::MAX_BYTES),
         template_code: MailTemplateCode::parse(&code).expect("64-byte code"),
         to_address: address.clone(),
         to_name: Some(long("Name ", 255)),

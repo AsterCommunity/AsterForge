@@ -30,6 +30,11 @@ use super::MailOutboxFieldProblem;
 /// [`Self::parse`] validates runtime input (configuration, a stored row). Don't build codes from
 /// user input or other unbounded values; they are a metric label.
 ///
+/// The code borrows a static literal or owns one parsed at runtime (a stored row), so it is
+/// `Clone` and not `Copy`: a `const fn` building one from a match arm constructs a new value on
+/// each call (a `Cow::Borrowed` of a literal, no copy of the text), and hashing or comparing
+/// borrows it. Passing one across the outbox or a hook clones the enum, never the borrowed string.
+///
 /// An invalid literal in a `const` item does not compile:
 ///
 /// ```compile_fail,E0080

@@ -237,7 +237,7 @@ impl AccountHooks for Product {
             _ => return Err(Failed),
         };
         let row = MailOutboxCreate {
-            idempotency_key: mail.idempotency_key().clone(),
+            idempotency_key: mail.idempotency_key().as_str().to_owned(),
             template_code: aster_forge_mail::MailTemplateCode::new(sent.kind),
             to_address: sent.to.clone(),
             to_name: None,

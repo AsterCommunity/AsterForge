@@ -74,6 +74,78 @@ fn refusals_name_the_setting_and_the_rule_never_the_value() {
     assert!(!format!("{error:?}").contains("secret-user"));
 }
 
+/// `code()` is a stable, bounded label composing the field and the rule, never the value: the
+/// same refusal always yields the same code, and an invalid address yields an email rule code.
+#[test]
+fn mail_config_error_code_names_the_field_and_rule_and_never_the_value() {
+    use MailConfigField as F;
+    use MailConfigProblem as P;
+    let code_of = |value: &str| -> &'static str {
+        match value.parse::<MailFromName>() {
+            Ok(_) => panic!("must be refused"),
+            Err(error) => error.code(),
+        }
+    };
+    assert_eq!(code_of(&"a".repeat(129)), "from_name.too_long");
+    let missing = "  ".parse::<MailTemplateSubject>().unwrap_err();
+    assert_eq!(missing.code(), "template_subject.empty");
+    let address = "secret-user@example"
+        .parse::<MailFromAddress>()
+        .unwrap_err();
+    assert_eq!(address.code(), "from_address.invalid_email");
+    assert!(
+        !address.code().contains("secret"),
+        "the code never holds the value"
+    );
+    assert_eq!(
+        "smtp example.com".parse::<SmtpHost>().unwrap_err().code(),
+        "smtp_host.contains_whitespace"
+    );
+    assert_eq!(
+        "hello\nworld"
+            .parse::<MailTemplateSubject>()
+            .unwrap_err()
+            .code(),
+        "template_subject.multiple_lines"
+    );
+    assert_eq!(
+        " ".parse::<MailTemplateBody>().unwrap_err().code(),
+        "template_body.empty"
+    );
+    // Every field-and-problem pair has a distinct code.
+    let pairs = [
+        (F::SmtpHost, P::Empty),
+        (F::SmtpHost, P::ContainsWhitespace),
+        (F::SmtpHost, P::MultipleLines),
+        (F::SmtpHost, P::TooLong { max_bytes: 1 }),
+        (
+            F::FromAddress,
+            P::InvalidEmail(
+                aster_forge_validation::email::NormalizedEmail::parse("a@b")
+                    .expect_err("malformed"),
+            ),
+        ),
+        (F::FromName, P::Empty),
+        (F::TemplateSubject, P::MultipleLines),
+        (F::TemplateBody, P::TooLong { max_bytes: 1 }),
+    ];
+    for (i, (field, problem)) in pairs.iter().enumerate() {
+        for (j, (other_field, other_problem)) in pairs.iter().enumerate() {
+            let same = MailConfigError {
+                field: *field,
+                problem: problem.clone(),
+            }
+            .code()
+                == MailConfigError {
+                    field: *other_field,
+                    problem: other_problem.clone(),
+                }
+                .code();
+            assert_eq!(i == j, same, "{i} vs {j}");
+        }
+    }
+}
+
 #[test]
 fn smtp_host_is_trimmed_lower_cased_and_may_be_empty() {
     assert_eq!(stored::<SmtpHost>("  "), "");
