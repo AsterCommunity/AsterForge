@@ -353,7 +353,7 @@ fn debug_output_redacts_the_credential() {
 /// thread is parked, so each started verification holds its permit while its Argon2 job waits
 /// in the blocking queue. Dropping the HTTP future does not release the permit.
 #[test]
-fn saturated_budget_fails_closed_with_a_warning_and_checks_the_password_before_the_username() {
+fn saturated_budget_fails_closed_at_debug_and_checks_the_password_before_the_username() {
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
