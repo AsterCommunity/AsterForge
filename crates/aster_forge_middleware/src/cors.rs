@@ -258,7 +258,7 @@ mod policy_validation {
         assert_eq!(default.allowed_origins, CorsAllowedOrigins::None);
         assert!(!default.allow_credentials);
         assert_eq!(default.max_age_secs, 0);
-        assert!(default.public_origins.as_slice().is_empty());
+        assert_eq!(default.public_origins.as_slice(), &[] as &[String]);
         assert!(!default.enforces_requests());
         assert!(!default.allows_origin("https://panel.example.com"));
         assert!(!default.sends_wildcard_origin());

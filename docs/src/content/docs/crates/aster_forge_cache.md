@@ -163,8 +163,24 @@ eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `Red
 - `check_gcra_support` / `gcra_acquire`（只经 `GcraLimiter` 调用）
 - `delete`
 - `delete_many`
-- `lookup_in_group` / `fill_in_group` / `delete_in_group` / `invalidate_group`（见下文“缓存组”）
+- `lookup_in_group` / `fill_in_group` / `delete_in_group` / `delete_one_in_group` / `invalidate_group`（见下文“缓存组”）
 - `health_check`
+
+写 `CacheBackend` 的装饰器或测试替身时，用 `aster_forge_cache::cache_backend_forward!` 宏转发全部方法（`except <方法>` 留给自己写覆盖），所以 `scope` / `gcra_acquire` 等没有默认实现的方法仍不能悄悄漏转发（#989）：
+
+```rust
+use std::sync::Arc;
+use aster_forge_cache::{CacheBackend, cache_backend_forward};
+
+struct Counting { inner: Arc<dyn CacheBackend> }
+#[async_trait::async_trait]
+impl CacheBackend for Counting {
+    cache_backend_forward!(inner; except get_bytes);
+    async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> { self.inner.get_bytes(key).await }
+}
+```
+
+`delete_one_in_group(group, leaf)` 是单条目删除（默认用 `delete_in_group(group, &[leaf])`，backend 可覆写）；`GroupFill` 是 `Clone`（clone 出来的是同一个 guard：同一 lookup 的两次 fill 只有第一次落地，失效之后两份都不写）。
 
 `scope() -> CacheScope` 回答 backend 的状态由谁看到：memory 是 `CacheScope::Process`（每个实例各一份），Redis 是 `CacheScope::Shared`（连到同一个 Redis 的所有实例共享，Redis 暂时不可用、走本地 fallback 时也仍是 `Shared`，包括启动时就不可达的情况）。它是构造出来的 backend 的性质，不是配置。需要按"进程内还是全部署"区别行为的使用方（例如中间件的限流档位，#190）问构造出来的 backend 或 `GcraLimiter::scope()`，不要比较 `backend_name()` 或配置字符串。`scope` 没有默认实现，包装器必须转发，否则装饰器会把共享 backend 悄悄变成进程内的（或反过来）。`as_str()` 给出 `process` / `shared`，用于 `scope` 日志字段。
 

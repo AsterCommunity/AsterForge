@@ -346,7 +346,7 @@ let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's
 - `has_http_scheme`
 - `normalize_http_base_url`
 - `normalize_origin(origin, OriginWildcard::{Allowed, Refused})`
-- `PublicSiteOrigins`（#512），`PublicSiteOrigins::for_request(RequestOrigin) -> Option<PublicOrigin>`（#737），`PublicSiteOrigins::contains(&str)`、`PublicSiteOrigins::scheme_for(&RequestOrigin)`、`RequestOrigin::is(&str)`、`RequestOrigin::scheme()`（#734）
+- `PublicSiteOrigins`（#512），`PublicSiteOrigins::for_request(RequestOrigin) -> Option<PublicOrigin>`（#737），`PublicSiteOrigins::contains(&str)`、`PublicSiteOrigins::scheme_for(&RequestOrigin)`、`RequestOrigin::is(&str)`、`RequestOrigin::scheme()`（#734），`TryFrom<Vec<String>>`（#976；规范化、去重和去空项的规则与 `FromStr` 相同，空列表合法）
 - `join_origin_and_path`
 - `url_with_credentials`
 
