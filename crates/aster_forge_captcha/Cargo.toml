@@ -65,7 +65,7 @@ aster_forge_macros.workspace = true
 aster_forge_tls = { workspace = true, optional = true }
 aster_forge_utils.workspace = true
 async-trait.workspace = true
-captcha-rs = { version = "1.1", default-features = false, features = ["text", "jpeg"], optional = true }
+captcha-rs = { workspace = true, features = ["text", "jpeg"], optional = true }
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true

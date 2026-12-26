@@ -40,12 +40,12 @@ pub mod image;
 #[cfg(feature = "turnstile")]
 pub mod turnstile;
 
-#[cfg(feature = "turnstile")]
-pub use error::CaptchaTransportError;
 pub use error::{
     CaptchaFieldProblem, CaptchaPresentation, CaptchaProviderError, ImageRenderError, IssuedImage,
     Result, Verdict,
 };
+#[cfg(feature = "turnstile")]
+pub use error::{CaptchaRefusalReason, CaptchaTransportError};
 pub use kind::CaptchaKind;
 pub use options::{
     CaptchaLength, CaptchaLengthBounds, CaptchaRenderParams, CaptchaRenderPreset, ImageOptions,

@@ -119,6 +119,9 @@ fn provider_error_display_is_fixed_text() {
 
 #[test]
 fn the_default_image_options_are_balanced_five() {
-    assert_eq!(ImageOptions::default().preset, CaptchaRenderPreset::Balanced);
+    assert_eq!(
+        ImageOptions::default().preset,
+        CaptchaRenderPreset::Balanced
+    );
     assert_eq!(ImageOptions::default().length.get::<u64>(), 5);
 }

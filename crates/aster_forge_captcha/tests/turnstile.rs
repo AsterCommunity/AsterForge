@@ -1,7 +1,12 @@
 //! Turnstile siteverify over a pinned local TLS server: accepted, rejected, error statuses,
 //! malformed and oversized replies, transport failure, request form fields and redaction.
 #![cfg(feature = "turnstile")]
-#![expect(clippy::unwrap_used, reason = "test code: a panic fails the test")]
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::sync::Arc;
 
@@ -43,10 +48,34 @@ async fn mock_siteverify(
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut tls = acceptor.accept(socket).await.unwrap();
-        let mut buf = vec![0u8; 8192];
-        let n = tls.read(&mut buf).await.unwrap();
+        // Read until the headers end, then the whole body by its declared length: a single
+        // read may return only part of the request.
+        let mut buf = Vec::new();
+        let header_end = loop {
+            let mut chunk = [0u8; 1024];
+            let n = tls.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "connection closed before the request headers ended");
+            buf.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            assert!(buf.len() < 16 * 1024, "request headers too long");
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+        let content_length: usize = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0);
+        while buf.len() < header_end + content_length {
+            let mut chunk = [0u8; 1024];
+            let n = tls.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "connection closed before the request body ended");
+            buf.extend_from_slice(chunk.get(..n).unwrap_or(&chunk));
+            assert!(buf.len() < 64 * 1024, "request body too long");
+        }
         *seen_clone.lock().await =
-            String::from_utf8_lossy(buf.get(..n).unwrap_or(&buf)).into_owned();
+            String::from_utf8_lossy(&buf[..header_end + content_length]).into_owned();
         tls.write_all(response).await.unwrap();
         tls.shutdown().await.unwrap();
     });
@@ -161,6 +190,43 @@ async fn an_unreachable_endpoint_is_a_transport_error() {
     assert_eq!(err.kind_str(), "transport");
 }
 
+#[tokio::test]
+async fn a_provider_internal_error_is_a_provider_failure_not_a_rejected_token() {
+    let (client, _) = mock_siteverify(ok_response(
+        r#"{"success":false,"error-codes":["internal-error"]}"#,
+    ))
+    .await;
+    let err = provider(client).verify("tok", None).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CaptchaProviderError::ProviderRefused {
+                reason: aster_forge_captcha::CaptchaRefusalReason::InternalError
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err.kind_str(), "provider_refused");
+}
+
+#[tokio::test]
+async fn an_invalid_secret_is_a_provider_failure_not_a_rejected_token() {
+    let (client, _) = mock_siteverify(ok_response(
+        r#"{"success":false,"error-codes":["invalid-input-secret"]}"#,
+    ))
+    .await;
+    let err = provider(client).verify("tok", None).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CaptchaProviderError::ProviderRefused {
+                reason: aster_forge_captcha::CaptchaRefusalReason::InvalidSecret
+            }
+        ),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn configuration_validation_refuses_blank_and_whitespace_keys() {
     let config = |site_key: &str, secret_key: &str| TurnstileConfig {
@@ -177,6 +243,27 @@ fn configuration_validation_refuses_blank_and_whitespace_keys() {
         }
     ));
     let err = TurnstileProvider::new(config("site", "sec ret"))
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err,
+        CaptchaProviderError::InvalidInput {
+            field: "secret_key",
+            problem: CaptchaFieldProblem::ContainsWhitespace
+        }
+    ));
+    // Surrounding whitespace is refused too, not trimmed away silently.
+    let err = TurnstileProvider::new(config(" site", "secret"))
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err,
+        CaptchaProviderError::InvalidInput {
+            field: "site_key",
+            problem: CaptchaFieldProblem::ContainsWhitespace
+        }
+    ));
+    let err = TurnstileProvider::new(config("site", "secret "))
         .err()
         .unwrap();
     assert!(matches!(

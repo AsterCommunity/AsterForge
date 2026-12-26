@@ -17,8 +17,9 @@
   and `preview`, with `CaptchaError::{Required, Invalid, Expired, Unavailable, Clock}` and the
   bounded `CaptchaTtl` (1–3600 s) and `CaptchaMaxAttempts` (1–10). A server challenge caches only
   the normalized answer's SHA-256 hash, consumes the record atomically on the matching answer
-  (`take`: one of two racing correct answers is accepted), and spends one attempt from a
-  per-challenge GCRA bucket sized by the issuance-time TTL; a token provider returns a widget
+  (`take`: one of two racing correct answers is accepted), and takes one attempt from a
+  per-challenge GCRA bucket sized by the issuance-time TTL before comparing the answer (correct
+  answers spend budget too); a token provider returns a widget
   presentation and verifies the token without touching the cache. Additive: no table, no hook or
   mail-variant change.
 

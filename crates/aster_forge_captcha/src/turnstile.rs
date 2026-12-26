@@ -7,7 +7,9 @@ use aster_forge_http::{HttpClient, read_reqwest_body_limited};
 use aster_forge_utils::net::ClientAddress;
 
 use crate::Result;
-use crate::error::{CaptchaFieldProblem, CaptchaProviderError, CaptchaTransportError, Verdict};
+use crate::error::{
+    CaptchaFieldProblem, CaptchaProviderError, CaptchaRefusalReason, CaptchaTransportError, Verdict,
+};
 use crate::kind::CaptchaKind;
 use crate::provider::TokenVerifier;
 
@@ -93,20 +95,21 @@ impl TurnstileProvider {
 }
 
 fn validate_key(value: &str, field: &'static str) -> Result<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
+    if value.trim().is_empty() {
         return Err(CaptchaProviderError::InvalidInput {
             field,
             problem: CaptchaFieldProblem::Empty,
         });
     }
-    if trimmed.chars().any(char::is_whitespace) {
+    // Check the raw value: surrounding whitespace is a configuration mistake too, not something
+    // to trim away silently.
+    if value.chars().any(char::is_whitespace) {
         return Err(CaptchaProviderError::InvalidInput {
             field,
             problem: CaptchaFieldProblem::ContainsWhitespace,
         });
     }
-    Ok(trimmed.to_owned())
+    Ok(value.to_owned())
 }
 
 #[async_trait::async_trait]
@@ -160,20 +163,16 @@ impl TokenVerifier for TurnstileProvider {
         }
         let reply: SiteVerifyReply = serde_json::from_slice(&body)
             .map_err(|_ignored| CaptchaProviderError::InvalidResponse)?;
+        let verdict = classify(&reply)?;
         aster_forge_logging::debug!(
             provider_kind = "turnstile",
-            outcome = if reply.success {
-                "accepted"
-            } else {
-                "rejected"
+            outcome = match verdict {
+                Verdict::Accepted => "accepted",
+                Verdict::Rejected => "rejected",
             },
             "captcha provider step finished"
         );
-        Ok(if reply.success {
-            Verdict::Accepted
-        } else {
-            Verdict::Rejected
-        })
+        Ok(verdict)
     }
 }
 
@@ -186,4 +185,36 @@ const fn transport_error(kind: CaptchaTransportError) -> CaptchaProviderError {
 #[derive(serde::Deserialize)]
 struct SiteVerifyReply {
     success: bool,
+    #[serde(default, rename = "error-codes")]
+    error_codes: Vec<String>,
+}
+
+/// Turns the reply into a verdict: a token Cloudflare judged invalid is `Rejected`, while a
+/// provider-side failure (its own error, a bad or missing secret, a malformed request) is a
+/// `CaptchaProviderError`, so the kernel answers `Unavailable` instead of blaming the user.
+fn classify(reply: &SiteVerifyReply) -> Result<Verdict> {
+    if let Some(reason) = reply
+        .error_codes
+        .iter()
+        .find_map(|code| provider_refusal(code))
+    {
+        return Err(CaptchaProviderError::ProviderRefused { reason });
+    }
+    Ok(if reply.success {
+        Verdict::Accepted
+    } else {
+        Verdict::Rejected
+    })
+}
+
+fn provider_refusal(code: &str) -> Option<CaptchaRefusalReason> {
+    match code {
+        "internal-error" => Some(CaptchaRefusalReason::InternalError),
+        "invalid-input-secret" => Some(CaptchaRefusalReason::InvalidSecret),
+        "missing-input-secret" => Some(CaptchaRefusalReason::MissingSecret),
+        "bad-request" => Some(CaptchaRefusalReason::BadRequest),
+        "sitekey-secret-mismatch" => Some(CaptchaRefusalReason::SecretMismatch),
+        "missing-input-response" | "invalid-input-response" | "timeout-or-duplicate" => None,
+        _ => Some(CaptchaRefusalReason::Unknown),
+    }
 }

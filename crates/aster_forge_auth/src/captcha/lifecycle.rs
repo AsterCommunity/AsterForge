@@ -1,10 +1,13 @@
 //! The server-rendered challenge's lifecycle: its [`State`], the [`Event`]s that change it, and
 //! the only transition function, [`next`].
 //!
-//! The executor reads the cached record and the clock, compares the answer and takes from the
-//! attempt budget, asks [`next`], and applies what it decided: the record is deleted when the
-//! transition lands in [`State::Absent`]. A record in the cache is [`State::Open`] until its
-//! `expires_at` passes (`State::Elapsed`); a missing record is `Absent`.
+//! The executor reads the cached record and the clock, takes one attempt from the challenge's
+//! budget, compares the answer and asks [`next`], then applies what it decided: the record is
+//! deleted when the transition lands in [`State::Absent`]. A record in the cache is
+//! [`State::Open`] until its `expires_at` passes (`State::Elapsed`); a missing record is
+//! `Absent`. The attempt is taken before the answer is compared, for both a correct and a wrong
+//! answer: the budget caps every guess, not only the wrong ones, and a correct answer on the
+//! last available slot (`Last`) is accepted before the record is consumed.
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -35,8 +38,8 @@ pub enum AttemptBudget {
 /// What happens to a challenge record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The submitted answer matched the record's hash.
-    Correct,
+    /// The submitted answer matched the record's hash: what the attempt budget granted.
+    Correct(AttemptBudget),
     /// The submitted answer did not match: what the attempt budget granted.
     Wrong(AttemptBudget),
 }
@@ -79,7 +82,7 @@ pub struct Transition {
 #[must_use]
 pub const fn next(state: State, event: Event) -> Transition {
     match (state, event) {
-        (State::Open, Event::Correct) => Transition {
+        (State::Open, Event::Correct(AttemptBudget::More | AttemptBudget::Last)) => Transition {
             state: State::Absent,
             outcome: Outcome::Accepted,
         },
@@ -91,8 +94,11 @@ pub const fn next(state: State, event: Event) -> Transition {
             state: State::Absent,
             outcome: Outcome::Invalid,
         },
-        (State::Open, Event::Wrong(AttemptBudget::Spent))
-        | (State::Absent | State::Elapsed, Event::Correct | Event::Wrong(_)) => Transition {
+        (
+            State::Open,
+            Event::Correct(AttemptBudget::Spent) | Event::Wrong(AttemptBudget::Spent),
+        )
+        | (State::Absent | State::Elapsed, Event::Correct(_) | Event::Wrong(_)) => Transition {
             state: State::Absent,
             outcome: Outcome::Expired,
         },

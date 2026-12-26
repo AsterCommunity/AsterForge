@@ -413,10 +413,24 @@ impl Captcha {
         let now = self.now()?;
         if record.expires_at <= now {
             self.cache.delete(&key).await;
-            return outcome_error(lifecycle::next(State::Elapsed, Event::Correct).outcome);
+            return outcome_error(
+                lifecycle::next(State::Elapsed, Event::Correct(AttemptBudget::Spent)).outcome,
+            );
         }
-        if TokenHash::of(&normalize_answer(answer)) != record.answer_hash.as_str() {
-            let budget = self.take_attempt(challenge_id, &record, policy).await;
+        // Take one attempt before comparing the answer: a correct answer spends budget too, so
+        // concurrent guesses cannot exceed `max_attempts` (the take only bounds acceptances).
+        let budget = self.take_attempt(challenge_id, &record, policy).await;
+        let correct = TokenHash::of(&normalize_answer(answer)) == record.answer_hash.as_str();
+        if budget == AttemptBudget::Spent {
+            self.cache.delete(&key).await;
+            let event = if correct {
+                Event::Correct(AttemptBudget::Spent)
+            } else {
+                Event::Wrong(AttemptBudget::Spent)
+            };
+            return outcome_error(lifecycle::next(State::Open, event).outcome);
+        }
+        if !correct {
             let transition = lifecycle::next(State::Open, Event::Wrong(budget));
             if transition.state == State::Absent {
                 self.cache.delete(&key).await;
@@ -424,15 +438,15 @@ impl Captcha {
             return outcome_error(transition.outcome);
         }
         // Correct: consuming the record is the atomic take; a racing correct answer finds none.
+        // The deadline is checked again after the take: the cache entry may outlive
+        // `expires_at`, and a take that completes past it must answer expired.
         let taken: Option<ChallengeRecord> = self.cache.take(&key).await;
-        let transition = lifecycle::next(
-            if taken.is_some() {
-                State::Open
-            } else {
-                State::Absent
-            },
-            Event::Correct,
-        );
+        let now_after = self.now()?;
+        let state = match taken {
+            Some(record) if record.expires_at > now_after => State::Open,
+            Some(_) | None => State::Absent,
+        };
+        let transition = lifecycle::next(state, Event::Correct(budget));
         outcome_error(transition.outcome)
     }
 

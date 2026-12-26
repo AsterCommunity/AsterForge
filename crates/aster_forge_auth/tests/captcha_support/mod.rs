@@ -147,6 +147,9 @@ pub struct CountingCache {
     writes: AtomicUsize,
     deletes: AtomicUsize,
     barrier: Option<(Arc<tokio::sync::Barrier>, usize)>,
+    /// When set, the clock moves by this many seconds on the first `take_bytes` of a record
+    /// (the take that completes after the deadline).
+    advance_on_take: Option<(ManualClock, i64)>,
 }
 
 impl CountingCache {
@@ -157,6 +160,7 @@ impl CountingCache {
             writes: AtomicUsize::new(0),
             deletes: AtomicUsize::new(0),
             barrier: None,
+            advance_on_take: None,
         })
     }
 
@@ -168,6 +172,24 @@ impl CountingCache {
             writes: AtomicUsize::new(0),
             deletes: AtomicUsize::new(0),
             barrier: Some((Arc::new(tokio::sync::Barrier::new(parties)), parties)),
+            advance_on_take: None,
+        })
+    }
+
+    /// Advances `clock` by `seconds` when the kernel atomically takes a challenge record: the
+    /// take then completes past the record's `expires_at`.
+    pub fn watching_clock(
+        inner: Arc<dyn CacheBackend>,
+        clock: &ManualClock,
+        seconds: i64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            reads: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+            deletes: AtomicUsize::new(0),
+            barrier: None,
+            advance_on_take: Some((clock.clone(), seconds)),
         })
     }
 
@@ -205,7 +227,14 @@ impl CacheBackend for CountingCache {
     }
 
     async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
-        self.inner.take_bytes(key).await
+        let value = self.inner.take_bytes(key).await;
+        if value.is_some()
+            && let Some((clock, seconds)) = &self.advance_on_take
+            && key.contains(":challenge:")
+        {
+            advance(clock, *seconds);
+        }
+        value
     }
 
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {

@@ -45,11 +45,11 @@ crate 不选择 TLS 后端：`turnstile` 在构造时调用 `aster_forge_http::r
 
 `CaptchaProviderError` 的 `Display` 是固定文本，不包含 token、secret、provider 回复或 URL：
 `InvalidInput`、`Tls`、`HttpClient`、`Render`、`HttpStatus`、`ResponseTooLarge`、`InvalidResponse`、
-`Transport`。`Debug` 隐藏 secret 与 token。产品把驱动错误映射到自己的错误类型；内核把它们归为 `CaptchaError::Unavailable`。
+`Transport`、`ProviderRefused`（Turnstile `error-codes` 的提供方侧失败，带 `CaptchaRefusalReason`）。`Debug` 隐藏 secret 与 token。产品把驱动错误映射到自己的错误类型；内核把它们归为 `CaptchaError::Unavailable`。
 
 ## 测试要求
 
 - `image`：JPEG data URI、请求的长度与共享字符集、每档预设与长度都能渲染、`Debug` 隐藏答案。
 - `turnstile`：固定 TLS mock 上的接受、拒绝、非 2xx、非法 JSON、超长回复、传输失败；请求表单的
   `secret`/`response`/`remoteip` 字段；配置校验；`Debug` 隐藏 secret。
-- `python3 scripts/ci/crate-test-plan.py --run aster_forge_captcha`；feature 消费方的隔离由 `scripts/test-http-crypto-features.py` 检查。
+- `uv run scripts/ci/crate-test-plan.py --run aster_forge_captcha`；feature 消费方的隔离由 `scripts/test-http-crypto-features.py` 检查。

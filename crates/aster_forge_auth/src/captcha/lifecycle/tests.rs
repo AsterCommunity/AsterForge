@@ -17,8 +17,10 @@ const END: &str = "<!-- captcha-table:end -->";
 const UPDATE: &str = "ASTER_FORGE_UPDATE_CAPTCHA_TABLE";
 
 const STATES: [State; 3] = [State::Absent, State::Open, State::Elapsed];
-const EVENTS: [Event; 4] = [
-    Event::Correct,
+const EVENTS: [Event; 6] = [
+    Event::Correct(AttemptBudget::More),
+    Event::Correct(AttemptBudget::Last),
+    Event::Correct(AttemptBudget::Spent),
     Event::Wrong(AttemptBudget::More),
     Event::Wrong(AttemptBudget::Last),
     Event::Wrong(AttemptBudget::Spent),
@@ -33,8 +35,9 @@ fn invariants_hold_for_every_state_and_event() {
             let transition = next(state, event);
             let context = format!("{state:?} / {event:?}");
             match event {
-                Event::Correct => {
-                    if state == State::Open {
+                Event::Correct(budget) => {
+                    let accepted = state == State::Open && budget != AttemptBudget::Spent;
+                    if accepted {
                         assert_eq!(transition.outcome, Outcome::Accepted, "{context}");
                     } else {
                         assert_eq!(transition.outcome, Outcome::Expired, "{context}");
@@ -54,6 +57,28 @@ fn invariants_hold_for_every_state_and_event() {
             }
         }
     }
+}
+
+/// A correct answer on the last budget slot is still accepted; a correct answer with the budget
+/// already spent answers expired.
+#[test]
+fn a_correct_answer_uses_a_budget_slot() {
+    let last = next(State::Open, Event::Correct(AttemptBudget::Last));
+    assert_eq!(
+        last,
+        Transition {
+            state: State::Absent,
+            outcome: Outcome::Accepted
+        }
+    );
+    let spent = next(State::Open, Event::Correct(AttemptBudget::Spent));
+    assert_eq!(
+        spent,
+        Transition {
+            state: State::Absent,
+            outcome: Outcome::Expired
+        }
+    );
 }
 
 /// The wrong answer's three budget answers: `More` keeps the record, `Last` and `Spent` remove it;
@@ -118,7 +143,7 @@ fn render() -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "\n| State | Correct | Wrong (More) | Wrong (Last) | Wrong (Spent) |\n| --- | --- | --- | --- | --- |\n"
+        "\n| State | Correct (More) | Correct (Last) | Correct (Spent) | Wrong (More) | Wrong (Last) | Wrong (Spent) |\n| --- | --- | --- | --- | --- | --- | --- |\n"
     );
     for state in STATES {
         let _ = write!(out, "| {state:?} |");

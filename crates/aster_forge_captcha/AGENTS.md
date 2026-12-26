@@ -28,5 +28,5 @@ crate root; the drivers are feature-gated public submodules `image` and `turnsti
 ```bash
 cargo test -p aster_forge_captcha --all-features
 cargo clippy -p aster_forge_captcha --all-targets --all-features -- -D warnings
-python3 scripts/ci/crate-test-plan.py --check
+uv run scripts/ci/crate-test-plan.py --check
 ```

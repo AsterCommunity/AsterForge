@@ -12,8 +12,9 @@
 //!   entry; a flow that does not require CAPTCHA is let through without reading the cache.
 //! - The server challenge stores only the normalized answer's `TokenHash` (SHA-256) in the cache
 //!   under `{namespace}:challenge:{id}`; its attempt budget is one GCRA bucket under
-//!   `{namespace}:attempts:{id}`. A correct answer consumes the record atomically (`take`): of
-//!   two racing correct answers exactly one is accepted and the other sees it expired.
+//!   `{namespace}:attempts:{id}`. Every answer (correct or wrong) takes one attempt before the
+//!   comparison; a correct answer consumes the record atomically (`take`): of two racing correct
+//!   answers exactly one is accepted and the other sees it expired.
 //! - The challenge lifecycle is the pure function [`lifecycle::next`]; the executor applies what
 //!   it decides. The transition table in the crate's documentation page is generated from it.
 //! - [`CaptchaError`] classifies every refusal: [`CaptchaError::Required`],

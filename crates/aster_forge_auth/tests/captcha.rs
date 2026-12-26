@@ -305,6 +305,78 @@ async fn racing_wrong_answers_admit_exactly_the_budget() {
     assert_eq!(expired, 5);
 }
 
+/// A correct answer spends an attempt too: with the budget already drained by other guesses,
+/// the right answer is expired instead of accepted (the budget caps every guess, not only
+/// wrong ones).
+#[tokio::test]
+async fn a_correct_answer_needs_a_budget_slot() {
+    let clock = test_clock();
+    let cache = memory_cache();
+    let kernel = make_kernel(Arc::clone(&cache), &clock, fixed_provider(), test_policy()).await;
+    let id = issue(&kernel).await;
+    let limiter = test_limiter(Arc::clone(&cache), &clock).await;
+    let limit = aster_forge_cache::GcraLimit::new(
+        std::time::Duration::from_mins(2),
+        std::num::NonZeroU32::new(3).expect("nonzero"),
+    )
+    .expect("limit");
+    let bucket = format!("{NAMESPACE}:attempts:{id}");
+    for _ in 0..3 {
+        let outcome = limiter
+            .acquire(&bucket, limit, aster_forge_cache::GcraFallback::Local)
+            .await
+            .expect("decides");
+        assert!(outcome.is_allowed());
+    }
+    assert!(matches!(
+        kernel
+            .verify_if_required(CaptchaRequirement::Login, proof(&id, ANSWER))
+            .await,
+        Err(CaptchaError::Expired)
+    ));
+}
+
+/// The same holds when the last slot is spent by a wrong answer: the right answer on a budget
+/// that is gone answers expired without being compared as accepted.
+#[tokio::test]
+async fn a_correct_answer_after_the_budget_is_spent_is_expired() {
+    let clock = test_clock();
+    let kernel = make_kernel(memory_cache(), &clock, fixed_provider(), test_policy()).await;
+    let id = issue(&kernel).await;
+    // One wrong answer with max_attempts = 1 spends the last slot and deletes the record.
+    let mut single = test_policy();
+    single.max_attempts = aster_forge_auth::captcha::CaptchaMaxAttempts::new::<1>();
+    kernel.set_policy(single);
+    assert!(matches!(
+        kernel
+            .verify_if_required(CaptchaRequirement::Login, proof(&id, "wrong"))
+            .await,
+        Err(CaptchaError::Invalid)
+    ));
+    assert!(matches!(
+        kernel
+            .verify_if_required(CaptchaRequirement::Login, proof(&id, ANSWER))
+            .await,
+        Err(CaptchaError::Expired)
+    ));
+}
+
+/// The deadline is checked again after the atomic take: a take that completes past
+/// `expires_at` answers expired, even though the record was still cached.
+#[tokio::test]
+async fn a_take_that_completes_past_the_deadline_is_expired() {
+    let clock = test_clock();
+    let cache = CountingCache::watching_clock(memory_cache(), &clock, 120);
+    let kernel = make_kernel(cache.clone(), &clock, fixed_provider(), test_policy()).await;
+    let id = issue(&kernel).await;
+    assert!(matches!(
+        kernel
+            .verify_if_required(CaptchaRequirement::Login, proof(&id, ANSWER))
+            .await,
+        Err(CaptchaError::Expired)
+    ));
+}
+
 #[tokio::test]
 async fn racing_correct_answers_accept_exactly_one() {
     let clock = test_clock();

@@ -65,6 +65,38 @@ pub enum CaptchaProviderError {
     #[cfg(feature = "turnstile")]
     #[error("the captcha provider request failed")]
     Transport(#[source] CaptchaTransportError),
+    /// The provider reported its own failure (an internal error, a rejected or missing secret, a
+    /// malformed request), not an invalid token.
+    #[cfg(feature = "turnstile")]
+    #[error("the captcha provider refused the verification: {reason}")]
+    ProviderRefused {
+        /// What the provider reported.
+        reason: CaptchaRefusalReason,
+    },
+}
+
+/// Why a provider refused a verification for provider-side reasons (Turnstile `error-codes`).
+#[cfg(feature = "turnstile")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CaptchaRefusalReason {
+    /// The provider had an internal error; retry later.
+    #[error("provider internal error")]
+    InternalError,
+    /// The configured secret key is invalid or expired.
+    #[error("configured secret key is invalid or expired")]
+    InvalidSecret,
+    /// The request omitted the secret key.
+    #[error("secret key is missing")]
+    MissingSecret,
+    /// The request was malformed.
+    #[error("request is malformed")]
+    BadRequest,
+    /// The configured site key and secret key do not match.
+    #[error("site key and secret key do not match")]
+    SecretMismatch,
+    /// A provider code this driver does not know.
+    #[error("unknown provider error")]
+    Unknown,
 }
 
 impl CaptchaProviderError {
@@ -86,6 +118,8 @@ impl CaptchaProviderError {
             Self::InvalidResponse => "invalid_response",
             #[cfg(feature = "turnstile")]
             Self::Transport(_) => "transport",
+            #[cfg(feature = "turnstile")]
+            Self::ProviderRefused { .. } => "provider_refused",
         }
     }
 }
