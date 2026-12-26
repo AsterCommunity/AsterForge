@@ -65,6 +65,17 @@ tests = ["lib", "flows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
+# With captcha (AsterYggdrasil's image challenge, #1007): the captcha kernel over
+# `aster_forge_captcha`'s provider drivers on the memory cache and a manual clock. `image` is
+# enabled so the image driver is built alongside the kernel.
+[[package.metadata.aster-forge.test]]
+name = "captcha"
+no-default-features = true
+features = ["captcha", "test-support"]
+tests = ["lib", "captcha"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
 # What each product's server builds, without the migration crate or the test support, linted
 # and documented (rustdoc with `-D warnings` catches links to items that exist only with another
 # feature or with `migrations`): AsterYggdrasil's `accounts` + `external` + `invitations`,
@@ -88,6 +99,17 @@ checks = ["clippy", "doc"]
 name = "login-backoff-redis"
 features = ["login-backoff-redis-tests"]
 tests = ["login_backoff_redis"]
+services = ["redis"]
+toolchain = "msrv"
+checks = ["test"]
+
+# The captcha kernel's backend contract on a real Redis (requires Docker): the same scenarios
+# the memory set runs (`tests/captcha_support/contract.rs`), including the atomic take and the
+# GCRA attempt budget on the shared store.
+[[package.metadata.aster-forge.test]]
+name = "captcha-redis"
+features = ["captcha", "login-backoff-redis-tests", "test-support"]
+tests = ["captcha_redis"]
 services = ["redis"]
 toolchain = "msrv"
 checks = ["test"]
@@ -128,7 +150,7 @@ toolchain = "msrv"
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["accounts", "mfa", "external", "invitations", "migrations"]
+features = ["accounts", "mfa", "external", "invitations", "captcha", "migrations"]
 
 [features]
 default = []
@@ -195,6 +217,10 @@ external = ["accounts", "dep:aster_forge_external_auth"]
 # `AdminAction::Invite` and their audits.
 # The invitation table stays in the accounts domain without it (one schema per domain).
 invitations = ["accounts"]
+# CAPTCHA challenges over `aster_forge_captcha`'s provider drivers (#1007): the policy, the
+# server-challenge state and its GCRA attempt budget, the provider abstraction for widget
+# tokens, the public policy and preview. Additive: it changes no hook or mail variant. No table.
+captcha = ["accounts", "dep:aster_forge_captcha"]
 # The Forge migration sets of the enabled capabilities and the account import
 # (`accounts::import`), for the component that runs the migrations (a product's migration crate).
 migrations = [
@@ -209,7 +235,8 @@ migrations = [
 # in `[dependencies]`: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
 test-support = ["accounts", "aster_forge_db/test-support"]
-# Test-only: runs the login backoff against a real Redis container (needs Docker).
+# Test-only: runs the login backoff and the captcha kernel against a real Redis container (needs
+# Docker).
 login-backoff-redis-tests = ["accounts", "aster_forge_cache/redis"]
 # Test-only: the account, MFA, verification token and cooldown tables, the flows, external
 # sign-in and the account import on PostgreSQL and MySQL containers (needs Docker).
@@ -239,6 +266,8 @@ aster_forge_utils = { workspace = true, features = ["serde"] }
 aster_forge_validation = { workspace = true, optional = true }
 # The provider drivers' profile and evidence (`external`); no driver, no HTTP TLS backend.
 aster_forge_external_auth = { workspace = true, optional = true }
+# The captcha provider drivers (`captcha`): image renderer and token verifier, no TLS backend.
+aster_forge_captcha = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 data-encoding = { workspace = true, optional = true }
@@ -260,6 +289,8 @@ zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 async-trait.workspace = true
+# The built-in image renderer, which the captcha kernel tests render with.
+aster_forge_captcha = { workspace = true, features = ["image"] }
 # The generic OAuth2 driver, which builds an authorization URL without the network: the external
 # sign-in's tests start through the real `start_login`.
 aster_forge_external_auth = { workspace = true, features = ["oauth2"] }
@@ -337,6 +368,16 @@ required-features = ["accounts", "migrations", "test-support"]
 name = "login_backoff_redis"
 path = "tests/login_backoff_redis.rs"
 required-features = ["login-backoff-redis-tests"]
+
+[[test]]
+name = "captcha"
+path = "tests/captcha.rs"
+required-features = ["captcha"]
+
+[[test]]
+name = "captcha_redis"
+path = "tests/captcha_redis.rs"
+required-features = ["captcha", "login-backoff-redis-tests"]
 
 [lints]
 workspace = true

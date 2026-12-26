@@ -16,6 +16,7 @@ members = [
     "crates/aster_forge_config",
     "crates/aster_forge_config_macros",
     "crates/aster_forge_auth",
+    "crates/aster_forge_captcha",
     "crates/aster_forge_crypto",
     "crates/aster_forge_db",
     "crates/aster_forge_db_migration",
@@ -96,6 +97,9 @@ aster_forge_api = { path = "crates/aster_forge_api", version = "=0.1.0-alpha.2" 
 aster_forge_audit = { path = "crates/aster_forge_audit", version = "=0.1.0-alpha.6", default-features = false }
 aster_forge_auth = { path = "crates/aster_forge_auth", version = "=0.1.0-alpha.5", default-features = false }
 aster_forge_cache = { path = "crates/aster_forge_cache", version = "=0.1.0-alpha.4", default-features = false }
+aster_forge_captcha = { path = "crates/aster_forge_captcha", version = "=0.1.0-alpha.1", default-features = false }
+# The image captcha renderer; the extension crate enables the text and jpeg features.
+captcha-rs = { version = "1.1", default-features = false }
 aster_forge_cloud_files_core = { path = "crates/aster_forge_cloud_files/core", version = "=0.1.0-alpha.3" }
 aster_forge_config = { path = "crates/aster_forge_config", version = "=0.1.0-alpha.4", default-features = false }
 aster_forge_config_macros = { path = "crates/aster_forge_config_macros", version = "=0.1.0-alpha.2" }

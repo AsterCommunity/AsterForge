@@ -369,6 +369,69 @@ aster_forge_external_auth = {{ path = {json.dumps(str(ROOT / "crates/aster_forge
     ), external_deps["aster_forge_crypto"]
 
 
+def captcha_consumer(base):
+    """A downstream captcha consumer builds each driver alone and keeps the other family out:
+    the default build pulls neither the image renderer nor the HTTP client and chooses no TLS."""
+    captcha = base / "captcha"
+    captcha.mkdir()
+    (captcha / "src").mkdir()
+    (captcha / "src/main.rs").write_text("fn main() {}\n")
+    (captcha / "Cargo.toml").write_text(f"""[workspace]
+[package]
+name = "captcha-feature-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+aster_forge_captcha = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_captcha"))} }}
+""")
+    cargo(captcha, ["check"])
+    default = resolved(captcha, [])
+    assert "captcha-rs" not in default and "image" not in default, default.keys()
+    assert "reqwest" not in default and "aster_forge_http" not in default, default.keys()
+    assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & default.keys(), default.keys()
+
+    image = base / "captcha-image"
+    image.mkdir()
+    (image / "src").mkdir()
+    (image / "src/main.rs").write_text("fn main() {}\n")
+    (image / "Cargo.toml").write_text(f"""[workspace]
+[package]
+name = "captcha-image-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+aster_forge_captcha = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_captcha"))}, default-features = false, features = ["image"] }}
+""")
+    cargo(image, ["check"])
+    image_deps = resolved(image, [])
+    assert "captcha-rs" in image_deps, image_deps.keys()
+    assert "reqwest" not in image_deps, image_deps.keys()
+    assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & image_deps.keys(), image_deps.keys()
+
+    turnstile = base / "captcha-turnstile"
+    turnstile.mkdir()
+    (turnstile / "src").mkdir()
+    (turnstile / "src/main.rs").write_text("fn main() {}\n")
+    (turnstile / "Cargo.toml").write_text(f"""[workspace]
+[package]
+name = "captcha-turnstile-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+aster_forge_captcha = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_captcha"))}, default-features = false, features = ["turnstile"] }}
+""")
+    cargo(turnstile, ["check"])
+    turnstile_deps = resolved(turnstile, [])
+    assert "captcha-rs" not in turnstile_deps, turnstile_deps.keys()
+    # An intermediate crate never chooses TLS: the default build has none (#166).
+    assert not {"__tls", "__rustls", "native-tls"} & turnstile_deps.get("reqwest", set()), turnstile_deps["reqwest"]
+    assert not {"rustls", "native-tls", "aws-lc-rs", "ring"} & turnstile_deps.keys(), turnstile_deps.keys()
+    assert (
+        not {"form", "query", "multipart", "stream", "charset", "http2", "system-proxy"}
+        & turnstile_deps.get("reqwest", set())
+    ), turnstile_deps["reqwest"]
+
+
 def metrics_consumer(base):
     """Metrics, DB, middleware and observability choose no HTTP TLS; the product's choice is the only one."""
     metrics = base / "metrics-consumer"
@@ -440,6 +503,7 @@ SECTIONS = {
     "aster_forge_http": http_consumers,
     "aster_forge_crypto": crypto_consumers,
     "aster_forge_external_auth": external_auth_consumer,
+    "aster_forge_captcha": captcha_consumer,
     "aster_forge_metrics": metrics_consumer,
     "aster_forge_mail": mail_consumers,
     "aster_forge_db": database_consumer,
