@@ -8,12 +8,78 @@ pub mod axum;
 /// Origin list accepted by a runtime CORS policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CorsAllowedOrigins {
-    /// No active CORS policy: requests pass through without adding CORS headers.
+    /// No origins are configured: a policy built from it is [`CorsGrant::Disabled`].
     None,
-    /// Every origin is accepted.
+    /// Every origin is accepted (`*`), valid only without credentials.
     Any,
     /// Only the listed normalized origins are accepted.
     List(Vec<String>),
+}
+
+/// Whether a policy that admits origins grants credentials to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorsCredentials {
+    /// Responses grant `Access-Control-Allow-Credentials: true`.
+    Allowed,
+    /// Responses omit `Access-Control-Allow-Credentials` and strip one inherited from the
+    /// handler.
+    Refused,
+}
+
+/// The cross-origin access a [`RuntimeCorsPolicy`] grants.
+///
+/// Each state is explicit, so a policy cannot hold a combination the middleware would refuse:
+/// a wildcard never carries credentials, and a disabled policy is not an empty list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorsGrant {
+    /// CORS is off: requests pass through untouched, with no CORS headers and no `Vary`.
+    Disabled,
+    /// Every origin is admitted without credentials: responses carry
+    /// `Access-Control-Allow-Origin: *`.
+    Wildcard,
+    /// Only the listed normalized origins are admitted; each is reflected in
+    /// `Access-Control-Allow-Origin`, with credentials only when allowed. An empty list admits
+    /// no origin and refuses every cross-origin request.
+    List {
+        /// Normalized origins admitted.
+        origins: Vec<String>,
+        /// Whether responses grant credentials to the listed origins.
+        credentials: CorsCredentials,
+    },
+}
+
+impl CorsGrant {
+    /// Builds the grant a product's settings give from its parsed origins and whether
+    /// credentials are allowed. Call it where the product parses its runtime configuration (a
+    /// `DerivedConfig` build function), so a refused combination fails the configuration change
+    /// instead of waiting for the first request.
+    ///
+    /// [`CorsAllowedOrigins::None`] builds [`Self::Disabled`], whatever the credentials say.
+    ///
+    /// # Errors
+    ///
+    /// [`CorsMiddlewareError`] with [`CorsMiddlewareErrorKind::InvalidPolicy`] when credentials
+    /// are allowed together with [`CorsAllowedOrigins::Any`]: the middleware would reflect every
+    /// request origin with `Access-Control-Allow-Credentials: true`, which hands any page the
+    /// victim's credentialed response. Serve such an origin list without credentials, or list
+    /// the origins explicitly.
+    pub fn new(
+        origins: CorsAllowedOrigins,
+        credentials: CorsCredentials,
+    ) -> Result<Self, CorsMiddlewareError> {
+        match (origins, credentials) {
+            (CorsAllowedOrigins::None, _) => Ok(Self::Disabled),
+            (CorsAllowedOrigins::Any, CorsCredentials::Refused) => Ok(Self::Wildcard),
+            (CorsAllowedOrigins::Any, CorsCredentials::Allowed) => Err(CorsMiddlewareError::new(
+                CorsMiddlewareErrorKind::InvalidPolicy,
+                "the runtime CORS policy allows any origin with credentials",
+            )),
+            (CorsAllowedOrigins::List(origins), credentials) => Ok(Self::List {
+                origins,
+                credentials,
+            }),
+        }
+    }
 }
 
 /// A cross-origin request denied by the configured policy.
@@ -44,18 +110,12 @@ impl CorsRejection {
 
 /// Product-neutral runtime CORS policy.
 ///
-/// The fields are the settings a product stores and builds into the policy at configuration time,
-/// so a literal naming the ones it sets is the intended way to build an enabled policy. The
-/// [`Default`] is the disabled policy with no origins, for a literal that only overrides the
-/// settings it has.
+/// The [`Default`] is the disabled policy (`CorsGrant::Disabled`) with no preflight cache or
+/// public origins, for a literal that only overrides the settings it has (#976).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeCorsPolicy {
-    /// Whether CORS processing is enabled.
-    pub enabled: bool,
-    /// Origins accepted when CORS processing is enabled.
-    pub allowed_origins: CorsAllowedOrigins,
-    /// Whether credentials are allowed.
-    pub allow_credentials: bool,
+    /// What the policy grants cross-origin requests.
+    pub grant: CorsGrant,
     /// Browser preflight cache duration.
     pub max_age_secs: u64,
     /// The product's configured public origins (the pages it serves itself): a request whose
@@ -65,14 +125,12 @@ pub struct RuntimeCorsPolicy {
     pub public_origins: aster_forge_utils::url::PublicSiteOrigins,
 }
 
-/// The disabled policy with no origins: CORS processing is off, no origin is allowed, credentials
-/// are refused and there is no preflight cache or public origin.
+/// The disabled policy: CORS processing is off, no preflight cache or public origin is
+/// configured.
 impl Default for RuntimeCorsPolicy {
     fn default() -> Self {
         Self {
-            enabled: false,
-            allowed_origins: CorsAllowedOrigins::None,
-            allow_credentials: false,
+            grant: CorsGrant::Disabled,
             max_age_secs: 0,
             public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
         }
@@ -83,44 +141,17 @@ impl RuntimeCorsPolicy {
     /// Returns whether requests should be actively checked.
     #[must_use]
     pub fn enforces_requests(&self) -> bool {
-        self.enabled && !matches!(self.allowed_origins, CorsAllowedOrigins::None)
+        !matches!(self.grant, CorsGrant::Disabled)
     }
 
     /// Returns whether a normalized origin is allowed.
     #[must_use]
     pub fn allows_origin(&self, origin: &str) -> bool {
-        match &self.allowed_origins {
-            CorsAllowedOrigins::None => false,
-            CorsAllowedOrigins::Any => true,
-            CorsAllowedOrigins::List(origins) => origins.iter().any(|allowed| allowed == origin),
+        match &self.grant {
+            CorsGrant::Disabled => false,
+            CorsGrant::Wildcard => true,
+            CorsGrant::List { origins, .. } => origins.iter().any(|allowed| allowed == origin),
         }
-    }
-
-    /// Returns whether responses should use `Access-Control-Allow-Origin: *`.
-    #[must_use]
-    pub fn sends_wildcard_origin(&self) -> bool {
-        matches!(self.allowed_origins, CorsAllowedOrigins::Any) && !self.allow_credentials
-    }
-
-    /// Validates the policy. Call it where the product parses its runtime configuration (a
-    /// `DerivedConfig` build function), so an invalid one fails the configuration change
-    /// instead of waiting for the first request.
-    ///
-    /// # Errors
-    ///
-    /// [`CorsMiddlewareError`] with [`CorsMiddlewareErrorKind::InvalidPolicy`] when credentials
-    /// are allowed together with [`CorsAllowedOrigins::Any`]: the middleware would reflect every
-    /// request origin with `Access-Control-Allow-Credentials: true`, which hands any page the
-    /// victim's credentialed response. Serve such an origin list without credentials, or list
-    /// the origins explicitly.
-    pub fn validate(&self) -> Result<(), CorsMiddlewareError> {
-        if matches!(self.allowed_origins, CorsAllowedOrigins::Any) && self.allow_credentials {
-            return Err(CorsMiddlewareError::new(
-                CorsMiddlewareErrorKind::InvalidPolicy,
-                "the runtime CORS policy allows any origin with credentials",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -131,9 +162,8 @@ pub enum CorsMiddlewareErrorKind {
     InvalidRequest,
     /// A response header produced or inherited by the middleware is invalid.
     InvalidResponse,
-    /// The runtime CORS policy itself is invalid: requests are served with no CORS grant, and
-    /// the error goes to the product's mapper like [`Self::InvalidResponse`] (a configuration
-    /// problem, so a 5xx).
+    /// The runtime CORS policy settings are invalid: [`CorsGrant::new`] refused the combination,
+    /// so the policy was never built. A configuration problem, so a 5xx.
     InvalidPolicy,
 }
 
@@ -177,11 +207,12 @@ pub(crate) use engine::{
 mod inherited_credentials_regression {
     use super::*;
     #[test]
-    fn active_policy_removes_inherited_credentials_when_disabled() {
+    fn active_policy_removes_inherited_credentials_when_refused() {
         let policy = RuntimeCorsPolicy {
-            enabled: true,
-            allowed_origins: CorsAllowedOrigins::List(vec!["https://allowed.test".into()]),
-            allow_credentials: false,
+            grant: CorsGrant::List {
+                origins: vec!["https://allowed.test".into()],
+                credentials: CorsCredentials::Refused,
+            },
             max_age_secs: 60,
             public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
         };
@@ -200,32 +231,13 @@ mod inherited_credentials_regression {
 }
 
 #[cfg(test)]
-mod policy_validation {
+mod grant_construction {
     use super::*;
-
-    /// Whether the policy allows credentials. A two-variant enum instead of a bool, so the
-    /// call sites read as the answer instead of an unnamed flag.
-    #[derive(Clone, Copy)]
-    enum Credentials {
-        Allowed,
-        Refused,
-    }
-
-    fn policy(origins: CorsAllowedOrigins, credentials: Credentials) -> RuntimeCorsPolicy {
-        RuntimeCorsPolicy {
-            enabled: true,
-            allowed_origins: origins,
-            allow_credentials: matches!(credentials, Credentials::Allowed),
-            max_age_secs: 600,
-            public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
-        }
-    }
 
     #[test]
     fn any_origin_with_credentials_is_refused() {
-        let error = policy(CorsAllowedOrigins::Any, Credentials::Allowed)
-            .validate()
-            .expect_err("the wildcard-with-credentials policy is refused");
+        let error = CorsGrant::new(CorsAllowedOrigins::Any, CorsCredentials::Allowed)
+            .expect_err("the wildcard-with-credentials grant is refused");
         assert_eq!(error.kind(), CorsMiddlewareErrorKind::InvalidPolicy);
         assert_eq!(
             error.to_string(),
@@ -234,34 +246,41 @@ mod policy_validation {
     }
 
     #[test]
-    fn the_legal_combinations_validate() {
-        policy(CorsAllowedOrigins::Any, Credentials::Refused)
-            .validate()
-            .expect("the wildcard without credentials is legal");
-        policy(
-            CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
-            Credentials::Allowed,
-        )
-        .validate()
-        .expect("a listed origin with credentials is legal");
-        policy(CorsAllowedOrigins::None, Credentials::Allowed)
-            .validate()
-            .expect("an inactive policy is legal");
+    fn every_legal_combination_builds_its_grant() {
+        assert_eq!(
+            CorsGrant::new(CorsAllowedOrigins::Any, CorsCredentials::Refused).unwrap(),
+            CorsGrant::Wildcard
+        );
+        assert_eq!(
+            CorsGrant::new(
+                CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
+                CorsCredentials::Allowed,
+            )
+            .unwrap(),
+            CorsGrant::List {
+                origins: vec!["https://panel.example.com".into()],
+                credentials: CorsCredentials::Allowed,
+            }
+        );
+        assert_eq!(
+            CorsGrant::new(CorsAllowedOrigins::None, CorsCredentials::Allowed).unwrap(),
+            CorsGrant::Disabled
+        );
+        assert_eq!(
+            CorsGrant::new(CorsAllowedOrigins::None, CorsCredentials::Refused).unwrap(),
+            CorsGrant::Disabled
+        );
     }
 
-    /// The default is the disabled policy: nothing is enforced, no origin is allowed, credentials
-    /// are refused, and no preflight cache or public origin is configured.
+    /// The default is the disabled policy: nothing is enforced, no origin is allowed, and no
+    /// preflight cache or public origin is configured.
     #[test]
     fn the_default_policy_is_disabled_and_allows_nothing() {
         let default = RuntimeCorsPolicy::default();
-        assert!(!default.enabled);
-        assert_eq!(default.allowed_origins, CorsAllowedOrigins::None);
-        assert!(!default.allow_credentials);
+        assert_eq!(default.grant, CorsGrant::Disabled);
         assert_eq!(default.max_age_secs, 0);
         assert_eq!(default.public_origins.as_slice(), &[] as &[String]);
         assert!(!default.enforces_requests());
         assert!(!default.allows_origin("https://panel.example.com"));
-        assert!(!default.sends_wildcard_origin());
-        default.validate().expect("a disabled policy is legal");
     }
 }

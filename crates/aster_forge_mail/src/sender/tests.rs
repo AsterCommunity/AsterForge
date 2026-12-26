@@ -21,7 +21,7 @@ fn settings() -> MailRuntimeSettings {
         smtp_password: String::new(),
         from_address: "ops@example.com".to_string(),
         from_name: "Aster Ops".to_string(),
-        encryption_enabled: DEFAULT_MAIL_SECURITY,
+        security: DEFAULT_MAIL_SECURITY,
     }
 }
 
@@ -106,7 +106,7 @@ async fn smtp_sender_rejects_incomplete_settings_before_transport() {
             smtp_password: String::new(),
             from_address: "ops@example.com".to_string(),
             from_name: String::new(),
-            encryption_enabled: DEFAULT_MAIL_SECURITY,
+            security: DEFAULT_MAIL_SECURITY,
         },
         MailSendTimeout::DEFAULT,
     );

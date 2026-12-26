@@ -46,7 +46,7 @@ fn every_sender_reports_its_send_timeout() {
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),
         from_name: String::new(),
-        encryption_enabled: crate::DEFAULT_MAIL_SECURITY,
+        security: crate::DEFAULT_MAIL_SECURITY,
     };
     assert_eq!(
         SmtpMailSender::new(settings, timeout).send_timeout(),

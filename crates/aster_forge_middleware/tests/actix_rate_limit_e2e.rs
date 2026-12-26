@@ -11,7 +11,7 @@
 use actix_web::{App, HttpResponse, HttpServer, web};
 use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
 use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
-use aster_forge_middleware::cors::{CorsAllowedOrigins, RuntimeCorsPolicy};
+use aster_forge_middleware::cors::{CorsCredentials, CorsGrant, RuntimeCorsPolicy};
 use aster_forge_middleware::rate_limit::actix::{
     ClientAddressKeyExtractor, RateLimit, RateLimiterConfig,
 };
@@ -70,11 +70,10 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
         let cors = RuntimeCorsConfig::new(
             |_| {
                 Ok(std::sync::Arc::new(RuntimeCorsPolicy {
-                    enabled: true,
-                    allowed_origins: CorsAllowedOrigins::List(vec![
-                        "https://client.example".to_owned(),
-                    ]),
-                    allow_credentials: false,
+                    grant: CorsGrant::List {
+                        origins: vec!["https://client.example".to_owned()],
+                        credentials: CorsCredentials::Refused,
+                    },
                     max_age_secs: 60,
                     public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
                 }))
@@ -158,11 +157,10 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
     let cors = RuntimeCorsConfig::new(
         |_| {
             Ok(std::sync::Arc::new(RuntimeCorsPolicy {
-                enabled: true,
-                allowed_origins: CorsAllowedOrigins::List(vec![
-                    "https://client.example".to_owned(),
-                ]),
-                allow_credentials: false,
+                grant: CorsGrant::List {
+                    origins: vec!["https://client.example".to_owned()],
+                    credentials: CorsCredentials::Refused,
+                },
                 max_age_secs: 60,
                 public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))

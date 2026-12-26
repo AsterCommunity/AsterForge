@@ -25,9 +25,33 @@ pub const MAIL_FROM_NAME_MAX_LEN: usize = 128;
 /// Default SMTP port used by Aster services when runtime config is absent.
 pub const DEFAULT_MAIL_SMTP_PORT: SmtpPort = SmtpPort::new::<587>();
 
-/// Default SMTP encryption policy used by Aster services when runtime config is absent. The
-/// setting is an `aster_forge_utils::setting::Switch`.
-pub const DEFAULT_MAIL_SECURITY: bool = true;
+/// How the SMTP transport secures its connection.
+///
+/// A product's `mail_security` setting is a boolean toggle in configuration (`Switch`); map
+/// `true` to [`Self::Auto`] and `false` to [`Self::Plaintext`] once where its runtime settings
+/// are built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MailSecurity {
+    /// Plaintext SMTP: the connection is not encrypted, and a build without a TLS backend can
+    /// deliver the message.
+    Plaintext,
+    /// Encrypt the connection: implicit TLS on port 465 and required STARTTLS on any other port,
+    /// never falling back to plaintext. A build without a TLS backend refuses these settings
+    /// before connecting ([`crate::MailDeliveryError::Tls`]).
+    Auto,
+}
+
+impl MailSecurity {
+    /// Whether this policy encrypts the SMTP connection.
+    #[must_use]
+    pub const fn encrypts(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+/// Default SMTP security policy used by Aster services when runtime config is absent:
+/// [`MailSecurity::Auto`].
+pub const DEFAULT_MAIL_SECURITY: MailSecurity = MailSecurity::Auto;
 
 /// Runtime SMTP settings shared by Aster service mail senders.
 ///
@@ -56,8 +80,8 @@ pub struct MailRuntimeSettings {
     pub from_address: String,
     /// Sender display name.
     pub from_name: String,
-    /// Whether TLS/STARTTLS transport should be used.
-    pub encryption_enabled: bool,
+    /// How the SMTP transport secures its connection.
+    pub security: MailSecurity,
 }
 
 impl MailRuntimeSettings {
@@ -88,7 +112,7 @@ impl fmt::Debug for MailRuntimeSettings {
             smtp_password,
             from_address,
             from_name,
-            encryption_enabled,
+            security,
         } = self;
         formatter
             .debug_struct("MailRuntimeSettings")
@@ -102,7 +126,7 @@ impl fmt::Debug for MailRuntimeSettings {
             )
             .field("from_address", from_address)
             .field("from_name", from_name)
-            .field("encryption_enabled", encryption_enabled)
+            .field("security", security)
             .finish()
     }
 }
@@ -261,7 +285,17 @@ pub type SmtpPort = Bounded<SmtpPortBounds>;
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailRuntimeSettings, SmtpPort};
+    use super::{
+        DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailRuntimeSettings, MailSecurity, SmtpPort,
+    };
+
+    #[test]
+    fn mail_security_encrypts_only_auto() {
+        assert!(MailSecurity::Auto.encrypts());
+        assert!(!MailSecurity::Plaintext.encrypts());
+        assert!(DEFAULT_MAIL_SECURITY.encrypts());
+        assert_eq!(DEFAULT_MAIL_SECURITY, MailSecurity::Auto);
+    }
 
     /// The port is a whole number from 1 to 65535, read back as it is stored.
     #[test]
@@ -296,7 +330,7 @@ mod tests {
             smtp_password: String::new(),
             from_address: "ops@example.com".to_string(),
             from_name: "Aster Ops".to_string(),
-            encryption_enabled: DEFAULT_MAIL_SECURITY,
+            security: DEFAULT_MAIL_SECURITY,
         };
         assert!(settings.is_configured());
         assert!(settings.is_ready_for_delivery());
@@ -321,7 +355,7 @@ mod tests {
             smtp_password: "hunter2-smtp".to_string(),
             from_address: "ops@example.com".to_string(),
             from_name: "Aster Ops".to_string(),
-            encryption_enabled: false,
+            security: MailSecurity::Plaintext,
         };
         let debug = format!("{settings:?}");
         assert!(!debug.contains("hunter2-smtp"), "{debug}");
@@ -330,7 +364,7 @@ mod tests {
             "MailRuntimeSettings { smtp_host: \"smtp.example.com\", smtp_port: 2525, \
              smtp_username: \"relay-user\", smtp_password: Some(<redacted>), \
              from_address: \"ops@example.com\", from_name: \"Aster Ops\", \
-             encryption_enabled: false }"
+             security: Plaintext }"
         );
         let pretty = format!("{settings:#?}");
         assert!(!pretty.contains("hunter2-smtp"), "{pretty}");

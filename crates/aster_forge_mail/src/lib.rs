@@ -67,8 +67,8 @@ pub use component::{MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE, MailOutboxComponent};
 pub use config::{
     DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MAIL_FROM_NAME_MAX_LEN,
     MAIL_TEMPLATE_MAX_BODY_LEN, MAIL_TEMPLATE_MAX_SUBJECT_LEN, MailConfigError, MailConfigField,
-    MailConfigProblem, MailFromAddress, MailFromName, MailRuntimeSettings, MailTemplateBody,
-    MailTemplateSubject, SmtpHost, SmtpPort, SmtpPortBounds,
+    MailConfigProblem, MailFromAddress, MailFromName, MailRuntimeSettings, MailSecurity,
+    MailTemplateBody, MailTemplateSubject, SmtpHost, SmtpPort, SmtpPortBounds,
 };
 pub use message::{MailMessage, MailRecipient};
 #[cfg(feature = "runtime-component")]

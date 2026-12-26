@@ -156,7 +156,7 @@ where
         aster_forge_logging::trace!(
             endpoint_host = %settings.smtp_host,
             smtp_port = settings.smtp_port.get::<u16>(),
-            encryption_enabled = settings.encryption_enabled,
+            security = ?settings.security,
             timeout_ms,
             "mail: preparing runtime SMTP delivery"
         );
@@ -274,7 +274,7 @@ fn build_transport(
     aster_forge_logging::trace!(
         endpoint_host = %settings.smtp_host,
         smtp_port = settings.smtp_port.get::<u16>(),
-        encryption_enabled = settings.encryption_enabled,
+        security = ?settings.security,
         auth_enabled = smtp_auth_enabled(settings),
         "mail: building SMTP transport"
     );
@@ -283,7 +283,7 @@ fn build_transport(
     let mut transport =
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_host)
             .port(settings.smtp_port.get());
-    if settings.encryption_enabled {
+    if settings.security.encrypts() {
         transport = with_tls(transport, settings)?;
     }
 
@@ -320,7 +320,7 @@ fn with_tls(
 ) -> MailSendResult<AsyncSmtpTransportBuilder> {
     Err(MailDeliveryError::Tls(aster_forge_tls::TlsNotCompiled {
         krate: "aster_forge_mail",
-        what: "SMTP encryption (`encryption_enabled`)",
+        what: "SMTP encryption (`mail_security`)",
     }))
 }
 

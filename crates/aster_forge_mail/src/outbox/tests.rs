@@ -37,7 +37,7 @@ fn settings() -> MailRuntimeSettings {
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),
         from_name: String::new(),
-        encryption_enabled: DEFAULT_MAIL_SECURITY,
+        security: DEFAULT_MAIL_SECURITY,
     }
 }
 

@@ -149,11 +149,12 @@ async fn both_transports_preserve_product_security_policy_and_share_defaults() {
 
 #[actix_web::test]
 async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
-    use crate::cors::{CorsAllowedOrigins, RuntimeCorsPolicy};
+    use crate::cors::{CorsCredentials, CorsGrant, RuntimeCorsPolicy};
     let policy = std::sync::Arc::new(RuntimeCorsPolicy {
-        enabled: true,
-        allowed_origins: CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
-        allow_credentials: true,
+        grant: CorsGrant::List {
+            origins: vec!["https://panel.example.com".into()],
+            credentials: CorsCredentials::Allowed,
+        },
         max_age_secs: 600,
         public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
     });

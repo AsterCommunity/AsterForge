@@ -283,7 +283,7 @@ fn mail_settings() -> MailRuntimeSettings {
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),
         from_name: "Aster Ops".to_owned(),
-        encryption_enabled: DEFAULT_MAIL_SECURITY,
+        security: DEFAULT_MAIL_SECURITY,
     }
 }
 

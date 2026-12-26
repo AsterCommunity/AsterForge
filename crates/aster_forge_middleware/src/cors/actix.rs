@@ -97,7 +97,7 @@ impl RuntimeCorsConfig {
     /// Accepts selected non-HTTP schemes while parsing request origins.
     ///
     /// This does not authorize a scheme by itself. The normalized full origin must still match
-    /// [`RuntimeCorsPolicy::allowed_origins`].
+    /// the policy's [`CorsGrant::List`](crate::cors::CorsGrant::List) origins.
     #[must_use]
     pub fn additional_origin_schemes(
         mut self,

@@ -13,7 +13,7 @@
 #![cfg(any(feature = "actix", feature = "axum"))]
 
 use aster_forge_middleware::cors::{
-    CorsAllowedOrigins, CorsMiddlewareErrorKind, CorsRejection, RuntimeCorsPolicy,
+    CorsCredentials, CorsGrant, CorsMiddlewareErrorKind, CorsRejection, RuntimeCorsPolicy,
 };
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use std::sync::{
@@ -190,14 +190,16 @@ fn same_origin_cases(actual: Case) -> [Case; 3] {
 }
 
 fn policy(path: &str) -> Arc<RuntimeCorsPolicy> {
+    let grant = if matches!(path, "/disabled" | "/none") {
+        CorsGrant::Disabled
+    } else {
+        CorsGrant::List {
+            origins: vec!["https://allowed.test".into()],
+            credentials: CorsCredentials::Refused,
+        }
+    };
     Arc::new(RuntimeCorsPolicy {
-        enabled: path != "/disabled",
-        allowed_origins: if path == "/none" {
-            CorsAllowedOrigins::None
-        } else {
-            CorsAllowedOrigins::List(vec!["https://allowed.test".into()])
-        },
-        allow_credentials: false,
+        grant,
         max_age_secs: 600,
         public_origins: r#"["http://api.test"]"#.parse().unwrap(),
     })

@@ -1,5 +1,5 @@
 use super::{RuntimeCorsConfig, RuntimeCorsPolicy, runtime_cors};
-use crate::cors::{CorsAllowedOrigins, CorsMiddlewareErrorKind};
+use crate::cors::{CorsAllowedOrigins, CorsCredentials, CorsGrant, CorsMiddlewareErrorKind};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -11,13 +11,23 @@ use http::{HeaderValue, Request, StatusCode, header};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
-/// An enabled policy for `origins`, without credentials: a test that needs them sets
-/// `allow_credentials` (the configuration's own toggle) on the result.
+/// The grant for `origins`, built from the product's parsed origins without credentials.
 fn policy(origins: CorsAllowedOrigins) -> RuntimeCorsPolicy {
     RuntimeCorsPolicy {
-        enabled: true,
-        allowed_origins: origins,
-        allow_credentials: false,
+        grant: CorsGrant::new(origins, CorsCredentials::Refused)
+            .expect("every origin without credentials is valid"),
+        max_age_secs: 600,
+        public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
+    }
+}
+
+/// A listed-origin policy granting what `credentials` says.
+fn listed_with(origins: Vec<&str>, credentials: CorsCredentials) -> RuntimeCorsPolicy {
+    RuntimeCorsPolicy {
+        grant: CorsGrant::List {
+            origins: origins.into_iter().map(str::to_owned).collect(),
+            credentials,
+        },
         max_age_secs: 600,
         public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
     }
@@ -41,12 +51,10 @@ fn config(policy: RuntimeCorsPolicy) -> RuntimeCorsConfig {
     .exposed_headers(["x-request-id", "content-length"])
 }
 fn listed() -> RuntimeCorsConfig {
-    config(RuntimeCorsPolicy {
-        allow_credentials: true,
-        ..policy(CorsAllowedOrigins::List(vec![
-            "https://panel.example.com".into(),
-        ]))
-    })
+    config(listed_with(
+        vec!["https://panel.example.com"],
+        CorsCredentials::Allowed,
+    ))
 }
 fn app(config: RuntimeCorsConfig) -> Router {
     Router::new()
@@ -178,144 +186,15 @@ async fn any_origin_without_credentials_sends_the_wildcard() {
     assert_eq!(body(response).await, "called");
 }
 
-/// `Any` with credentials is an invalid policy, rejected fail-closed: no CORS grant headers
-/// reach the browser, the error goes to the mapper as `InvalidPolicy`. A listed origin with
-/// credentials keeps reflecting (see the preflight test above).
-#[tokio::test]
-async fn any_origin_with_credentials_is_an_invalid_policy() {
-    let invalid = || {
-        app(config(RuntimeCorsPolicy {
-            allow_credentials: true,
-            ..policy(CorsAllowedOrigins::Any)
-        }))
-    };
-    for builder in [
-        request("GET", "https://panel.example.com"),
-        request("OPTIONS", "https://panel.example.com")
-            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET"),
-    ] {
-        let response = send(invalid(), builder).await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        for name in [
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        ] {
-            assert!(
-                !response.headers().contains_key(&name),
-                "{name}: {response:?}"
-            );
-        }
-        assert_eq!(body(response).await, "InvalidPolicy");
-    }
-    // The policy validator refuses the same combination for configuration parsing.
-    let error = RuntimeCorsPolicy {
-        allow_credentials: true,
-        ..policy(CorsAllowedOrigins::Any)
-    }
-    .validate()
-    .expect_err("the combination is invalid");
-    assert_eq!(error.kind(), CorsMiddlewareErrorKind::InvalidPolicy);
-    assert_eq!(
-        error.to_string(),
-        "the runtime CORS policy allows any origin with credentials"
-    );
-}
-
-/// An invalid policy refuses a request that would receive a grant before the handler runs, so
-/// the endpoint commits nothing while the grant is withheld. Decisions that never grant keep
-/// reaching the handler: a public-origin page (`Pass`) and a request without `Origin` both
-/// run to completion under the same invalid policy.
-#[tokio::test]
-async fn an_invalid_policy_refuses_grant_requests_before_the_handler_runs() {
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = std::sync::Arc::clone(&calls);
-    let app = Router::new()
-        .fallback(any(move || {
-            let counted = std::sync::Arc::clone(&counted);
-            async move {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                "called"
-            }
-        }))
-        .layer(middleware::from_fn_with_state(
-            config(RuntimeCorsPolicy {
-                allow_credentials: true,
-                ..policy(CorsAllowedOrigins::Any)
-            }),
-            runtime_cors,
-        ));
-    let response = send(app, request("GET", "https://panel.example.com")).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the handler never runs for a refused origin request"
-    );
-
-    let counted = std::sync::Arc::clone(&calls);
-    let app = Router::new()
-        .fallback(any(move || {
-            let counted = std::sync::Arc::clone(&counted);
-            async move {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                "called"
-            }
-        }))
-        .layer(middleware::from_fn_with_state(
-            config(RuntimeCorsPolicy {
-                allow_credentials: true,
-                ..policy(CorsAllowedOrigins::Any)
-            }),
-            runtime_cors,
-        ));
-    let response = send(app, Request::builder().method("GET")).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, "called");
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "a request without Origin reaches the handler: it can never receive a grant"
-    );
-
-    // A public-origin page is a Pass decision: it never receives a grant either, so its
-    // handler runs even while the policy is invalid.
-    let counted = std::sync::Arc::clone(&calls);
-    let app = Router::new()
-        .fallback(any(move || {
-            let counted = std::sync::Arc::clone(&counted);
-            async move {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                "called"
-            }
-        }))
-        .layer(middleware::from_fn_with_state(
-            config(RuntimeCorsPolicy {
-                allow_credentials: true,
-                public_origins: r#"["https://panel.example.com"]"#.parse().unwrap(),
-                ..policy(CorsAllowedOrigins::Any)
-            }),
-            runtime_cors,
-        ));
-    let response = send(app, request("GET", "https://panel.example.com")).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, "called");
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "a Pass decision reaches the handler: it can never receive a grant"
-    );
-}
-
 #[tokio::test]
 async fn inactive_policy_absent_origin_and_exempt_path_pass_through_without_parsing() {
-    for mut policy in [
+    for policy in [
         policy(CorsAllowedOrigins::None),
-        policy(CorsAllowedOrigins::Any),
+        RuntimeCorsPolicy {
+            grant: CorsGrant::Disabled,
+            ..policy(CorsAllowedOrigins::Any)
+        },
     ] {
-        if policy.allowed_origins == CorsAllowedOrigins::Any {
-            policy.enabled = false;
-        }
         let response = send(
             app(config(policy)),
             Request::builder().header("origin", HeaderValue::from_bytes(&[0xff]).unwrap()),
@@ -376,12 +255,10 @@ async fn runtime_policy_changes_take_effect_on_the_same_router() {
 
 #[tokio::test]
 async fn additional_scheme_requires_an_exact_full_origin_match() {
-    let config = config(RuntimeCorsPolicy {
-        allow_credentials: true,
-        ..policy(CorsAllowedOrigins::List(vec![
-            "chrome-extension://first-extension".into(),
-        ]))
-    })
+    let config = config(listed_with(
+        vec!["chrome-extension://first-extension"],
+        CorsCredentials::Allowed,
+    ))
     .additional_origin_schemes(["chrome-extension"]);
     let router = app(config);
     assert_eq!(
@@ -571,7 +448,7 @@ async fn invalid_generated_preflight_headers_are_response_errors() {
 }
 #[tokio::test]
 async fn actual_response_cannot_reenable_credentials_via_handler_headers() {
-    for credentials in [false, true] {
+    for credentials in [CorsCredentials::Refused, CorsCredentials::Allowed] {
         let router = Router::new()
             .fallback(any(|| async {
                 (
@@ -580,12 +457,7 @@ async fn actual_response_cannot_reenable_credentials_via_handler_headers() {
                 )
             }))
             .layer(middleware::from_fn_with_state(
-                config(RuntimeCorsPolicy {
-                    allow_credentials: credentials,
-                    ..policy(CorsAllowedOrigins::List(vec![
-                        "https://panel.example.com".into(),
-                    ]))
-                }),
+                config(listed_with(vec!["https://panel.example.com"], credentials)),
                 runtime_cors,
             ));
         let response = send(router, request("GET", "https://panel.example.com")).await;
@@ -598,7 +470,7 @@ async fn actual_response_cannot_reenable_credentials_via_handler_headers() {
             response
                 .headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
-            credentials
+            matches!(credentials, CorsCredentials::Allowed)
         );
         assert_eq!(body(response).await, "private");
     }

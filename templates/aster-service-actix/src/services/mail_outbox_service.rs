@@ -94,7 +94,7 @@ pub fn mail_settings() -> aster_forge_mail::MailRuntimeSettings {
         smtp_password: String::new(),
         from_address: "noreply@example.invalid".to_string(),
         from_name: env!("CARGO_PKG_NAME").to_string(),
-        encryption_enabled: aster_forge_mail::DEFAULT_MAIL_SECURITY,
+        security: aster_forge_mail::DEFAULT_MAIL_SECURITY,
     }
 }
 

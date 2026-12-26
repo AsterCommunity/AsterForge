@@ -8,7 +8,7 @@ use aster_forge_cache::{
 use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
 use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
 use aster_forge_middleware::cors::{
-    CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
+    CorsCredentials, CorsGrant, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
 use aster_forge_middleware::rate_limit::actix::{
     RateLimit, build_ip_rate_limit_config_with_rejection_response,
@@ -72,9 +72,10 @@ fn runtime_cors() -> RuntimeCors {
 async fn main() -> io::Result<()> {
     let state = web::Data::new(AppState {
         cors: RwLock::new(Arc::new(RuntimeCorsPolicy {
-            enabled: true,
-            allowed_origins: CorsAllowedOrigins::List(vec!["http://localhost:5173".into()]),
-            allow_credentials: true,
+            grant: CorsGrant::List {
+                origins: vec!["http://localhost:5173".into()],
+                credentials: CorsCredentials::Allowed,
+            },
             max_age_secs: 600,
             // The product's public origins setting: its own pages pass without a policy match.
             public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),

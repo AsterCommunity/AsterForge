@@ -51,10 +51,11 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 
 - `MailConfigError { field: MailConfigField, problem: MailConfigProblem }`
 - `MailRuntimeSettings`
+- `MailSecurity`（`Plaintext`、`Auto`，`encrypts()`）
 - `SmtpHost`、`MailFromAddress`、`MailFromName`、`MailTemplateSubject`、`MailTemplateBody`（#512）
 - `SmtpPort`（`Bounded<SmtpPortBounds>`，1 到 65535）
 - `DEFAULT_MAIL_SMTP_PORT`
-- `DEFAULT_MAIL_SECURITY`
+- `DEFAULT_MAIL_SECURITY`（`MailSecurity::Auto`）
 - `MAIL_TEMPLATE_MAX_SUBJECT_LEN`
 - `MAIL_TEMPLATE_MAX_BODY_LEN`
 - `MAIL_FROM_NAME_MAX_LEN`
@@ -65,7 +66,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - SMTP port 是类型化设置 `SmtpPort`（#505）：`1..=65535` 的整数，按 `get::<u16>()` 使用。产品把端口设置声明成 `aster_forge_config::system::ConfigKey<SmtpPort>`（#512），读取和保存都按这个类型，和其他类型化设置一样：存储的值解析不了时拒绝启动，不会退回默认值。拒绝是 `aster_forge_utils::setting::SettingError`（`SMTP port must be between 1 and 65535`）。
 - `MailFromAddress` 会 trim、转小写，空值表示未配置，非空值必须符合 Aster 轻量 email 规则。
 - `MailFromName` 会 trim，最长 128 字节。
-- 加密开关是 `ConfigKey<aster_forge_utils::setting::Switch>`（boolean 类型的定义，存 `true` / `false`）；原来的 `normalize_mail_security_config_value` 已删除。
+- 加密开关是 `ConfigKey<aster_forge_utils::setting::Switch>`（boolean 类型的定义，存 `true` / `false`）；原来的 `normalize_mail_security_config_value` 已删除。产品在构造 `MailRuntimeSettings` 时把它映射成 `MailSecurity`（`true` → `Auto`，`false` → `Plaintext`），默认 `DEFAULT_MAIL_SECURITY` 是 `MailSecurity::Auto`。
 - `MailTemplateSubject` 会 trim，不能为空，不能包含换行，最长 255 字节。
 - `MailTemplateBody`（multiline）会把 CRLF/CR 规范化成 LF，不能为空，最长 64 KiB。
 
@@ -75,6 +76,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 
 - `is_configured()` 要求 `smtp_host` 和 `from_address` 非空；
 - `is_ready_for_delivery()` 在已配置基础上，要求 `smtp_username` 和 `smtp_password` 同时为空或同时非空（按 trim 后判定）；transport 构造侧用同一 trim 口径决定是否挂凭据，纯空白用户名不会触发认证；
+- `security: MailSecurity`：`Plaintext` 不加密连接，没有 TLS 后端的构建也能投递；`Auto` 要求加密（465 用隐式 TLS，其他端口用必需的 STARTTLS），没有 TLS 后端的构建在连接之前就以 `MailDeliveryError::Tls` 失败。`MailSecurity::encrypts()` 返回这个布尔判断；
 - `Debug` 是手写的，从不输出密码：有密码（同样按 trim 后判定）时显示 `smtp_password: Some(<redacted>)`，否则显示 `None`，其余字段照常显示。
 
 邮件内容同样不进 `Debug`：`MailMessage` 只显示发件人、收件人和幂等键，主题和正文显示为 `<redacted>`；`RenderedMail` 的主题和正文、`TemplatePlaceholderSet` 的取值（只列出 key）也一样；`StoredMailPayload` 只显示字节数（`StoredMailPayload(<redacted, N bytes>)`），所以 `MailOutboxCreate` 和 `MailOutboxEntry` 的 `Debug` 也不含模板变量。内容里可能有一次性验证码或带令牌的链接，所以 panic、`dbg!` 或 `?value` 日志都不会把它们打出来。
@@ -89,7 +91,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 示例：
 
 ```rust
-use aster_forge_mail::{MailTemplateSubject, SmtpHost};
+use aster_forge_mail::{DEFAULT_MAIL_SECURITY, MailTemplateSubject, SmtpHost};
 use aster_forge_utils::setting::Switch;
 
 // src/config/definitions/mail.rs：邮件领域的设置，由 registry（`[.., mail::Mail, ..]`）列出。
@@ -102,7 +104,7 @@ const DEFAULT_PASSWORD_RESET_SUBJECT: MailTemplateSubject =
 aster_forge_config::define_config_group! {
     pub group Mail: ConfigGroup<Product>;
     pub const MAIL_SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
-    pub const MAIL_SECURITY: Switch = ("mail_security", || Switch::from(true));
+    pub const MAIL_SECURITY: Switch = ("mail_security", || Switch::from(DEFAULT_MAIL_SECURITY.encrypts()));
     pub const PASSWORD_RESET_SUBJECT: MailTemplateSubject =
         ("mail_template_password_reset_subject", || DEFAULT_PASSWORD_RESET_SUBJECT);
 }
@@ -141,7 +143,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `native-tls` | 平台 native TLS（lettre 的 `tokio1-native-tls`），系统根证书 |
 
 - 不用 lettre 的 `tokio1-rustls-tls`：它总会带上 ring。rustls 下的根证书固定为 webpki 根（`CertificateStore::WebpkiRoots`，和以前 `rustls-tls` 带的一样），别的 crate 打开 lettre 的 `rustls-native-certs` 也不会改变它。
-- 不开任何 TLS feature 也能编译（#163），只能明文投递。`encryption_enabled` 的设置在连接之前就失败，错误是 `MailDeliveryError::Tls`（显示文本固定，`source()` 是写明应开哪个 feature 的 `aster_forge_tls::TlsNotCompiled`）。
+- 不开任何 TLS feature 也能编译（#163），只能明文投递。`MailSecurity::Auto` 的设置在连接之前就失败，错误是 `MailDeliveryError::Tls`（显示文本固定，`source()` 是写明应开哪个 feature 的 `aster_forge_tls::TlsNotCompiled`，其中 `what` 是 `SMTP encryption (\`mail_security\`)`）。
 - 端口 465 用隐式 TLS，其他端口用必需的 STARTTLS（从不退回明文）。TLS 参数由编译进来的那个后端显式构造，不经过 lettre 的 `relay` / `starttls_relay`。
 - Forge 和产品都不安装 rustls provider：lettre 直接用它的 feature 选定的那个。
 - 不同驱动 crate 可以选不同后端（例如 http 用 rustls、mail 用 native-tls）；rustls provider 是全产品唯一的 aws-lc-rs，Forge 不支持 ring。

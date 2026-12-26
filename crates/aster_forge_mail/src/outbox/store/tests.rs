@@ -240,7 +240,7 @@ async fn send(delivery: crate::MailOutboxDelivery<MailOutboxEntry>) -> Result<()
                 smtp_password: String::new(),
                 from_address: "ops@example.com".to_owned(),
                 from_name: String::new(),
-                encryption_enabled: DEFAULT_MAIL_SECURITY,
+                security: DEFAULT_MAIL_SECURITY,
             },
             RenderedMail {
                 subject: "Sent subject".to_owned(),
