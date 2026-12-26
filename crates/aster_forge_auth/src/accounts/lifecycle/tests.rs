@@ -215,20 +215,20 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation,
         #[cfg(feature = "external")]
-        Event::CreateThroughProvider {
-            authoritative: true,
-            display_name: Some("A Display Name"),
-        },
-        #[cfg(feature = "external")]
-        Event::CreateThroughProvider {
-            authoritative: false,
-            display_name: None,
-        },
-        #[cfg(feature = "external")]
         Event::ProveThroughProvider,
         #[cfg(feature = "mfa")]
         Event::ProveByEmailCode,
     ];
+    #[cfg(feature = "external")]
+    for (authoritative, display_name) in [(true, Some("A Display Name")), (false, None)] {
+        for password_change in [PasswordChangeDue::Waived, PasswordChangeDue::Required] {
+            events.push(Event::CreateThroughProvider {
+                authoritative,
+                display_name,
+                password_change,
+            });
+        }
+    }
     for address_matches in [false, true] {
         for password_sign_in in [false, true] {
             events.push(Event::ConfirmReset {

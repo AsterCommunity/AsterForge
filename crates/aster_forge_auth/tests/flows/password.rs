@@ -61,6 +61,42 @@ pub(super) async fn change(
     change_by(flows, sessions, &proof(sessions, token).await, current, new).await
 }
 
+/// Sets the first password of an account that has none from the session of `token`, with `new`.
+pub(super) async fn set_first(
+    flows: &AccountFlows<Hooks>,
+    sessions: &Sessions,
+    token: &str,
+    new: &str,
+) -> PasswordChange {
+    set_first_by(flows, sessions, &proof(sessions, token).await, new).await
+}
+
+/// [`set_first`] from the session `proof` proves.
+pub(super) async fn set_first_by(
+    flows: &AccountFlows<Hooks>,
+    sessions: &Sessions,
+    proof: &PasswordChangeProof,
+    new: &str,
+) -> PasswordChange {
+    #[cfg(feature = "mfa")]
+    let budget = roomy_budget().await;
+    send(
+        flows,
+        sessions,
+        PasswordChangeRequest {
+            proof,
+            current: None,
+            new,
+            source: client("192.0.2.1"),
+            #[cfg(feature = "mfa")]
+            second_factor: None,
+            #[cfg(feature = "mfa")]
+            budget: &budget,
+        },
+    )
+    .await
+}
+
 /// Changes the password from the session `proof` proves, with `current` and `new` and no second
 /// factor.
 pub(super) async fn change_by(
@@ -77,7 +113,7 @@ pub(super) async fn change_by(
         sessions,
         PasswordChangeRequest {
             proof,
-            current,
+            current: Some(current),
             new,
             source: client("192.0.2.1"),
             #[cfg(feature = "mfa")]
@@ -103,7 +139,7 @@ pub(super) async fn change_with(
         sessions,
         PasswordChangeRequest {
             proof,
-            current: CURRENT,
+            current: Some(CURRENT),
             new: NEW,
             source: client("192.0.2.1"),
             second_factor: Some(second_factor),
@@ -113,7 +149,7 @@ pub(super) async fn change_with(
     .await
 }
 
-async fn send(
+pub(super) async fn send(
     flows: &AccountFlows<Hooks>,
     sessions: &Sessions,
     request: PasswordChangeRequest<'_>,
@@ -379,6 +415,148 @@ pub(super) async fn a_change_after_sessions_ended_is_refused(backend: Backend) {
         "the password stays"
     );
     assert_eq!(notices(&world, "password_changed").await, 0);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An account without a password (one an external provider created) sets its first password from
+/// a recent session with no current password: the password is the new one, this session goes on
+/// at the new version, the notice and the audit are written, and the sign-in keeps its time.
+pub(super) async fn a_passwordless_account_sets_its_first_password(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 41, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (token, _) = sign_in(&world, &sessions, 41).await;
+    assert!(!find_account(&world, 41).await.has_password());
+    let (flows, _worker) = world.flows();
+    let mut consumer = world.mail_wakeup.observe();
+    let PasswordChange::Changed(issued) = set_first(&flows, &sessions, &token, NEW).await else {
+        panic!("the first password is set");
+    };
+    assert!(consumer.take(), "the notice woke the outbox consumer");
+    let tokens = issued.into_tokens();
+    assert!(sessions.live(&token).await.expect("live").is_none());
+    let live = sessions
+        .live(&tokens.access_token)
+        .await
+        .expect("live")
+        .expect("this session goes on");
+    assert_eq!(live.restriction(), Restriction::None);
+    assert!(!find_account(&world, 41).await.must_change_password());
+    assert!(signs_in(&world, "user41", NEW).await);
+    assert_eq!(notices(&world, "password_changed").await, 1);
+    assert_eq!(
+        live.recent_until(),
+        Some(at(T0 + 600)),
+        "the change records no sign-in"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The first password is proven by a recent sign-in: past the recent window it answers
+/// `SignInAgain`, nothing written; a password given for a passwordless account is refused as
+/// wrong; a passwordless account with `current: None` is not refused; and an account that has a
+/// password answers `CurrentPasswordRequired` without one.
+pub(super) async fn a_first_password_needs_a_recent_sign_in(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 42, "proven", "active").await;
+    seed(&world.db, 43, "proven", "active").await;
+    with_password(&world, 43).await;
+    let sessions = sessions(&world).await;
+    let (token, _) = sign_in(&world, &sessions, 42).await;
+    let (token_set, _) = sign_in(&world, &sessions, 43).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        change_by(
+            &flows,
+            &sessions,
+            &proof(&sessions, &token).await,
+            "anything",
+            NEW
+        )
+        .await
+        .as_str(),
+        "wrong_password",
+        "a password given for a passwordless account"
+    );
+    assert_eq!(
+        set_first(&flows, &sessions, &token_set, NEW).await.as_str(),
+        "current_password_required",
+        "an account with a password needs it"
+    );
+    assert_eq!(
+        change_by(
+            &flows,
+            &sessions,
+            &proof(&sessions, &token_set).await,
+            CURRENT,
+            NEW
+        )
+        .await
+        .as_str(),
+        "changed",
+    );
+    let stale = proof(&sessions, &token).await;
+    world.clock.set(at(T0 + 11 * 60));
+    assert_eq!(
+        set_first_by(&flows, &sessions, &stale, NEW).await.as_str(),
+        "sign_in_again",
+        "a stale session sets no first password"
+    );
+    assert!(!find_account(&world, 42).await.has_password());
+    assert_eq!(notices(&world, "password_changed").await, 1, "only 43's");
+    assert!(!signs_in(&world, "user42", NEW).await);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A password set between the check before the lock and the lock itself (an administrator's
+/// password, or a password reset that started a new passwordless account): the lock finds the
+/// account has a password now, and a request that brought none answers `CurrentPasswordRequired`
+/// instead of setting it again.
+pub(super) async fn a_password_set_meanwhile_refuses_a_first_password(backend: Backend) {
+    use aster_forge_db::testing::interleave::Scenario;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 44, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (token, _) = sign_in(&world, &sessions, 44).await;
+    let asked = proof(&sessions, &token).await;
+    let (flows, _worker) = world.flows();
+    let scenario = Scenario::new();
+    let before_lock = scenario.arm("password_change.before_lock").expect("arm");
+    let change = {
+        let flows = flows.clone();
+        scenario.spawn("change", async move {
+            set_first_by(&flows, &sessions, &asked, NEW).await
+        })
+    };
+    let paused = before_lock
+        .reached()
+        .await
+        .expect("the change is about to lock");
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET password_hash = 'set meanwhile' WHERE id = 44"
+        ))
+        .await
+        .expect("a password set meanwhile");
+    paused.release();
+    assert_eq!(
+        change.join().await.expect("change").as_str(),
+        "current_password_required",
+        "the lock sees the password the request did not bring"
+    );
+    assert_eq!(
+        find_account(&world, 44).await.session_version().value(),
+        1,
+        "nothing written"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

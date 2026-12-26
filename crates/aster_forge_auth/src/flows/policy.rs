@@ -7,6 +7,8 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 use super::MailFlow;
 use super::error::NoOrigin;
 use crate::accounts::Account;
+#[cfg(feature = "external")]
+use crate::accounts::lifecycle::PasswordChangeDue;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
 #[cfg(feature = "mfa")]
 use crate::verification::CodePolicy;
@@ -177,6 +179,8 @@ pub struct FlowPolicy {
     registration_window: RegistrationWindow,
     #[cfg(feature = "invitations")]
     invitation_lifetime: TokenTtl,
+    #[cfg(feature = "external")]
+    external_password_change: PasswordChangeDue,
     origins: PublicSiteOrigins,
 }
 
@@ -218,6 +222,8 @@ impl FlowPolicy {
             registration_window: DEFAULT_REGISTRATION_WINDOW,
             #[cfg(feature = "invitations")]
             invitation_lifetime: DEFAULT_INVITATION_LIFETIME,
+            #[cfg(feature = "external")]
+            external_password_change: PasswordChangeDue::Waived,
             origins,
         }
     }
@@ -268,6 +274,27 @@ impl FlowPolicy {
     pub fn with_delivery_deadline(mut self, deadline: DeliveryDeadline) -> Self {
         self.delivery_deadline = deadline;
         self
+    }
+
+    /// This policy with whether an account an external provider creates must set a local password
+    /// at its first sign-in (`PasswordChangeDue::Required`): the account starts with no password
+    /// and a change due (`Restriction::MustChangePassword` on its first session), and sets the
+    /// first password through [`AccountFlows::change_password`](super::AccountFlows::change_password)
+    /// with `PasswordChangeRequest::current` `None`. [`PasswordChangeDue::Waived`] (the default)
+    /// leaves the account passwordless: the provider is how it signs in, and a password is
+    /// optional. Feature `external`.
+    #[cfg(feature = "external")]
+    #[must_use]
+    pub fn with_external_password_change(mut self, due: PasswordChangeDue) -> Self {
+        self.external_password_change = due;
+        self
+    }
+
+    /// Whether an account an external provider creates must set a local password at its first
+    /// sign-in.
+    #[cfg(feature = "external")]
+    pub(super) const fn external_password_change(&self) -> PasswordChangeDue {
+        self.external_password_change
     }
 
     /// The delivery deadline as a duration.

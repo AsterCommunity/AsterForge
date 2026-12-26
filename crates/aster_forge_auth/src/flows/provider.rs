@@ -81,6 +81,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let mut event = Event::CreateThroughProvider {
             authoritative: new.evidence == ProviderEvidence::Authoritative,
             display_name: new.display_name,
+            password_change: inner.policy().external_password_change(),
         };
         let Decision::Next(mut transition) = lifecycle::next(State::Absent, &mut event) else {
             return Err(FlowError::LifecycleMismatch);

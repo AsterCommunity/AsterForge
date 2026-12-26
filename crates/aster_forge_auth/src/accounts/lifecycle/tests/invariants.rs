@@ -439,6 +439,7 @@ fn provider_creation_invariants(
     let Event::CreateThroughProvider {
         authoritative,
         display_name,
+        password_change,
     } = *event
     else {
         unreachable!("not a provider's creation: {}", context());
@@ -449,12 +450,13 @@ fn provider_creation_invariants(
     } else {
         Standing::Assumed
     };
+    let expected_password = Password::None.with_change(password_change);
     assert_eq!(
         transition.state,
         State::Live(Live {
             status: AccountStatus::Active,
             standing,
-            password: Password::None,
+            password: expected_password,
             email_change: EmailChange::None,
             access_review: AccessReview::Done,
         }),
@@ -463,7 +465,7 @@ fn provider_creation_invariants(
     );
     let mut writes = vec![Write::Create {
         standing: Standing::Assumed,
-        must_change_password: false,
+        must_change_password: password_change == PasswordChangeDue::Required,
         status: AccountStatus::Active,
     }];
     if authoritative {

@@ -13,10 +13,11 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 
 use super::access_review::totp_code;
 use super::admin::{find_account, sessions};
-use super::password::{CURRENT, NEW, change_by, change_with, proof, with_password};
+use super::password::{CURRENT, NEW, change_by, change_with, client, proof, send, with_password};
 use super::password_others::{pair, with_totp};
 use super::reset::signs_in;
 use super::*;
+use aster_forge_auth::flows::PasswordChangeRequest;
 
 /// The key `with_totp` imports.
 const KEY: &[u8] = b"12345678901234567890";
@@ -202,6 +203,58 @@ pub(super) async fn a_verifying_passkey_is_the_second_factor(backend: Backend) {
         !matches!(attempt, SecondFactorOutcome::Limited { .. }),
         "the budget's one attempt is still there"
     );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An account without a password and with an active TOTP sets its first password in a recent
+/// session: the code is its second factor, as for a change; without it the answer is
+/// `SecondFactorNeeded`, nothing written, no attempt spent; the code and the session set it.
+pub(super) async fn a_passwordless_totp_account_sets_its_first_password(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 64, "proven", "active").await;
+    with_totp(&world, 64).await;
+    let sessions = sessions(&world).await;
+    let this = pair(&world, &sessions, 64).await;
+    let asked = proof(&sessions, &this.access_token).await;
+    let (flows, _worker) = world.flows();
+    let now = T0;
+    let budget = budget_of(&world, 1).await;
+    assert!(matches!(
+        send(
+            &flows,
+            &sessions,
+            PasswordChangeRequest {
+                proof: &asked,
+                current: None,
+                new: NEW,
+                source: client("192.0.2.1"),
+                second_factor: None,
+                budget: &budget,
+            }
+        )
+        .await,
+        PasswordChange::SecondFactorNeeded
+    ));
+    let code = totp_code(KEY, now);
+    assert!(matches!(
+        send(
+            &flows,
+            &sessions,
+            PasswordChangeRequest {
+                proof: &asked,
+                current: None,
+                new: NEW,
+                source: client("192.0.2.1"),
+                second_factor: Some(ReverifyInput::Totp(&code)),
+                budget: &budget,
+            }
+        )
+        .await,
+        PasswordChange::Changed(_)
+    ));
+    assert!(signs_in(&world, "user64", NEW).await, "the new password");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

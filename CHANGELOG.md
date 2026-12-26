@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Added
+
+- **A passwordless account sets its first password (`aster_forge_auth`)** — an account an
+  external provider created has no local password and starts `Password::None`. Setting a first
+  password now goes through the one entry, `AccountFlows::change_password`, with
+  `PasswordChangeRequest::current: Option<&str>` (breaking: `current` was `&str`): `None` sets
+  the first password of an account that has none — the live session proves the request and its
+  sign-in must be recent (`Recency::Recent`), the same proof as adding a way into the account —
+  and an account that has a password answers the new `PasswordChange::CurrentPasswordRequired`
+  without it (`Some` for a passwordless account is checked and refused as `WrongPassword`). The
+  change's transaction re-reads the account under its lock: a password set meanwhile (a racing
+  change, a reset or an administrator's) answers `CurrentPasswordRequired` with nothing written.
+  Second factors work as for a change (a TOTP account gives its code). `FlowPolicy` gains
+  `with_external_password_change(PasswordChangeDue::{Waived, Required})` (feature `external`,
+  default `Waived`): `Required` makes a provider-created account start `Password::NoneMustChange`
+  (`Write::Create` with `must_change_password: true`, its first session restricted to
+  `Restriction::MustChangePassword`), which the product sends to the change form; `Event::CreateThroughProvider`
+  gains `password_change`. A `password_change.before_lock` pause point sits between the check and
+  the lock for the race test.
+
 ### Migrations
 
 This release introduces the Forge migration history `aster_forge_migrations`,

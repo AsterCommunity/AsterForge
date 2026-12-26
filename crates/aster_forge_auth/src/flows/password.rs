@@ -51,11 +51,14 @@ pub enum PasswordChange {
     /// The verifier's password policy refused the new password, checked before the current
     /// password is: nothing was hashed, recorded or written.
     PasswordRejected(PasswordRejected),
-    /// The session ended, the account may no longer sign in, or its password or sessions
-    /// changed meanwhile: sign in again. Nothing was written. A sign-in that is not recent is not
-    /// refused: the current password (and the second factor, if the account has one) proves who
-    /// asks.
+    /// The session ended, the account may no longer sign in, its password or sessions changed
+    /// meanwhile, or (an account without a password) the sign-in is not recent: sign in again.
+    /// Nothing was written. With a current password a sign-in that is not recent is not refused:
+    /// the current password (and the second factor, if the account has one) proves who asks.
     SignInAgain,
+    /// The account has a password and the request gave none to check: nothing was checked or
+    /// written. Send the current password.
+    CurrentPasswordRequired,
     /// The account has an active TOTP and the request gave no second factor, or one that
     /// confirms nothing alone (feature `mfa`): show the code field and ask again with the code
     /// (or a passkey with user verification). The password was right; nothing was written and no
@@ -82,6 +85,7 @@ impl PasswordChange {
             Self::SamePassword => "same_password",
             Self::PasswordRejected(_) => "password_rejected",
             Self::SignInAgain => "sign_in_again",
+            Self::CurrentPasswordRequired => "current_password_required",
             #[cfg(feature = "mfa")]
             Self::SecondFactorNeeded => "second_factor_needed",
             #[cfg(feature = "mfa")]
@@ -97,8 +101,10 @@ impl PasswordChange {
 pub struct PasswordChangeRequest<'a> {
     /// The live session's proof: a full session, or one restricted to a password change.
     pub proof: &'a PasswordChangeProof,
-    /// The current password, as submitted.
-    pub current: &'a str,
+    /// The current password, as submitted; `None` sets the first password of an account that
+    /// has none (the live session proves the request, and that sign-in must be recent). An
+    /// account that has one answers [`PasswordChange::CurrentPasswordRequired`] without it.
+    pub current: Option<&'a str>,
     /// The new password, as submitted; the password policy checks it.
     pub new: &'a str,
     /// The request's client address (`aster_forge_middleware::client_ip`), for the sign-in
@@ -130,11 +136,18 @@ impl std::fmt::Debug for PasswordChangeRequest<'_> {
 impl<H: AccountHooks> AccountFlows<H> {
     /// A signed-in user changes their own password (47, 2026-12-10), the one entry; a session
     /// restricted to a password change (after an administrator's "require a change" or a
-    /// temporary password) uses it too, and goes on unrestricted. Before any lock:
+    /// temporary password) uses it too, and goes on unrestricted. It also sets the first
+    /// password of an account that has none (an account an external provider created, `None` in
+    /// `current`): that account's live session proves the request instead of a current password,
+    /// and its sign-in must be recent ([`Recency::Recent`]) — the same proof as adding a way into
+    /// the account. Before any lock:
     ///
     /// 1. the new password differs from `current`, as typed ([`PasswordChange::SamePassword`]);
-    /// 2. `current` is the account's password, checked by the product's verifier with its backoff
-    ///    and one hash, as a sign-in would;
+    /// 2. an account with a password checks `current` as its password through the product's
+    ///    verifier with its backoff and one hash, as a sign-in would (`None` is
+    ///    [`PasswordChange::CurrentPasswordRequired`], and a password given for an account that
+    ///    has none is refused as wrong); an account without one needs no `current`
+    ///    (`Some` is checked too, and refused: the account has no local password);
     /// 3. the new one is hashed by the verifier, within its password limit (the one new-password
     ///    path, shared with the reset and the temporary password).
     ///
@@ -151,10 +164,11 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// anyone may try without a session. The change records no sign-in: every action that asks for
     /// a recent one still asks for a confirmation.
     ///
-    /// Then one transaction under the account's lock (`lock_session` with `Recency::Any`: the
-    /// session is live and still at the version its proof names, else
-    /// [`PasswordChange::SignInAgain`]: a change, a reset or a sign-out everywhere since the
-    /// proof refuses it), which carries out the lifecycle's
+    /// Then one transaction under the account's lock (`lock_session` with `Recency::Any`, or
+    /// `Recency::Recent` for an account without a password: the session is live and still at the
+    /// version its proof names, else [`PasswordChange::SignInAgain`]: a change, a reset, a sign-out
+    /// everywhere since the proof, or for the first password a sign-in older than the recent
+    /// window refuses it), which carries out the lifecycle's
     /// [`Event::ChangeOwnPassword`]:
     ///
     /// - the password is set and no change is due;
@@ -196,9 +210,20 @@ struct Checked<'a> {
     proof: &'a PasswordChangeProof,
     new: &'a NewPasswordHash,
     lifetimes: TokenLifetimes,
+    mode: Mode,
     /// Whether the account's second factor was verified in its own transaction.
     #[cfg(feature = "mfa")]
     second_factor: SecondFactor,
+}
+
+/// What proves the request before the account's lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// The account had a password: its current password was verified before the lock.
+    WithCurrent,
+    /// The account has no password yet: the live session proves the request, and the sign-in
+    /// must be recent (`Recency::Recent`).
+    First,
 }
 
 /// Whether the change's own check verified the account's TOTP (#861).
@@ -220,7 +245,7 @@ impl<H: AccountHooks> Inner<H> {
         context: &H::Context,
     ) -> Result<PasswordChange, FlowError<H::Error>> {
         // The plaintexts: the current one is checked only afterwards.
-        if request.current == request.new {
+        if request.current == Some(request.new) {
             return Ok(PasswordChange::SamePassword);
         }
         let Some(account) = self
@@ -237,21 +262,25 @@ impl<H: AccountHooks> Inner<H> {
         }
         // The lock below refuses a session whose version moved since its proof: a change, a
         // reset or a sign-out everywhere between this check and the lock refuses the change.
-        match self
-            .verify(&account, request.current, request.source)
-            .await?
-        {
-            PasswordCheck::Verified(verified) if verified.id() == account.id() => {}
-            PasswordCheck::Verified(_) | PasswordCheck::Unparsable => {
-                return Ok(PasswordChange::SignInAgain);
+        let mode = match (account.has_password(), request.current) {
+            (true, None) => return Ok(PasswordChange::CurrentPasswordRequired),
+            (false, None) => Mode::First,
+            (_, Some(current)) => {
+                match self.verify(&account, current, request.source).await? {
+                    PasswordCheck::Verified(verified) if verified.id() == account.id() => {}
+                    PasswordCheck::Verified(_) | PasswordCheck::Unparsable => {
+                        return Ok(PasswordChange::SignInAgain);
+                    }
+                    PasswordCheck::Wrong => return Ok(PasswordChange::WrongPassword),
+                    PasswordCheck::Backoff(retry_after) => {
+                        return Ok(PasswordChange::Backoff { retry_after });
+                    }
+                }
+                Mode::WithCurrent
             }
-            PasswordCheck::Wrong => return Ok(PasswordChange::WrongPassword),
-            PasswordCheck::Backoff(retry_after) => {
-                return Ok(PasswordChange::Backoff { retry_after });
-            }
-        }
+        };
         #[cfg(feature = "mfa")]
-        let second_factor = match self.check_second_factor(&request).await? {
+        let second_factor = match self.check_second_factor(&request, mode).await? {
             Ok(second_factor) => second_factor,
             Err(answer) => return Ok(answer),
         };
@@ -262,6 +291,9 @@ impl<H: AccountHooks> Inner<H> {
             }
             Err(NewPasswordError::Work(error)) => return Err(error.into()),
         };
+        // Between the check and the lock: a password set meanwhile (a first password and a
+        // change racing, or an administrator's) is the account's at the lock.
+        aster_forge_db::pause_point!("password_change.before_lock");
         let retry = self.policy().delivery_retry();
         let changed = with_transaction_retrying(
             &AuthConnection::new(self.db()),
@@ -271,6 +303,7 @@ impl<H: AccountHooks> Inner<H> {
                     proof: request.proof,
                     new: &new,
                     lifetimes,
+                    mode,
                     #[cfg(feature = "mfa")]
                     second_factor,
                 };
@@ -304,17 +337,22 @@ impl<H: AccountHooks> Inner<H> {
     async fn check_second_factor(
         &self,
         request: &PasswordChangeRequest<'_>,
+        mode: Mode,
     ) -> Result<Result<SecondFactor, PasswordChange>, FlowError<H::Error>> {
         let (super::SecondFactors::Mfa(store), Some(input)) =
             (&self.second_factors, request.second_factor)
         else {
             return Ok(Ok(SecondFactor::NotVerified));
         };
+        let recency = match mode {
+            Mode::WithCurrent => Recency::Any,
+            Mode::First => Recency::Recent,
+        };
         // Not retried: a retry would take a code's attempt of the budget again.
         let checked = with_transaction(&AuthConnection::new(self.db()), async |auth| {
             let SessionLock::Held(held) = self
                 .accounts
-                .lock_session(auth, request.proof, Recency::Any)
+                .lock_session(auth, request.proof, recency)
                 .await?
             else {
                 return Ok::<_, FlowError<H::Error>>(None);
@@ -340,7 +378,7 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// The change's transaction: [`PasswordChange::Changed`], or `SignInAgain` /
-    /// `SecondFactorNeeded` with nothing written.
+    /// `CurrentPasswordRequired` / `SecondFactorNeeded` with nothing written.
     async fn change_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -353,15 +391,22 @@ impl<H: AccountHooks> Inner<H> {
             proof,
             new,
             lifetimes,
+            mode,
             ..
         } = checked;
-        let SessionLock::Held(held) = self
-            .accounts
-            .lock_session(auth, proof, Recency::Any)
-            .await?
+        let recency = match mode {
+            Mode::WithCurrent => Recency::Any,
+            Mode::First => Recency::Recent,
+        };
+        let SessionLock::Held(held) = self.accounts.lock_session(auth, proof, recency).await?
         else {
             return Ok(PasswordChange::SignInAgain);
         };
+        // Read again under the account's lock: the account has a password now, and the request
+        // brought none to check for it.
+        if mode == Mode::First && held.held().account().has_password() {
+            return Ok(PasswordChange::CurrentPasswordRequired);
+        }
         // Read again under the account's lock, which every write of a factor's secret takes: a
         // TOTP enabled since the second factor's check (or never checked) asks for its code.
         #[cfg(feature = "mfa")]
