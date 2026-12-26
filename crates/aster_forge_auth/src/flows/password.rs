@@ -322,7 +322,8 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// The second factor of `request`'s account, in a transaction of its own under the account's
-    /// lock (`lock_session` with `Recency::Any`, then the factor row's at the `Mfa` stage), before
+    /// lock (`lock_session` with the recency `mode` asks: `Recency::Any` with a current password,
+    /// `Recency::Recent` for a first password; then the factor row's at the `Mfa` stage), before
     /// the change's, whose writes come at the account's stage. `Err` with the answer when it
     /// refuses. Without the product's MFA store or a second factor given, nothing is checked here:
     /// the change's transaction asks for one when the account has TOTP.
