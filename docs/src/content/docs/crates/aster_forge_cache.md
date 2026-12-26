@@ -33,6 +33,7 @@ title: "aster_forge_cache"
 - `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端见上文：默认 `redis-rustls`，否则在 `aster_forge_redis` 上选。
 - `redis-rustls`（默认）：`redis` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。
 - `runtime-component`：启用 `CacheHealthComponent` 等 runtime health 组件。
+- `test-support`：测试专用，只在 `[dev-dependencies]` 里开。启用 `cache_backend_forward!` 宏（写 `CacheBackend` 测试替身用）和它展开所需的 `__private`；生产构建不编译，生产包装器按 `CacheBackend` 的"没有默认实现"规则自己写转发。docs.rs 不构建它。
 
 只使用内存缓存时：
 
@@ -166,12 +167,13 @@ eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `Red
 - `lookup_in_group` / `fill_in_group` / `delete_in_group` / `delete_one_in_group` / `invalidate_group`（见下文“缓存组”）
 - `health_check`
 
-写 `CacheBackend` 的装饰器或测试替身时，用 `aster_forge_cache::cache_backend_forward!` 宏转发全部方法（`except <方法>` 留给自己写覆盖），所以 `scope` / `gcra_acquire` 等没有默认实现的方法仍不能悄悄漏转发（#989）：
+写 `CacheBackend` 测试替身时，可在 `[dev-dependencies]` 开 `test-support` feature，用 `aster_forge_cache::cache_backend_forward!` 宏转发全部方法（`except <方法>` 留给自己写覆盖），所以 `scope` / `gcra_acquire` 等没有默认实现的方法仍不能悄悄漏转发（#989）。生产包装器不用这个宏，自己写转发方法；`test-support` 不开时宏不存在，生产代码调不到它：
 
 ```rust
 use std::sync::Arc;
 use aster_forge_cache::{CacheBackend, cache_backend_forward};
 
+// 测试替身：只覆盖 get_bytes，其余方法由宏转发到内层 cache。
 struct Counting { inner: Arc<dyn CacheBackend> }
 #[async_trait::async_trait]
 impl CacheBackend for Counting {

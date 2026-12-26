@@ -1,21 +1,27 @@
-//! [`cache_backend_forward!`](crate::cache_backend_forward): the forwarding bodies a
-//! [`CacheBackend`](crate::CacheBackend) decorator or test double writes.
+//! Test support: [`cache_backend_forward!`](crate::cache_backend_forward), the forwarding
+//! bodies a [`CacheBackend`](crate::CacheBackend) test double writes.
 //!
-//! [`CacheBackend`](crate::CacheBackend) methods have no default implementation (except
-//! `delete_many`), so a decorator cannot silently skip forwarding. This macro keeps that rule
-//! and writes the forwarding bodies: the decorator still writes its own `impl CacheBackend for …`
-//! and names each method it overrides; the others come from the macro. The macro emits the
-//! `#[async_trait::async_trait]`-desugared signatures, so it is placed inside an
-//! `#[async_trait::async_trait]` `impl` block: the caller's own `async fn` overrides are
-//! transformed as usual, and the macro's methods are already in the desugared form the trait
-//! declares.
+//! Compiled only with the `test-support` feature (or the crate's own unit tests); without the
+//! feature the macro does not exist, so production code cannot use it. Production wrappers write
+//! the forwarding methods by hand: `CacheBackend` deliberately has no default implementations
+//! (except `delete_many` and `delete_one_in_group`), so a wrapper must forward every method and
+//! cannot silently skip one. The macro keeps that rule while sparing a test double the
+//! boilerplate: the double still writes its own `impl CacheBackend for …` and names each method
+//! it overrides; the others come from the macro. It emits the `#[async_trait::async_trait]`-
+//! desugared signatures, so it is placed inside an `#[async_trait::async_trait]` `impl` block:
+//! the caller's own `async fn` overrides are transformed as usual, and the macro's methods are
+//! already in the desugared form the trait declares.
 
 /// Forwards the [`CacheBackend`](crate::CacheBackend) methods to `self.$field`.
 ///
+/// Test support: available only with the `test-support` feature, which products enable in
+/// `[dev-dependencies]`. A production wrapper cannot use it and writes its forwarding methods
+/// by hand, because `CacheBackend` deliberately has no default implementations.
+///
 /// Put it inside a `#[async_trait::async_trait]` `impl CacheBackend for …` block: with no
 /// `except`, every method forwards to `self.$field`; with `except`, the listed methods are left
-/// to the caller, which writes them as usual. A decorator that colours one call writes only that
-/// method and still cannot forget the rest:
+/// to the caller, which writes them as usual. A test double that counts one call writes only
+/// that method and still cannot forget the rest:
 ///
 /// ```
 /// use std::sync::Arc;
@@ -40,8 +46,8 @@
 ///
 /// The field may be the inner backend itself or an `Arc<dyn CacheBackend>`; the macro only calls
 /// the trait's methods through it. The emitted set is fixed: adding a method to
-/// [`CacheBackend`](crate::CacheBackend) updates this macro in the same change, so every
-/// decorator that uses it keeps compiling and forwarding that method.
+/// [`CacheBackend`](crate::CacheBackend) updates this macro in the same change, so every test
+/// double that uses it keeps compiling and forwarding that method.
 #[macro_export]
 macro_rules! cache_backend_forward {
     ($field:tt) => {

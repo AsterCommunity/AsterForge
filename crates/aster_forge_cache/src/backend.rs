@@ -3,7 +3,11 @@
 //! (`memory`, `redis`) with the reservation set they share, and [`create_cache`], the one
 //! constructor.
 
-// Holds `cache_backend_forward!`, exported at the crate root by `#[macro_export]`.
+// `cache_backend_forward!` is test support: it writes a `CacheBackend` test double's forwarding
+// bodies and is compiled only with the `test-support` feature (or the crate's own unit tests).
+// Production wrappers forward every method by hand: the trait deliberately has no default
+// implementations so a wrapper cannot silently skip forwarding.
+#[cfg(any(test, feature = "test-support"))]
 mod forward;
 #[cfg(feature = "memory")]
 pub(super) mod memory;

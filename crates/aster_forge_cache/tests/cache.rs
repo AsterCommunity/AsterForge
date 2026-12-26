@@ -363,6 +363,7 @@ async fn test_redis_cache_satisfies_the_group_contract() {
 }
 
 /// A forwarding wrapper keeps the group contract: every group call reaches the inner backend.
+#[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_a_forwarding_wrapper_satisfies_the_group_contract() {
     group_contract::run_all("forwarding-group", || async {
@@ -389,11 +390,14 @@ async fn test_memory_cache_satisfies_the_gcra_contract() {
     .await;
 }
 
-/// A decorator that forwards every call with the macro: `cache_backend_forward!` keeps the
+/// A test double that forwards every call with the macro: `cache_backend_forward!` keeps the
 /// "no default implementation" rule (every method is still written, by the macro) and forwards
 /// `check_gcra_support` and `gcra_acquire` too, so the wrapper satisfies the same contracts.
+/// Test support: the macro exists only with the `test-support` feature.
+#[cfg(feature = "test-support")]
 struct Forwarding(std::sync::Arc<dyn aster_forge_cache::CacheBackend>);
 
+#[cfg(feature = "test-support")]
 #[async_trait::async_trait]
 impl aster_forge_cache::CacheBackend for Forwarding {
     aster_forge_cache::cache_backend_forward!(0);
@@ -401,12 +405,14 @@ impl aster_forge_cache::CacheBackend for Forwarding {
 
 /// A narrow spy that overrides one method and lets the macro forward the rest: the override
 /// sees the call and the unoverridden ones still reach the inner backend.
+#[cfg(feature = "test-support")]
 #[derive(Clone)]
 struct Spy {
     inner: std::sync::Arc<dyn aster_forge_cache::CacheBackend>,
     deletes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
+#[cfg(feature = "test-support")]
 #[async_trait::async_trait]
 impl aster_forge_cache::CacheBackend for Spy {
     aster_forge_cache::cache_backend_forward!(inner; except delete);
@@ -418,6 +424,7 @@ impl aster_forge_cache::CacheBackend for Spy {
     }
 }
 
+#[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_a_forwarding_wrapper_satisfies_the_gcra_contract() {
     let inner: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
@@ -435,9 +442,12 @@ async fn test_a_forwarding_wrapper_satisfies_the_gcra_contract() {
 }
 
 /// A backend that stores nothing cannot decide atomically: its startup check says so, so no
-/// limiter is ever built on it.
+/// limiter is ever built on it. Only the forwarding-wrapper test builds it, so it is gated with
+/// that test's `test-support` feature.
+#[cfg(feature = "test-support")]
 struct Noop;
 
+#[cfg(feature = "test-support")]
 #[async_trait::async_trait]
 impl aster_forge_cache::CacheBackend for Noop {
     fn backend_name(&self) -> &'static str {
@@ -505,6 +515,7 @@ impl aster_forge_cache::CacheBackend for Noop {
 
 /// A backend that cannot run GCRA refuses to start a limiter under either eviction setting, and
 /// a forwarding wrapper passes the refusal on instead of hiding it.
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn test_a_limiter_refuses_to_start_on_a_backend_without_gcra() {
     use aster_forge_cache::{GcraLimiter, GcraStartupError, RedisEvictionPolicy};
@@ -582,6 +593,7 @@ async fn test_a_limiter_starts_on_memory_and_takes_configured_limits() {
 
 /// The scope is the constructed backend's: memory is per process, a wrapper forwards it, and a
 /// limiter reports the scope and name of the cache it was built on.
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn test_the_scope_is_the_constructed_backends() {
     use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
@@ -659,9 +671,10 @@ fn test_outcomes_can_be_built_outside_the_crate() {
     assert_eq!(local.source(), GcraSource::LocalFallback);
 }
 
-/// The forwarding macro leaves an overridden method to the decorator and forwards the rest to
+/// The forwarding macro leaves an overridden method to the test double and forwards the rest to
 /// the inner backend: the override counts the delete, and a group entry deleted through the
 /// macro-forwarded group calls still disappears.
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn test_the_forwarding_macro_keeps_an_override_and_forwards_the_rest() {
     use aster_forge_cache::{CacheGroup, FillOutcome};
@@ -738,6 +751,7 @@ async fn test_delete_one_in_group_removes_only_the_named_leaf() {
 
 /// The forwarding macro names every type through `$crate`: a caller whose scope shadows (or does
 /// not depend on) `aster_forge_utils` still compiles the expansion.
+#[cfg(feature = "test-support")]
 mod without_utils_in_scope {
     use std::sync::Arc;
 
