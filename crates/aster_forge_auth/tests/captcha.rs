@@ -38,8 +38,11 @@ async fn issue(kernel: &aster_forge_auth::captcha::Captcha) -> String {
 /// The backend contract on the memory cache: the same scenarios the Redis set runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn memory_cache_satisfies_the_captcha_contract() {
-    let prefix = ReverseDns::parse(&format!("com.example.memory.p{}", std::process::id()))
-        .expect("a namespace");
+    let prefix = ReverseDns::parse(&format!(
+        "com.astercosm.forge.captcha.memory.p{}",
+        std::process::id()
+    ))
+    .expect("a namespace");
     captcha_support::contract::run_all(&prefix, || async { memory_cache() }).await;
 }
 

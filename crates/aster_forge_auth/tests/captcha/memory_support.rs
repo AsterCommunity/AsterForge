@@ -13,7 +13,7 @@ use aster_forge_utils::time::{ManualClock, TimeSource};
 
 use super::captcha_support::{advance, make_kernel_in};
 
-pub const NAMESPACE: &str = "com.example.test.captcha";
+pub const NAMESPACE: &str = "com.astercosm.forge.captcha.test";
 
 pub fn memory_cache() -> Arc<dyn CacheBackend> {
     Arc::new(MemoryCache::new(60, CacheMetrics::disabled()))

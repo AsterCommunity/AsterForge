@@ -36,7 +36,7 @@ fn test_suite() -> &'static TestContainerSuite {
 fn unique_namespace() -> ReverseDns {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     ReverseDns::parse(&format!(
-        "com.example.it.p{}.u{}.c{}",
+        "com.astercosm.forge.captcha.it.p{}.u{}.c{}",
         std::process::id(),
         aster_forge_utils::id::new_uuid().replace('-', ""),
         COUNTER.fetch_add(1, Ordering::SeqCst)
