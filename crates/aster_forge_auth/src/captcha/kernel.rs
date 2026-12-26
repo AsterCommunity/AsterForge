@@ -421,20 +421,14 @@ impl Captcha {
         // concurrent guesses cannot exceed `max_attempts` (the take only bounds acceptances).
         let budget = self.take_attempt(challenge_id, &record, policy).await;
         let correct = TokenHash::of(&normalize_answer(answer)) == record.answer_hash.as_str();
-        if budget == AttemptBudget::Spent {
-            self.cache.delete(&key).await;
-            let event = if correct {
-                Event::Correct(AttemptBudget::Spent)
-            } else {
-                Event::Wrong(AttemptBudget::Spent)
-            };
-            return outcome_error(lifecycle::next(State::Open, event).outcome);
-        }
         if !correct {
             let transition = lifecycle::next(State::Open, Event::Wrong(budget));
-            if transition.state == State::Absent {
-                self.cache.delete(&key).await;
-            }
+            return outcome_error(transition.outcome);
+        }
+        if budget == AttemptBudget::Spent {
+            // A racing request that did get a slot may still consume the record: do not delete
+            // it here; every later attempt finds the spent bucket and answers expired.
+            let transition = lifecycle::next(State::Open, Event::Correct(budget));
             return outcome_error(transition.outcome);
         }
         // Correct: consuming the record is the atomic take; a racing correct answer finds none.
@@ -450,9 +444,9 @@ impl Captcha {
         outcome_error(transition.outcome)
     }
 
-    /// Takes one wrong answer from the challenge's attempt budget (one GCRA bucket per
-    /// challenge, refilling at the period pinned at issuance, burst = the current policy's
-    /// maximum). No decision reads as spent.
+    /// Takes one attempt from the challenge's attempt budget (one GCRA bucket per challenge,
+    /// refilling at the period pinned at issuance, burst = the current policy's maximum). No
+    /// decision reads as spent.
     async fn take_attempt(
         &self,
         challenge_id: &str,

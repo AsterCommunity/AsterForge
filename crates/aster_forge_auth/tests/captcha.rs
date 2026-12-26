@@ -9,6 +9,7 @@ use std::sync::Arc;
 use aster_forge_auth::captcha::{
     CaptchaChallenge, CaptchaError, CaptchaPreview, CaptchaProof, CaptchaRequirement,
 };
+use aster_forge_cache::CacheExt;
 use aster_forge_captcha::CaptchaPresentation;
 use captcha_support::*;
 
@@ -268,11 +269,59 @@ async fn a_spent_budget_with_the_record_cached_answers_expired() {
             .await,
         Err(CaptchaError::Expired)
     ));
+    // The record stays for a racing request that did get a slot; every later attempt reads the
+    // spent bucket and answers expired.
     assert!(
         cache
             .get_bytes(&format!("{NAMESPACE}:challenge:{id}"))
             .await
-            .is_none()
+            .is_some()
+    );
+    assert!(matches!(
+        kernel
+            .verify_if_required(CaptchaRequirement::Login, proof(&id, ANSWER))
+            .await,
+        Err(CaptchaError::Expired)
+    ));
+}
+
+/// A request whose budget is spent must not delete the record a racing request with the last
+/// slot is about to consume: the winner's `take` must still find it and be accepted.
+#[tokio::test]
+async fn a_spent_request_does_not_delete_the_record_a_winner_consumes() {
+    let clock = test_clock();
+    let cache = memory_cache();
+    let kernel = make_kernel(Arc::clone(&cache), &clock, fixed_provider(), test_policy()).await;
+    let id = issue(&kernel).await;
+    // Spend the budget directly to the state a racing request would see after another request
+    // took the last slot: `Last` was granted, and this request gets `Spent`.
+    let limiter = test_limiter(Arc::clone(&cache), &clock).await;
+    let limit = aster_forge_cache::GcraLimit::new(
+        std::time::Duration::from_mins(2),
+        std::num::NonZeroU32::new(3).expect("nonzero"),
+    )
+    .expect("limit");
+    let bucket = format!("{NAMESPACE}:attempts:{id}");
+    for _ in 0..3 {
+        let outcome = limiter
+            .acquire(&bucket, limit, aster_forge_cache::GcraFallback::Local)
+            .await
+            .expect("decides");
+        assert!(outcome.is_allowed());
+    }
+    // The spent request (wrong answer) answers expired and leaves the record.
+    assert!(matches!(
+        kernel
+            .verify_if_required(CaptchaRequirement::Login, proof(&id, "wrong"))
+            .await,
+        Err(CaptchaError::Expired)
+    ));
+    // Simulate the winner: the record is still there, so a direct take (what the winner's
+    // correct path does after its `Last` grant) finds it.
+    let taken: Option<serde_json::Value> = cache.take(&format!("{NAMESPACE}:challenge:{id}")).await;
+    assert!(
+        taken.is_some(),
+        "the spent request must not have deleted the record"
     );
 }
 

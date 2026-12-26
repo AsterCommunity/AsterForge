@@ -19,7 +19,8 @@
   the normalized answer's SHA-256 hash, consumes the record atomically on the matching answer
   (`take`: one of two racing correct answers is accepted), and takes one attempt from a
   per-challenge GCRA bucket sized by the issuance-time TTL before comparing the answer (correct
-  answers spend budget too); a token provider returns a widget
+  answers spend budget too; a spent budget never deletes the record a racing request with a slot
+  may still consume); a token provider returns a widget
   presentation and verifies the token without touching the cache. Additive: no table, no hook or
   mail-variant change.
 

@@ -39,10 +39,16 @@ fn invariants_hold_for_every_state_and_event() {
                     let accepted = state == State::Open && budget != AttemptBudget::Spent;
                     if accepted {
                         assert_eq!(transition.outcome, Outcome::Accepted, "{context}");
+                        assert_eq!(transition.state, State::Absent, "{context}");
                     } else {
                         assert_eq!(transition.outcome, Outcome::Expired, "{context}");
+                        let expected_state = if state == State::Open {
+                            State::Open
+                        } else {
+                            State::Absent
+                        };
+                        assert_eq!(transition.state, expected_state, "{context}");
                     }
-                    assert_eq!(transition.state, State::Absent, "{context}");
                 }
                 Event::Wrong(_) => {
                     assert_ne!(transition.outcome, Outcome::Accepted, "{context}");
@@ -52,7 +58,11 @@ fn invariants_hold_for_every_state_and_event() {
                     }
                 }
             }
-            if transition.outcome == Outcome::Expired {
+            // A spent budget leaves an open record in place for a racing request that did get
+            // a slot; only an absent or elapsed record is (or becomes) Absent.
+            if transition.outcome == Outcome::Expired
+                && matches!(state, State::Absent | State::Elapsed)
+            {
                 assert_eq!(transition.state, State::Absent, "{context}");
             }
         }
@@ -75,16 +85,17 @@ fn a_correct_answer_uses_a_budget_slot() {
     assert_eq!(
         spent,
         Transition {
-            state: State::Absent,
+            state: State::Open,
             outcome: Outcome::Expired
         }
     );
 }
 
-/// The wrong answer's three budget answers: `More` keeps the record, `Last` and `Spent` remove it;
-/// only `Last` answers invalid and `Spent` answers expired.
+/// The wrong answer's three budget answers: `More` and `Last` answer invalid, `Spent` answers
+/// expired; none of them deletes the record (a racing request with a slot may still consume it,
+/// and the record expires by its TTL).
 #[test]
-fn the_budget_decides_whether_the_record_survives() {
+fn the_budget_decides_the_outcome_and_leaves_the_record_to_the_take() {
     let more = next(State::Open, Event::Wrong(AttemptBudget::More));
     assert_eq!(
         more,
@@ -97,7 +108,7 @@ fn the_budget_decides_whether_the_record_survives() {
     assert_eq!(
         last,
         Transition {
-            state: State::Absent,
+            state: State::Open,
             outcome: Outcome::Invalid
         }
     );
@@ -105,7 +116,7 @@ fn the_budget_decides_whether_the_record_survives() {
     assert_eq!(
         spent,
         Transition {
-            state: State::Absent,
+            state: State::Open,
             outcome: Outcome::Expired
         }
     );

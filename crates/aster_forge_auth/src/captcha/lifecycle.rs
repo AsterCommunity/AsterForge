@@ -3,11 +3,14 @@
 //!
 //! The executor reads the cached record and the clock, takes one attempt from the challenge's
 //! budget, compares the answer and asks [`next`], then applies what it decided: the record is
-//! deleted when the transition lands in [`State::Absent`]. A record in the cache is
-//! [`State::Open`] until its `expires_at` passes (`State::Elapsed`); a missing record is
-//! `Absent`. The attempt is taken before the answer is compared, for both a correct and a wrong
-//! answer: the budget caps every guess, not only the wrong ones, and a correct answer on the
-//! last available slot (`Last`) is accepted before the record is consumed.
+//! deleted only when the transition lands in [`State::Absent`], which happens on a correct
+//! answer (the atomic `take`) or when the deadline has passed. A spent budget never deletes the
+//! record: a racing request that did get a slot may still consume it, and every later attempt
+//! reads the spent bucket and answers expired; the record expires by its TTL. A record in the
+//! cache is [`State::Open`] until its `expires_at` passes (`State::Elapsed`); a missing record
+//! is `Absent`. The attempt is taken before the answer is compared, for both a correct and a
+//! wrong answer: the budget caps every guess, not only the wrong ones, and a correct answer on
+//! the last available slot (`Last`) is accepted before the record is consumed.
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -23,15 +26,16 @@ pub enum State {
     Elapsed,
 }
 
-/// What is left of a challenge's attempt budget when a wrong answer arrives.
+/// What the challenge's attempt budget granted for this attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttemptBudget {
-    /// More answers may follow: the wrong one counted and the record stays.
+    /// More answers may follow: the attempt counted and the record stays.
     More,
-    /// The wrong answer spends the budget's last slot: it still earns the invalid answer, then the
-    /// record dies.
+    /// The attempt took the budget's last slot: it is judged normally, and later attempts find
+    /// the bucket exhausted. The record itself stays until consumed or expired.
     Last,
-    /// No slot was granted (exhausted, refused, or the cache gave no decision): the record dies.
+    /// No slot was granted (exhausted, refused, or the cache gave no decision): the answer is
+    /// expired whatever it is, and the record is left for a racing request that did get a slot.
     Spent,
 }
 
@@ -86,19 +90,18 @@ pub const fn next(state: State, event: Event) -> Transition {
             state: State::Absent,
             outcome: Outcome::Accepted,
         },
-        (State::Open, Event::Wrong(AttemptBudget::More)) => Transition {
+        (State::Open, Event::Wrong(AttemptBudget::More | AttemptBudget::Last)) => Transition {
             state: State::Open,
-            outcome: Outcome::Invalid,
-        },
-        (State::Open, Event::Wrong(AttemptBudget::Last)) => Transition {
-            state: State::Absent,
             outcome: Outcome::Invalid,
         },
         (
             State::Open,
             Event::Correct(AttemptBudget::Spent) | Event::Wrong(AttemptBudget::Spent),
-        )
-        | (State::Absent | State::Elapsed, Event::Correct(_) | Event::Wrong(_)) => Transition {
+        ) => Transition {
+            state: State::Open,
+            outcome: Outcome::Expired,
+        },
+        (State::Absent | State::Elapsed, Event::Correct(_) | Event::Wrong(_)) => Transition {
             state: State::Absent,
             outcome: Outcome::Expired,
         },

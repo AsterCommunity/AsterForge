@@ -14,7 +14,9 @@
 //!   under `{namespace}:challenge:{id}`; its attempt budget is one GCRA bucket under
 //!   `{namespace}:attempts:{id}`. Every answer (correct or wrong) takes one attempt before the
 //!   comparison; a correct answer consumes the record atomically (`take`): of two racing correct
-//!   answers exactly one is accepted and the other sees it expired.
+//!   answers exactly one is accepted and the other sees it expired. A spent budget never deletes
+//!   the record (a racing request that got a slot may still consume it); the record expires by
+//!   its TTL.
 //! - The challenge lifecycle is the pure function [`lifecycle::next`]; the executor applies what
 //!   it decides. The transition table in the crate's documentation page is generated from it.
 //! - [`CaptchaError`] classifies every refusal: [`CaptchaError::Required`],
