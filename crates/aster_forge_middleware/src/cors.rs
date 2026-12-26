@@ -43,6 +43,11 @@ impl CorsRejection {
 }
 
 /// Product-neutral runtime CORS policy.
+///
+/// The fields are the settings a product stores and builds into the policy at configuration time,
+/// so a literal naming the ones it sets is the intended way to build an enabled policy. The
+/// [`Default`] is the disabled policy with no origins, for a literal that only overrides the
+/// settings it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeCorsPolicy {
     /// Whether CORS processing is enabled.
@@ -58,6 +63,20 @@ pub struct RuntimeCorsPolicy {
     /// counts (a DNS-rebinding page sends a matching `Origin` and `Host`), so with none configured
     /// the policy decides every request.
     pub public_origins: aster_forge_utils::url::PublicSiteOrigins,
+}
+
+/// The disabled policy with no origins: CORS processing is off, no origin is allowed, credentials
+/// are refused and there is no preflight cache or public origin.
+impl Default for RuntimeCorsPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allowed_origins: CorsAllowedOrigins::None,
+            allow_credentials: false,
+            max_age_secs: 0,
+            public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
+        }
+    }
 }
 
 impl RuntimeCorsPolicy {
@@ -228,5 +247,21 @@ mod policy_validation {
         policy(CorsAllowedOrigins::None, Credentials::Allowed)
             .validate()
             .expect("an inactive policy is legal");
+    }
+
+    /// The default is the disabled policy: nothing is enforced, no origin is allowed, credentials
+    /// are refused, and no preflight cache or public origin is configured.
+    #[test]
+    fn the_default_policy_is_disabled_and_allows_nothing() {
+        let default = RuntimeCorsPolicy::default();
+        assert!(!default.enabled);
+        assert_eq!(default.allowed_origins, CorsAllowedOrigins::None);
+        assert!(!default.allow_credentials);
+        assert_eq!(default.max_age_secs, 0);
+        assert!(default.public_origins.as_slice().is_empty());
+        assert!(!default.enforces_requests());
+        assert!(!default.allows_origin("https://panel.example.com"));
+        assert!(!default.sends_wildcard_origin());
+        default.validate().expect("a disabled policy is legal");
     }
 }
