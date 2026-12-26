@@ -6,7 +6,7 @@
     reason = "test code: a panic fails the test"
 )]
 
-use crate::accounts::lifecycle::{ExpiredRegistration, Permission};
+use crate::accounts::lifecycle::{ExpiredRegistration, PasswordChangeDue, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -796,6 +796,57 @@ async fn a_vouched_address_creates_the_account(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A provider's creation under a policy that makes a first password due: the account has no
+/// password and must set one at its first sign-in (the session it opens is restricted to the
+/// change). With the policy waived, the creation is passwordless and free.
+async fn a_provider_account_may_owe_a_first_password(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    for (due, expected) in [
+        (PasswordChangeDue::Waived, false),
+        (PasswordChangeDue::Required, true),
+    ] {
+        world.flows.accounts.set_policy(
+            flow_policy(
+                UsernamePolicy::ASCII_4_TO_16,
+                r#"["https://accounts.example.test"]"#,
+            )
+            .with_external_password_change(due),
+        );
+        let email = match due {
+            PasswordChangeDue::Waived => "p1@mail.example",
+            PasswordChangeDue::Required => "p2@mail.example",
+        };
+        let subject = match due {
+            PasswordChangeDue::Waived => "p1",
+            PasswordChangeDue::Required => "p2",
+        };
+        let signed = finish(&world, &profile(subject, Some(email), Verified)).await;
+        assert!(
+            matches!(
+                signed,
+                ExternalSignIn::SignedIn {
+                    how: SignedInHow::Created,
+                    ..
+                }
+            ),
+            "{email}: {signed:?}"
+        );
+        let account = account_by(&world, email).await;
+        assert!(
+            !has_password(&world, account.id()).await,
+            "{email}: no password"
+        );
+        assert_eq!(
+            account.must_change_password(),
+            expected,
+            "{email}: the first password is due as the policy asks"
+        );
+    }
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A linked identity: refused when the provider is off (read under its lock), when the address is
 /// outside its domain list, or through another provider; signed in
 /// without an address (m9); its address proven by this sign-in's authoritative claims.
@@ -873,6 +924,7 @@ crate::testing::backend_tests! {
     every: [
         debug_shows_no_state,
         a_vouched_address_creates_the_account,
+        a_provider_account_may_owe_a_first_password,
         a_new_identity_is_judged,
         a_linked_identity_is_judged,
         a_linked_identity_of_an_unavailable_account_is_refused,

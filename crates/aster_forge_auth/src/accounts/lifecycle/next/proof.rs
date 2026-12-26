@@ -7,6 +7,8 @@ use super::super::effect::Hook;
 use super::super::effect::{Audit, Decision, Effects, Reason, Transition, Write};
 use super::super::event::Event;
 #[cfg(feature = "external")]
+use super::super::event::PasswordChangeDue;
+#[cfg(feature = "external")]
 use super::super::state::{AccessReview, EmailChange, Password};
 use super::super::state::{Live, Standing, State};
 use super::refused;
@@ -23,16 +25,18 @@ pub(super) fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'
             Event::CreateThroughProvider {
                 authoritative: true,
                 display_name,
+                password_change,
             },
-        ) => create_through_provider(Standing::Proven, *display_name),
+        ) => create_through_provider(Standing::Proven, *display_name, *password_change),
         #[cfg(feature = "external")]
         (
             State::Absent,
             Event::CreateThroughProvider {
                 authoritative: false,
                 display_name,
+                password_change,
             },
-        ) => create_through_provider(Standing::Assumed, *display_name),
+        ) => create_through_provider(Standing::Assumed, *display_name, *password_change),
         #[cfg(feature = "external")]
         (State::Live(_) | State::Deleted(_), Event::CreateThroughProvider { .. }) => {
             refused(Reason::AccountExists)
@@ -76,11 +80,17 @@ pub(super) fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'
 /// provider is authoritative for the address, else assumed): the insert without a password,
 /// assumed as every creation inserts, then the proof for a proven one; the product's profile
 /// row; audited. Password sign-in on or off alike: the provider is how the account signs in.
+/// `password_change` makes a first password due (`Password::NoneMustChange`: the account sets
+/// it through the own password change, which proves the request with a recent sign-in).
 #[cfg(feature = "external")]
-fn create_through_provider<'e>(standing: Standing, display_name: Option<&str>) -> Decision<'e, '_> {
+fn create_through_provider<'e>(
+    standing: Standing,
+    display_name: Option<&str>,
+    password_change: PasswordChangeDue,
+) -> Decision<'e, '_> {
     let mut writes = vec![Write::Create {
         standing: Standing::Assumed,
-        must_change_password: false,
+        must_change_password: password_change == PasswordChangeDue::Required,
         status: AccountStatus::Active,
     }];
     if standing == Standing::Proven {
@@ -90,7 +100,7 @@ fn create_through_provider<'e>(standing: Standing, display_name: Option<&str>) -
         state: State::Live(Live {
             status: AccountStatus::Active,
             standing,
-            password: Password::None,
+            password: Password::None.with_change(password_change),
             email_change: EmailChange::None,
             access_review: AccessReview::Done,
         }),

@@ -151,14 +151,20 @@ fn events<'a>(
             "Create through a provider that reports the address verified",
         ),
     ] {
-        events.push((
-            title.to_owned(),
-            Event::CreateThroughProvider {
-                authoritative,
-                display_name: None,
-            },
-            Answers::default(),
-        ));
+        for (password_change, suffix) in [
+            (PasswordChangeDue::Waived, ""),
+            (PasswordChangeDue::Required, ", a password change due"),
+        ] {
+            events.push((
+                format!("{title}{suffix}"),
+                Event::CreateThroughProvider {
+                    authoritative,
+                    display_name: None,
+                    password_change,
+                },
+                Answers::default(),
+            ));
+        }
     }
     events.push((
         "Prove the address through a provider".to_owned(),

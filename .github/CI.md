@@ -188,6 +188,13 @@ Workspace coverage/Codecov reports run in full validation, not on every PR. The
 coverage run enables, workspace-wide, the features of every set that runs tests on
 Linux without services (`--coverage-features`), leaving out what an exclusive
 group drops; service-backed tests run only in the crate tests.
+`codecov.yml` is the shared organization contract (aster-automation
+`contracts/codecov.yml`), carried byte for byte: its thresholds (`target: auto`),
+the `rust` flag with `carryforward`, and the generated-code/fixture `ignore` list
+are declared in-repo. `Repository Automation`'s `validate-repository`
+(`codecovContract`) fails when the file differs; sync it with
+`node scripts/codecov-contract.ts sync <repository>` from the pinned
+aster-automation revision, and change thresholds only in the contract.
 Scheduled dependency auditing retains its own workflow. New workspace members automatically join selection and the generic
 set; additional platform or feature rules are test sets in the crate's manifest, not workflows.
 

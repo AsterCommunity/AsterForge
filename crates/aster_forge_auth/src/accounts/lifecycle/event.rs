@@ -33,7 +33,10 @@ pub enum Event<'a> {
     /// An external provider creates the account for an identity it reported (the external
     /// sign-in, `crate::external`), without a password, from [`super::State::Absent`] only;
     /// password sign-in on or off. Assumed, then proven at once when the provider is
-    /// authoritative for the address's domain.
+    /// authoritative for the address's domain. [`PasswordChangeDue::Required`] makes a change of
+    /// the password due at the first sign-in (`Password::NoneMustChange`; the account sets its
+    /// first password through the own password change), [`PasswordChangeDue::Waived`] leaves it
+    /// passwordless.
     #[cfg(feature = "external")]
     CreateThroughProvider {
         /// Whether the provider is authoritative for the address (else it reported the address
@@ -41,6 +44,9 @@ pub enum Event<'a> {
         authoritative: bool,
         /// The provider's display name for the product's profile, if it reported one.
         display_name: Option<&'a str>,
+        /// Whether a local password change is due at the first sign-in (the product's
+        /// `FlowPolicy::with_external_password_change`).
+        password_change: PasswordChangeDue,
     },
     /// A sign-in through a provider authoritative for the account's address, reporting it in this
     /// sign-in's claims (the silent proof, `crate::external`), under the account's lock.

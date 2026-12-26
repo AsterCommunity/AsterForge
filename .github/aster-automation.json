@@ -263,6 +263,7 @@
         ".github/workflows/**",
         ".github/aster-automation.json",
         "clippy.toml",
+        "codecov.yml",
         "Cargo.lock",
         "**/Cargo.toml",
         "crates/**/src/**/*.rs",
@@ -372,6 +373,7 @@
   "clippyContract": {
     "path": "clippy.toml"
   },
+  "codecovContract": {},
   "messageClassificationGuard": {
     "paths": [
       "crates/**/src/**/*.rs",
