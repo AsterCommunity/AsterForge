@@ -4,6 +4,24 @@
 
 ### Added
 
+- **CAPTCHA challenges (`aster_forge_captcha` L1, `aster_forge_auth` feature `captcha`, #1007)** —
+  a new driver crate holds the two provider shapes a captcha kernel drives: the built-in
+  `ImageProvider` (`captcha-rs`, JPEG data URI, the existing readable/balanced/hardened render
+  presets and charset behind feature `image`) and `TurnstileProvider` (Cloudflare siteverify over
+  an injected or default `aster_forge_http` client, feature `turnstile`), plus `CaptchaProvider`,
+  `CaptchaPresentation`, `ImageOptions` (`CaptchaRenderPreset`, bounded `CaptchaLength` 4–8),
+  `IssuedImage`, `Verdict` and `CaptchaProviderError`. `aster_forge_auth` gains the `captcha`
+  feature (`aster_forge_auth::captcha`): `Captcha` (cache, GCRA limiter, clock, reverse-DNS
+  namespace, provider, `CaptchaPolicy`), `challenge` (image or widget), `verify_if_required` per
+  `CaptchaRequirement` (login, register, invitation accept, activation resend), `public_policy`
+  and `preview`, with `CaptchaError::{Required, Invalid, Expired, Unavailable, Clock}` and the
+  bounded `CaptchaTtl` (1–3600 s) and `CaptchaMaxAttempts` (1–10). A server challenge caches only
+  the normalized answer's SHA-256 hash, consumes the record atomically on the matching answer
+  (`take`: one of two racing correct answers is accepted), and spends one attempt from a
+  per-challenge GCRA bucket sized by the issuance-time TTL; a token provider returns a widget
+  presentation and verifies the token without touching the cache. Additive: no table, no hook or
+  mail-variant change.
+
 - **A passwordless account sets its first password (`aster_forge_auth`)** — an account an
   external provider created has no local password and starts `Password::None`. Setting a first
   password now goes through the one entry, `AccountFlows::change_password`, with

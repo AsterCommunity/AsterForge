@@ -148,6 +148,7 @@ Registered L0 same-layer edges to `logging` (#295 L2), one for each L0 crate tha
 | `aster_forge_observability` | HTTP observability endpoints | `metrics?` | — | `metrics` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | Cloud-files platform adapters of the core, with no domain semantics | `cloud_files_core` | — | — |
 | `aster_forge_external_auth` | External auth provider drivers: OIDC and OAuth2 protocol, the claims → profile mapping and its evidence (#230: protocol only) | `crypto?`, `http?`, `logging`, `tls`, `utils`, `validation?` | — | — |
+| `aster_forge_captcha` | Captcha provider drivers: the image renderer and Turnstile verification (#1007: protocol only; the kernel is `aster_forge_auth`'s `captcha` feature) | `config`, `http?`, `logging`, `macros`, `tls?`, `utils` | — | `config` |
 
 ### L2 domains
 
@@ -155,7 +156,7 @@ Registered L0 same-layer edges to `logging` (#295 L2), one for each L0 crate tha
 | --- | --- | --- | --- |
 | `aster_forge_audit` | Audit writing and export | `api?`, `crypto?`, `db?`, `db_migration?`, `runtime`, `utils?` | see [`aster_forge_audit`](/crates/aster_forge_audit/) |
 | `aster_forge_mail` | Mail sending, outbox dispatch | `crypto`, `db?`, `db_migration?`, `logging`, `runtime?`, `tasks?`, `tls`, `utils`, `validation` | see [`aster_forge_mail`](/crates/aster_forge_mail/) |
-| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153); the external sign-in kernel (#148, #230, feature `external`); the account kernel and flows (feature `accounts`, #692) | `audit?` (same layer), `cache?`, `crypto?`, `db?`, `db_migration?`, `external_auth?`, `logging?`, `mail?` (same layer), `validation?` | see [`aster_forge_auth`](/crates/aster_forge_auth/); domains: `com.astercosm.forge.auth.accounts`, `com.astercosm.forge.auth`, `com.astercosm.forge.auth.mfa`, `com.astercosm.forge.external_auth` |
+| `aster_forge_auth` | Sessions, JWT, passwords, login backoff, MFA; the contact-verification and account-recovery flow kernel (#153); the external sign-in kernel (#148, #230, feature `external`); the account kernel and flows (feature `accounts`, #692); the captcha kernel (feature `captcha`, #1007) | `audit?` (same layer), `cache?`, `captcha?`, `crypto?`, `db?`, `db_migration?`, `external_auth?`, `logging?`, `mail?` (same layer), `validation?` | see [`aster_forge_auth`](/crates/aster_forge_auth/); domains: `com.astercosm.forge.auth.accounts`, `com.astercosm.forge.auth`, `com.astercosm.forge.auth.mfa`, `com.astercosm.forge.external_auth` |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
 
 Registered L2 same-layer edges: `auth → mail` and `auth → audit` (feature `accounts`, `store` only, #230; `flows` was merged into `accounts` in #692): the account flows write the outbox row and the audit row with their `create_in` in the delivery transaction. Neither `mail` nor `audit` depends on an auth crate, so there is no cycle. Through `mail`, `auth` gets the `aster_forge_tls` crate but never selects a TLS backend (RFC 0003).

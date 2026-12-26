@@ -193,6 +193,7 @@ class TestRepositoryScript:
             "aster_forge_http",
             "aster_forge_crypto",
             "aster_forge_external_auth",
+            "aster_forge_captcha",
             "aster_forge_metrics",
             "aster_forge_db",
             "aster_forge_mail",

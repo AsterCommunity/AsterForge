@@ -89,6 +89,7 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 | [`aster_forge_cloud_files_linux`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_linux/) | Linux FUSE 层 |
 | [`aster_forge_cloud_files_macos_bridge`](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_macos_bridge/) | Apple File Provider 扩展的桥接契约 |
 | [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | 外部认证 provider 驱动：OIDC 与 OAuth2 协议、claims 到 profile 的映射及其证据；只做协议 |
+| [`aster_forge_captcha`](https://forge.docs.astercosm.com/crates/aster_forge_captcha/) | 验证码 provider 驱动：图片渲染（`captcha-rs`）与 Cloudflare Turnstile 校验；只做协议 |
 
 ### L2：领域
 

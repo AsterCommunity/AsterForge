@@ -33,6 +33,7 @@ aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `accounts` | 账号内核：账号表与 `AccountStore`、会话与登录（`sessions`、`sign_in`）、JWT（`tokens`）、本地密码入口与登录退避（`credentials`）、一次性验证 token 与冷却（`verification`）、账号流程（`flows`），以及锁序见证 | AsterYggdrasil 的面板和启动器；AsterDrive 接入时 |
 | `mfa`（含 `accounts`） | TOTP、恢复码、邮件验证码、第二因子尝试额度 | AsterDrive（自己的 TOTP）；AsterYggdrasil 不用，走 `NoSecondFactors` |
 | `external`（含 `accounts`） | 外部登录内核和它的表（`external`） | AsterYggdrasil（GitHub、Google、Microsoft、QQ）；AsterDrive 服务端构建 |
+| `captcha`（含 `accounts`） | CAPTCHA 内核（`captcha`）：策略、服务端挑战的缓存状态与尝试预算、widget token 提供方抽象、公开策略与预览。不建表、不依赖数据库；加性 feature，不改任何 hook 或邮件变体 | AsterYggdrasil（图片挑战；未来 Turnstile 等 token 提供方） |
 | `invitations`（含 `accounts`） | 邀请流程（#683）：`FlowMail::Invitation`、`AdminRequest::Invite`、`AdminAction::Invite` 和它们的审计；邀请表无论开不开都属于账号 domain（每个 domain 一份 schema） | AsterDrive、AsterYggdrasil（#828） |
 | `migrations` | 已启用能力的 Forge 迁移集合和账号导入（`accounts::import`） | 产品的迁移 crate，和服务端开同样的能力再加 `migrations`（AsterYggdrasil 的迁移 crate 开 `accounts`、`external`、`invitations`、`migrations`；不开 `external` 外部登录的表不会迁移）；服务端二进制不需要 |
 | `test-support`、`database-container-tests`、`login-backoff-redis-tests` | 只给测试：store 的测试读取、容器上的 PostgreSQL/MySQL 测试、Redis 上的退避测试 | Forge 和产品的测试（只放在 `[dev-dependencies]`） |
@@ -49,6 +50,7 @@ aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `credentials` | `password`（只有 `PasswordHashRuntime`）、`accounts` | `PasswordHashRuntime`、`LoginBackoff`、`CredentialVerifier` |
 | `tokens`、`accounts`、`sessions`、`sign_in`、`verification`、`flows` | `accounts` | JWT 验证；`AccountStore` 与账号模型、`migrations()`、`import`（`migrations`）；会话；登录；一次性验证 token 与冷却；账号流程 |
 | `mfa`、`external` | 同名 | 第二因子；外部登录 |
+| `captcha` | `captcha` | 策略、挑战签发/校验、尝试预算、token 提供方接入、公共策略、预览（#1007） |
 
 只需要 `password` 的消费者只编译哈希：
 
@@ -1664,6 +1666,26 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | live: Disabled | refused: MayNotSignIn |
 
 <!-- lifecycle-table:end -->
+
+## CAPTCHA（`captcha`，#1007）
+
+- **形态**：驱动在 L1 的 `aster_forge_captcha`（`ImageProvider`，`TurnstileProvider`），内核在这里。`Captcha::new(cache, limiter, clock, namespace, provider, policy)` 一次建好；`set_policy` 热更新策略（下一个请求生效，已签发挑战保留签发时的预算周期）。
+- **产品调用点**：路由入口在登录退避、凭证和事务之前调用 `Captcha::verify_if_required(requirement, CaptchaProof)`，不需要 captcha 的流程直接放行、不读缓存；`challenge()` 出题；`public_policy()` 投影给前端；管理端 `preview(&policy)` 用待保存配置渲染一张不入缓存的图。
+- **服务端挑战**：挑战记录在缓存键 `{namespace}:challenge:{id}` 下，只存答案规范化后的 `TokenHash`（SHA-256）、`expires_at`（Unix 秒）和签发时钉死的 `budget_period_secs`；答案规范化=trim、去空白、ASCII 大写。正确答案用 `take` 原子消费记录：两个并发的正确答案只有一个被接受，另一个得到 `Expired`（修复 Yggdrasil 先 get 后 delete 的竞态）。
+- **尝试预算**：每个挑战一个 GCRA 桶 `{namespace}:attempts:{id}`，周期=签发时 TTL、burst=当前策略的 `max_attempts`，`fallback` 由策略给出。`Allowed { remaining: 0 }` 删记录并答 `Invalid`；`Allowed { remaining > 0 }` 答 `Invalid`、记录保留；`Limited`/`Refused`/GCRA 错误当作耗尽、记录删除并答 `Expired`。TTL 改动不重新武装在途挑战的预算；收紧 `max_attempts` 对在途挑战立即生效。
+- **Token 提供方**：`challenge()` 只返回 `Widget { kind, site_key }`，不写缓存；`verify_if_required` 校验非空与 `MAX_CAPTCHA_TOKEN_BYTES`（2048）上限后调用 `TokenVerifier::verify(token, source)`：`Accepted` 通过，`Rejected` → `Invalid`，提供方错误 → `Unavailable`（不静默放行）。
+- **错误**：`CaptchaError::{Required, Invalid, Expired, Unavailable, Clock}`；产品把前三者映射为客户端错误，后两者映射为服务端错误。
+- **挑战生命周期**（`captcha::lifecycle::next`，纯函数，下表由测试生成，`ASTER_FORGE_UPDATE_CAPTCHA_TABLE=1` 重写）：
+
+<!-- captcha-table:start -->
+| State | Correct | Wrong (More) | Wrong (Last) | Wrong (Spent) |
+| --- | --- | --- | --- | --- |
+| Absent | → Absent; Expired | → Absent; Expired | → Absent; Expired | → Absent; Expired |
+| Open | → Absent; Accepted | → Open; Invalid | → Absent; Invalid | → Absent; Expired |
+| Elapsed | → Absent; Expired | → Absent; Expired | → Absent; Expired | → Absent; Expired |
+
+<!-- captcha-table:end -->
+
 
 ## 威胁模型
 

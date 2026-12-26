@@ -449,5 +449,59 @@ impl CountBounds for RecoveryCodeCountBounds {}
 #[cfg(feature = "mfa")]
 pub type RecoveryCodeCount = Bounded<RecoveryCodeCountBounds>;
 
+/// A CAPTCHA challenge's lifetime: 1 second to 1 hour.
+#[cfg(feature = "captcha")]
+#[derive(Debug)]
+pub enum CaptchaTtlBounds {}
+
+#[cfg(feature = "captcha")]
+impl Bounds for CaptchaTtlBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 3600;
+    const NAME: &'static str = "captcha lifetime (seconds)";
+}
+
+#[cfg(feature = "captcha")]
+impl DurationBounds for CaptchaTtlBounds {}
+
+/// A value of [`CaptchaTtlBounds`]. A constant out of range does not compile:
+///
+/// ```compile_fail,E0080
+/// const TOO_LARGE: aster_forge_auth::captcha::CaptchaTtl = aster_forge_auth::captcha::CaptchaTtl::secs::<3601>();
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TOO_SMALL: aster_forge_auth::captcha::CaptchaTtl = aster_forge_auth::captcha::CaptchaTtl::secs::<0>();
+/// ```
+#[cfg(feature = "captcha")]
+pub type CaptchaTtl = Bounded<CaptchaTtlBounds>;
+
+/// The answers one CAPTCHA challenge accepts: 1 to 10.
+#[cfg(feature = "captcha")]
+#[derive(Debug)]
+pub enum CaptchaMaxAttemptsBounds {}
+
+#[cfg(feature = "captcha")]
+impl Bounds for CaptchaMaxAttemptsBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 10;
+    const NAME: &'static str = "captcha answer attempts";
+}
+
+#[cfg(feature = "captcha")]
+impl CountBounds for CaptchaMaxAttemptsBounds {}
+
+/// A value of [`CaptchaMaxAttemptsBounds`]. A constant out of range does not compile:
+///
+/// ```compile_fail,E0080
+/// const TOO_LARGE: aster_forge_auth::captcha::CaptchaMaxAttempts = aster_forge_auth::captcha::CaptchaMaxAttempts::new::<11>();
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TOO_SMALL: aster_forge_auth::captcha::CaptchaMaxAttempts = aster_forge_auth::captcha::CaptchaMaxAttempts::new::<0>();
+/// ```
+#[cfg(feature = "captcha")]
+pub type CaptchaMaxAttempts = Bounded<CaptchaMaxAttemptsBounds>;
+
 #[cfg(test)]
 mod tests;

@@ -140,6 +140,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_observability` | HTTP 可观测端点 | `metrics?` | — | `metrics` |
 | `aster_forge_cloud_files_linux` / `_windows` / `_macos_bridge` | 云文件平台适配：只是 core 的平台适配，没有领域语义 | `cloud_files_core` | — | — |
 | `aster_forge_external_auth` | 外部认证 provider 驱动：OIDC、OAuth2 协议，声明到 profile 的映射和它的担保程度（#230：只做协议） | `crypto?`、`http?`、`logging`、`tls`、`utils`、`validation?` | — | — |
+| `aster_forge_captcha` | 验证码 provider 驱动：图片渲染与 Turnstile 校验（#1007：只做协议，内核在 `aster_forge_auth` 的 `captcha` feature） | `config`、`http?`、`logging`、`macros`、`tls?`、`utils` | — | `config` |
 
 ### L2 领域
 
@@ -147,7 +148,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | --- | --- | --- | --- |
 | `aster_forge_audit` | 审计写入、导出 | `api?`、`crypto?`、`db?`、`db_migration?`、`runtime`、`utils?` | 见 [`aster_forge_audit`](/crates/aster_forge_audit/) |
 | `aster_forge_mail` | 邮件发送、outbox 派发 | `crypto`、`db?`、`db_migration?`、`logging`、`runtime?`、`tasks?`、`tls`、`utils`、`validation` | 见 [`aster_forge_mail`](/crates/aster_forge_mail/) |
-| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153）；外部登录 kernel（#148、#230，feature `external`）；账号内核与流程（feature `accounts`，#692） | `audit?`（同层）、`cache?`、`crypto?`、`db?`、`db_migration?`、`external_auth?`、`logging?`、`mail?`（同层）、`validation?` | 见 [`aster_forge_auth`](/crates/aster_forge_auth/)；领域：`com.astercosm.forge.auth.accounts`、`com.astercosm.forge.auth`、`com.astercosm.forge.auth.mfa`、`com.astercosm.forge.external_auth` |
+| `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153）；外部登录 kernel（#148、#230，feature `external`）；账号内核与流程（feature `accounts`，#692）；验证码内核（feature `captcha`，#1007） | `audit?`（同层）、`cache?`、`captcha?`、`crypto?`、`db?`、`db_migration?`、`external_auth?`、`logging?`、`mail?`（同层）、`validation?` | 见 [`aster_forge_auth`](/crates/aster_forge_auth/)；领域：`com.astercosm.forge.auth.accounts`、`com.astercosm.forge.auth`、`com.astercosm.forge.auth.mfa`、`com.astercosm.forge.external_auth` |
 | `aster_forge_webdav` | WebDAV 协议引擎 | `utils`、`xml` | — |
 
 L2 已登记的同层依赖：`auth → mail`、`auth → audit`（feature `accounts`，只开 `store`，#230；`flows` 于 #692 并入 `accounts`）：账号流程在投递事务里用它们的 `create_in` 写发件箱行和审计行。`mail`、`audit` 不依赖任何 auth crate，不会成环。auth 通过 mail 只拿到 `aster_forge_tls` 这个 crate，从不经它选择 TLS 后端（RFC 0003）。
