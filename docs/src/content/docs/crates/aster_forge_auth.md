@@ -1675,6 +1675,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **尝试预算**：每个挑战一个 GCRA 桶 `{namespace}:attempts:{id}`，周期=签发时 TTL、burst=当前策略的 `max_attempts`，`fallback` 由策略给出。比较答案之前先扣一次尝试（正确和错误答案都扣）：预算用完（`Spent`）答 `Expired`，正确答案也不例外，但不删记录（拿到最后一个名额的并发请求仍可能用 `take` 消费它，稍后的尝试读到的都是耗尽的桶，同样答 `Expired`）；`Allowed { remaining: 0 }`（`Last`）对错误答案答 `Invalid`、记录保留，对正确答案接受并消费记录；`Allowed { remaining > 0 }`（`More`）对错误答案答 `Invalid`、记录保留，对正确答案接受并消费记录。`Limited`/`Refused`/GCRA 错误当作耗尽。TTL 改动不重新武装在途挑战的预算；收紧 `max_attempts` 对在途挑战立即生效。`take` 之后再读一次时钟，超过 `expires_at` 的消费答 `Expired`。
 - **Token 提供方**：`challenge()` 只返回 `Widget { kind, site_key }`，不写缓存；`verify_if_required` 校验非空与 `MAX_CAPTCHA_TOKEN_BYTES`（2048）上限后调用 `TokenVerifier::verify(token, source)`：`Accepted` 通过，`Rejected` → `Invalid`，提供方错误 → `Unavailable`（不静默放行）。Turnstile 的 `error-codes` 里 `internal-error`、`invalid-input-secret`、`missing-input-secret`、`bad-request`、`sitekey-secret-mismatch` 或未知码归为提供方错误（`CaptchaProviderError::ProviderRefused`），只有 `invalid-input-response`/`missing-input-response`/`timeout-or-duplicate` 才是用户 token 的 `Rejected`。
 - **错误**：`CaptchaError::{Required, Invalid, Expired, Unavailable, Clock}`；产品把前三者映射为客户端错误，后两者映射为服务端错误。
+- **测试**：后端无关的场景在 `tests/captcha_support/contract.rs`，内存缓存（`captcha` 集）与真实 Redis（`captcha-redis` 集，需 Docker）各跑一遍；内存特有的包装（计数缓存、读屏障交错、推进时钟的缓存）在 `tests/captcha.rs`。
 - **挑战生命周期**（`captcha::lifecycle::next`，纯函数，下表由测试生成，`ASTER_FORGE_UPDATE_CAPTCHA_TABLE=1` 重写）：
 
 <!-- captcha-table:start -->

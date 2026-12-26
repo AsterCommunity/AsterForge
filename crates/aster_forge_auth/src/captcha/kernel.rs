@@ -376,6 +376,34 @@ impl Captcha {
         policy: &CaptchaPolicy,
         proof: Option<CaptchaProof<'_>>,
     ) -> Result<(), CaptchaError> {
+        // A directly constructed proof may carry blank fields: treat them as absent, so every
+        // blank input answers Required before touching the cache, the budget or a verifier.
+        let proof = match proof {
+            Some(CaptchaProof::Challenge {
+                challenge_id,
+                answer,
+            }) => {
+                let challenge_id = challenge_id.trim();
+                let answer = answer.trim();
+                if challenge_id.is_empty() || answer.is_empty() {
+                    None
+                } else {
+                    Some(CaptchaProof::Challenge {
+                        challenge_id,
+                        answer,
+                    })
+                }
+            }
+            Some(CaptchaProof::Token { token, source }) => {
+                let token = token.trim();
+                if token.is_empty() {
+                    None
+                } else {
+                    Some(CaptchaProof::Token { token, source })
+                }
+            }
+            None => None,
+        };
         match (&self.provider, proof) {
             (
                 CaptchaProvider::Image(_),

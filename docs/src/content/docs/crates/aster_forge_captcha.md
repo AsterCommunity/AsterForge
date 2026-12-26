@@ -51,5 +51,6 @@ crate 不选择 TLS 后端：`turnstile` 在构造时调用 `aster_forge_http::r
 
 - `image`：JPEG data URI、请求的长度与共享字符集、每档预设与长度都能渲染、`Debug` 隐藏答案。
 - `turnstile`：固定 TLS mock 上的接受、拒绝、非 2xx、非法 JSON、超长回复、传输失败；请求表单的
-  `secret`/`response`/`remoteip` 字段；配置校验；`Debug` 隐藏 secret。
+  `secret`/`response`/`remoteip` 字段；`error-codes` 提供方侧失败归为 `ProviderRefused`；键值校验
+  （空、内部空白、首尾空白）；`Debug` 隐藏 secret。
 - `uv run scripts/ci/crate-test-plan.py --run aster_forge_captcha`；feature 消费方的隔离由 `scripts/test-http-crypto-features.py` 检查。

@@ -65,7 +65,8 @@ impl fmt::Debug for TurnstileProvider {
 
 impl TurnstileProvider {
     /// A verifier for `config`: both keys must be non-empty and contain no whitespace, and the
-    /// default client requires a TLS backend in `aster_forge_http`.
+    /// build must have a TLS backend in `aster_forge_http` (the endpoint is fixed `https://`,
+    /// injected client or not).
     ///
     /// # Errors
     ///
@@ -75,11 +76,13 @@ impl TurnstileProvider {
     pub fn new(config: TurnstileConfig) -> Result<Self> {
         let site_key = validate_key(&config.site_key, "site_key")?;
         let secret_key = validate_key(&config.secret_key, "secret_key")?;
+        // The endpoint is fixed `https://`: without a TLS backend the provider cannot work,
+        // whether the client is injected or built here.
+        aster_forge_http::require_tls("a Turnstile verification endpoint")
+            .map_err(CaptchaProviderError::Tls)?;
         let http_client = if let Some(client) = config.http_client {
             client
         } else {
-            aster_forge_http::require_tls("a Turnstile verification endpoint")
-                .map_err(CaptchaProviderError::Tls)?;
             HttpClient::builder()
                 .timeout(VERIFY_TIMEOUT)
                 .user_agent(USER_AGENT)

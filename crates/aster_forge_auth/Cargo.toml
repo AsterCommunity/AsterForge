@@ -103,6 +103,17 @@ services = ["redis"]
 toolchain = "msrv"
 checks = ["test"]
 
+# The captcha kernel's backend contract on a real Redis (requires Docker): the same scenarios
+# the memory set runs (`tests/captcha_support/contract.rs`), including the atomic take and the
+# GCRA attempt budget on the shared store.
+[[package.metadata.aster-forge.test]]
+name = "captcha-redis"
+features = ["captcha", "login-backoff-redis-tests", "test-support"]
+tests = ["captcha_redis"]
+services = ["redis"]
+toolchain = "msrv"
+checks = ["test"]
+
 # The account, MFA, verification token and cooldown tables, the schema snapshots, the account
 # import, the flows and external sign-in on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
@@ -224,7 +235,8 @@ migrations = [
 # in `[dependencies]`: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
 test-support = ["accounts", "aster_forge_db/test-support"]
-# Test-only: runs the login backoff against a real Redis container (needs Docker).
+# Test-only: runs the login backoff and the captcha kernel against a real Redis container (needs
+# Docker).
 login-backoff-redis-tests = ["accounts", "aster_forge_cache/redis"]
 # Test-only: the account, MFA, verification token and cooldown tables, the flows, external
 # sign-in and the account import on PostgreSQL and MySQL containers (needs Docker).
@@ -361,6 +373,11 @@ required-features = ["login-backoff-redis-tests"]
 name = "captcha"
 path = "tests/captcha.rs"
 required-features = ["captcha"]
+
+[[test]]
+name = "captcha_redis"
+path = "tests/captcha_redis.rs"
+required-features = ["captcha", "login-backoff-redis-tests"]
 
 [lints]
 workspace = true
