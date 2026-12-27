@@ -13,10 +13,7 @@ use crate::{
     ports::backend::{
         DavFileSystem, DavLock, DavLockRefusal, DavLockScope, DavLockSystem, DavRequestResource,
     },
-    wire::headers::{
-        DavIfEvaluationError, DavTreeDepth, IfHeader, IfStateCondition,
-        enforce_if_header_with_backends,
-    },
+    wire::headers::{DavIfEvaluationError, DavTreeDepth, enforce_if_header_with_backends},
 };
 
 /// Opaque, stable identity of one principal.
@@ -279,7 +276,7 @@ impl DavBlockingLock {
     /// client for the token (`DAV:lock-token-submitted`) would mislead it.
     #[must_use]
     pub fn refusal(&self, lock_root: &DavPath, checked: &DavPath) -> DavLockRefusal {
-        let (lock_root, checked) = (lock_root.clone(), checked.clone());
+        let (lock_root, checked) = (lock_root.clone(), Some(checked.clone()));
         if self.submitted {
             DavLockRefusal::NotUsable { lock_root, checked }
         } else {
@@ -323,11 +320,10 @@ where
     enforce_if_header_with_backends(filesystem, lock_system, request, prefix).await?;
     Ok(DavMutationCredentials::with_tokens(
         principal,
-        request
-            .head()
-            .if_header
-            .as_ref()
-            .map_or_else(Vec::new, submitted_lock_tokens),
+        request.head().if_header.as_ref().map_or_else(
+            Vec::new,
+            crate::wire::headers::IfHeader::submitted_lock_tokens,
+        ),
     ))
 }
 
@@ -347,38 +343,9 @@ pub(crate) fn submitted_credentials(
 ) -> DavMutationCredentials {
     DavMutationCredentials::with_tokens(
         principal,
-        head.if_header
-            .as_ref()
-            .map_or_else(Vec::new, submitted_lock_tokens),
+        head.if_header.as_ref().map_or_else(
+            Vec::new,
+            crate::wire::headers::IfHeader::submitted_lock_tokens,
+        ),
     )
-}
-
-/// Returns every lock token in an `If` header, once each.
-///
-/// RFC 4918 §10.4.1: "the mere fact that a state token appears in an If header means that it has
-/// been 'submitted' with the request", "independently of whether or not the condition it expressed
-/// was found to be true". §7.5.2: "for the purpose of submitting the lock token, the actual form
-/// doesn't matter; what's relevant is that the lock token appears in the If header, and that the If
-/// header itself evaluates to true". So neither a resource tag nor `Not` matters here. Lock tokens
-/// never use the `DAV:` scheme (§10.4.8), which leaves out `DAV:no-lock`.
-pub(crate) fn submitted_lock_tokens(if_header: &IfHeader) -> Vec<String> {
-    let mut tokens = if_header
-        .groups
-        .iter()
-        .flat_map(|group| &group.lists)
-        .flat_map(|list| &list.conditions)
-        .filter_map(|condition| match condition {
-            IfStateCondition::Token { value, .. } => Some(value),
-            IfStateCondition::Etag { .. } => None,
-        })
-        .filter(|token| {
-            !token
-                .get(..4)
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("DAV:"))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    tokens.sort();
-    tokens.dedup();
-    tokens
 }

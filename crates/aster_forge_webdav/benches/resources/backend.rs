@@ -252,6 +252,11 @@ impl DavRandomWriteHandle for CountingWrite {
 impl DavWriteSystem for Sink {
     type Handle = CountingWrite;
     type RangeHandle = CountingWrite;
+    type Version = Meta;
+
+    fn version<'a>(&'a self, metadata: &'a Meta) -> Option<&'a Meta> {
+        Some(metadata)
+    }
 
     fn open_write<'a>(
         &'a self,

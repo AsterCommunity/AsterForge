@@ -13,9 +13,7 @@ use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
 
 use crate::methods::resource::{DavParent, is_inside, resolve_parent};
-use crate::ports::credential::{
-    is_expired, resolve_mutation_credentials, submitted_credentials, submitted_lock_tokens,
-};
+use crate::ports::credential::{is_expired, resolve_mutation_credentials, submitted_credentials};
 use crate::wire::headers::{DavIfEvaluationError, DavProtocolErrorKind};
 use crate::wire::multistatus::{DavMultiStatusLimits, dav_multistatus_bytes};
 use crate::wire::response::{
@@ -298,10 +296,10 @@ fn plan_lock_request<T: DavTarget>(
     let head = request.head();
     let timeout = parse_lock_timeout(head.method_headers(), maximum_timeout)?;
     if body.is_empty() {
-        let tokens = head
-            .if_header
-            .as_ref()
-            .map_or_else(Vec::new, submitted_lock_tokens);
+        let tokens = head.if_header.as_ref().map_or_else(
+            Vec::new,
+            crate::wire::headers::IfHeader::submitted_lock_tokens,
+        );
         #[expect(
             clippy::map_err_ignore,
             reason = "the error hands back the submitted tokens, and the 400 says only that there \

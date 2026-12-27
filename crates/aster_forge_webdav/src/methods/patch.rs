@@ -21,8 +21,8 @@ use crate::methods::deltav::{plan_versioning_method, versioning_precondition_res
 use crate::methods::lock::{enforce_unlocked, write_error_response};
 use crate::methods::put::{DavRangeStart, WriteCondition, write_condition, write_range};
 use crate::ports::backend::{
-    DavBackendErrorKind, DavLockSystem, DavMetaData, DavRequestResource, DavWriteMode,
-    DavWriteOptions, DavWriteSystem,
+    DavBackendErrorKind, DavLockSystem, DavMetaData, DavRequestResource, DavWriteError,
+    DavWriteMode, DavWriteOptions, DavWriteSystem,
 };
 use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials, submitted_credentials};
 use crate::wire::headers::{DavProtocolError, DavTreeDepth};
@@ -165,7 +165,10 @@ where
         Err(error) => return conditional_plan_error_response(&error),
     }
     let mode = match write_condition(headers, head.if_header.as_ref(), Existence::Exists) {
-        WriteCondition::ReplaceUnchanged => DavWriteMode::ReplaceUnchanged(&metadata),
+        WriteCondition::ReplaceUnchanged => match filesystem.version(&metadata) {
+            Some(version) => DavWriteMode::ReplaceUnchanged(version),
+            None => return write_error_response(prefix, &DavWriteError::PreconditionFailed),
+        },
         WriteCondition::CreateOrReplace
         | WriteCondition::CreateOnly
         | WriteCondition::ReplaceOnly => DavWriteMode::ReplaceOnly,

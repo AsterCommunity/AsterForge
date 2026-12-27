@@ -108,6 +108,7 @@ struct Meta {
     len: u64,
     content_type: Option<String>,
     etag: Option<String>,
+    etag_weak: bool,
     created: Option<SystemTime>,
     modified: Option<SystemTime>,
 }
@@ -126,9 +127,13 @@ impl DavMetaData for Meta {
     }
 
     fn etag(&self) -> Option<DavEntityTag> {
-        self.etag
-            .clone()
-            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
+        self.etag.clone().map(|etag| {
+            if self.etag_weak {
+                DavEntityTag::weak(etag).expect("entity tag")
+            } else {
+                DavEntityTag::new(etag).expect("entity tag")
+            }
+        })
     }
 
     fn content_type(&self) -> Option<&str> {
@@ -163,6 +168,7 @@ impl Default for Values {
                 content_type: Some("httpd/unix-directory".to_owned()),
                 // The bare opaque value; Forge adds the quotes (RFC 9110 §8.8.3).
                 etag: Some("collection-v1".to_owned()),
+                etag_weak: false,
                 created: Some(UNIX_EPOCH + Duration::from_secs(784_111_777)),
                 modified: Some(UNIX_EPOCH + Duration::from_secs(784_111_777)),
             },

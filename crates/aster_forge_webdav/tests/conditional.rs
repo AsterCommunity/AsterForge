@@ -40,6 +40,11 @@ fn tag(value: &'static str) -> &'static DavEntityTag {
     Box::leak(Box::new(DavEntityTag::new(value).expect("entity tag")))
 }
 
+/// A weak entity tag for the whole test: the conditional plans borrow it.
+fn weak_tag(value: &'static str) -> &'static DavEntityTag {
+    Box::leak(Box::new(DavEntityTag::weak(value).expect("entity tag")))
+}
+
 fn mapped(etag: Option<&'static str>) -> DavConditionalResource<'static> {
     DavConditionalResource {
         existence: Existence::Exists,
@@ -410,11 +415,11 @@ fn http_dates_compare_at_one_second_resolution_and_validate_metadata_only_when_n
     ));
 }
 
-/// One entity-tag shape: the bare opaque value of a strong tag (RFC 9110 §8.8.3 `etagc`). A
-/// quoted or weak tag, or one with a character a header cannot carry, is refused where the
-/// backend makes it, so no response can carry a different rendering.
+/// One entity-tag shape: the opaque value without quotes or a weakness indicator (RFC 9110
+/// §8.8.3 `etagc`). A quoted or already-prefixed tag, or one with a character a header cannot
+/// carry, is refused where the backend makes it, so no response can carry a different rendering.
 #[test]
-fn entity_tags_take_the_bare_strong_shape_only() {
+fn entity_tags_take_the_bare_opaque_shape_only() {
     for refused in [
         "\"v1\"",
         "W/\"v1\"",
@@ -423,12 +428,75 @@ fn entity_tags_take_the_bare_strong_shape_only() {
         "caf\u{e9}",
     ] {
         assert!(DavEntityTag::new(refused).is_err(), "{refused:?}");
+        assert!(DavEntityTag::weak(refused).is_err(), "{refused:?}");
     }
     let plan = plan_http_conditionals(DavMethod::Get, &HeaderMap::new(), mapped(Some("v1")))
         .expect("conditional plan");
     let mut response_headers = HeaderMap::new();
     plan.apply_response_headers(StatusCode::OK, &mut response_headers);
     assert_eq!(response_headers.get(ETAG).expect("ETag"), "\"v1\"");
+
+    let weak = DavEntityTag::weak("v1").expect("weak entity tag");
+    assert!(weak.is_weak());
+    assert_eq!(weak.as_str(), "v1");
+    assert_eq!(weak.quoted(), "W/\"v1\"");
+}
+
+/// RFC 9110 §8.8.3: a validator that does not meet the strong-validator rule is marked weak and
+/// renders `W/"…"`; it satisfies `If-None-Match` (weak comparison) but never `If-Match` (strong).
+#[test]
+fn weak_entity_tags_render_weak_and_compare_through_the_right_function() {
+    let resource = DavConditionalResource {
+        existence: Existence::Exists,
+        etag: Some(weak_tag("v1")),
+        last_modified: Some(modified()),
+    };
+    let if_match = plan_http_conditionals(DavMethod::Put, &headers(IF_MATCH, "\"v1\""), resource)
+        .expect("If-Match against a weak current tag");
+    assert_eq!(if_match.outcome, DavConditionalOutcome::PreconditionFailed);
+    let weak_candidate =
+        plan_http_conditionals(DavMethod::Put, &headers(IF_MATCH, "W/\"v1\""), resource)
+            .expect("If-Match with a weak candidate");
+    assert_eq!(
+        weak_candidate.outcome,
+        DavConditionalOutcome::PreconditionFailed
+    );
+
+    let if_none_match =
+        plan_http_conditionals(DavMethod::Get, &headers(IF_NONE_MATCH, "\"v1\""), resource)
+            .expect("If-None-Match against a weak current tag");
+    assert_eq!(if_none_match.outcome, DavConditionalOutcome::NotModified);
+    let mut response_headers = HeaderMap::new();
+    if_none_match.apply_response_headers(StatusCode::NOT_MODIFIED, &mut response_headers);
+    assert_eq!(response_headers.get(ETAG).expect("ETag"), "W/\"v1\"");
+}
+
+/// RFC 4918 §10.4.4 lets `If` compare entity tags weakly; a weak current tag matches the same
+/// opaque value with or without the weakness prefix.
+#[test]
+fn webdav_if_weakly_matches_a_weak_current_entity_tag() {
+    let resolver = FixedResolver(DavIfResourceState {
+        etag: Some(DavEntityTag::weak("v1").expect("weak entity tag")),
+        lock_tokens: Vec::new(),
+    });
+    for condition in [r#"(["v1"])"#, r#"([W/"v1"])"#] {
+        let if_header = aster_forge_webdav::wire::headers::parse_if_header(&headers(
+            HeaderName::from_static("if"),
+            condition,
+        ))
+        .expect("If grammar")
+        .expect("If header");
+        let plan = plan_request(
+            &resolver,
+            &target("/file.txt"),
+            Some(&if_header),
+            DavMethod::Get,
+            &HeaderMap::new(),
+            mapped(Some("v1")),
+        )
+        .expect("a weak current tag matches by weak comparison");
+        assert_eq!(plan.outcome, DavConditionalOutcome::Proceed);
+    }
 }
 
 #[test]

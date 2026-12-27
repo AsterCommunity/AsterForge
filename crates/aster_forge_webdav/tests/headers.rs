@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use aster_forge_webdav::{
     methods::lock::{lock, unlock},
-    ports::backend::{DavRequestResource, DavResolve},
+    ports::backend::{DavEntityTag, DavMetaData, DavRequestResource, DavResolve},
     ports::credential::{DavPrincipal, DavPrincipalId},
     wire::headers::{
-        DavOverwrite, DavPropfindDepthPolicy, DavProtocolError, DavProtocolErrorKind, Depth,
-        destination_relative_path, parse_copy_depth, parse_delete_depth, parse_if_header,
-        parse_move_depth, parse_overwrite, parse_propfind_depth,
+        DavIfEvaluationError, DavOverwrite, DavPropfindDepthPolicy, DavProtocolError,
+        DavProtocolErrorKind, Depth, destination_relative_path,
+        enforce_if_header_with_representation, parse_copy_depth, parse_delete_depth,
+        parse_if_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
     },
     wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
     wire::response::{DavResponse, DavResponseBody},
@@ -435,4 +436,101 @@ fn single_and_absent_method_headers_keep_their_semantics() {
     let response = send_unlock(&missing, &HeaderMap::new());
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert!(body_text(&response).contains("Missing Lock-Token header"));
+}
+
+#[test]
+fn submitted_lock_tokens_are_the_sorted_unique_non_dav_lock_tokens() {
+    let if_header = parse_if_header(&header_map(&[(
+        "If",
+        r#"(<urn:uuid:z> Not <urn:uuid:a>) (["etag"] <urn:uuid:z>) (Not <DAV:no-lock>)"#,
+    )]))
+    .expect("If grammar")
+    .expect("If header");
+    assert_eq!(
+        if_header.submitted_lock_tokens(),
+        vec!["urn:uuid:a".to_owned(), "urn:uuid:z".to_owned()]
+    );
+
+    let no_lock = parse_if_header(&header_map(&[("If", "(<urn:uuid:only>)")]))
+        .expect("If grammar")
+        .expect("If header");
+    assert_eq!(
+        no_lock.submitted_lock_tokens(),
+        vec!["urn:uuid:only".to_owned()]
+    );
+}
+
+/// The representation GET/HEAD selected supplies the request target's entity tag: a weak tag of
+/// the representation matches through the weak comparison, while the stored metadata's tag does
+/// not decide the request target.
+struct FixedRepresentation(DavEntityTag);
+
+impl DavMetaData for FixedRepresentation {
+    fn content_length(&self) -> u64 {
+        0
+    }
+
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        None
+    }
+
+    fn is_dir(&self) -> bool {
+        false
+    }
+
+    fn etag(&self) -> Option<DavEntityTag> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn enforce_if_header_with_representation_uses_the_selected_representations_entity_tag() {
+    let memory = Memory::new(&[], &["/current.txt"]);
+    let head_for = |if_value: &str| {
+        let uri: Uri = format!("{PREFIX}/current.txt")
+            .parse()
+            .expect("request URI");
+        let origin = origin();
+        let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
+        let map = header_map(&[("If", if_value)]);
+        DavRequestHead::parse_known_method(
+            DavMethod::Get,
+            &target,
+            &map,
+            DavPropfindDepthPolicy::AllowInfinity,
+        )
+        .expect("GET head")
+    };
+    let representation =
+        FixedRepresentation(DavEntityTag::weak("representation-v1").expect("entity tag"));
+    for (if_value, expected_ok) in [
+        (r#"(["representation-v1"])"#, true),
+        (r#"([W/"representation-v1"])"#, true),
+        (r#"(["v1"])"#, false),
+    ] {
+        let head = head_for(if_value);
+        let result = block_on(async {
+            let target = memory.resolve(head.target()).await.expect("resolve");
+            let request = DavRequestResource::bind(&head, target).expect("the request's own path");
+            enforce_if_header_with_representation(
+                &memory,
+                &memory,
+                &request,
+                &representation,
+                PREFIX,
+            )
+            .await
+        });
+        match (result, expected_ok) {
+            (Ok(()), true) => {}
+            (Err(DavIfEvaluationError::Protocol(error)), false) => {
+                assert_eq!(
+                    error.kind(),
+                    DavProtocolErrorKind::PreconditionFailed,
+                    "{if_value}"
+                );
+            }
+            (other, _) => panic!("{if_value}: {other:?}"),
+        }
+    }
 }

@@ -229,19 +229,28 @@ fn lock_side(
     refusal: &DavLockRefusal,
     source: &DavPath,
 ) -> DavMutationTargetRole {
-    let checked = refusal.checked().segments().collect::<Vec<_>>();
-    let source = source.segments().collect::<Vec<_>>();
-    // The source side of a MOVE is the source and its parent, which loses a member (RFC 4918
-    // §7.4). A rename within one collection checks that parent for both sides; it is the source's.
-    let source_side = checked == source
-        || source
-            .split_last()
-            .is_some_and(|(_, parent)| parent == checked.as_slice());
     match operation {
         DavMutationOperation::Delete => DavMutationTargetRole::Source,
-        DavMutationOperation::Move if source_side => DavMutationTargetRole::Source,
-        DavMutationOperation::Copy | DavMutationOperation::Move => {
-            DavMutationTargetRole::Destination
+        DavMutationOperation::Copy => DavMutationTargetRole::Destination,
+        DavMutationOperation::Move => {
+            let Some(checked) = refusal.checked() else {
+                // No path: the destination is the side a backend error without one is reported under.
+                return DavMutationTargetRole::Destination;
+            };
+            let checked = checked.segments().collect::<Vec<_>>();
+            let source = source.segments().collect::<Vec<_>>();
+            // The source side of a MOVE is the source and its parent, which loses a member
+            // (RFC 4918 §7.4). A rename within one collection checks that parent for both sides;
+            // it is the source's.
+            let source_side = checked == source
+                || source
+                    .split_last()
+                    .is_some_and(|(_, parent)| parent == checked.as_slice());
+            if source_side {
+                DavMutationTargetRole::Source
+            } else {
+                DavMutationTargetRole::Destination
+            }
         }
     }
 }

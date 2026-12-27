@@ -277,12 +277,12 @@ let prepared = aster_forge_webdav::transport::axum::prepare_request_body(
 
 - `DavRepresentation` 是一个已选定的版本：实现 `DavMetaData`，并用 `open(range)` 打开这个版本的全部内容或一段 range。`open` 不接收路径，所以响应的 ETag、`Content-Range` 和实际字节总是来自同一版本（RFC 9110 §8.8.1、§15.3.7），multipart 的每一段也是如此。每次打开返回 `DavOpenedDownload`，同时携带 stream 与精确 `expected_length`。
 - `DavWriteSystem` 打开 `DavWriteHandle`。普通 writer 只接收顺序 `Bytes` chunk，并通过 `finish` 提交或通过 `abort` 清理；它不包含 read、seek 或虚假的随机写能力。顺序写总是替换整个表示。
-- PUT 由 `methods::put::put` 执行，它从计划得到 `DavWriteMode`，传给 `DavWriteSystem::open_write(target, mode, options)`：`CreateOrReplace`（普通 PUT）、`CreateOnly`（`If-None-Match: *`，已存在时失败）、`ReplaceOnly`（任何形式的 `If-Match`，包括 entity tag；目标不存在时失败）。mode 不允许这次写入时，backend 返回 `DavWriteError::PreconditionFailed`，`write_error_response` 回答 412。条件头求值之后目标仍可能出现或消失（例如中间有一个 DELETE 提交），所以 backend 在提交写入的事务里（`finish`）再判断一次（RFC 9110 §9.3.4、§13.1.1、§13.1.2）。部分更新经 `DavWriteSystem::open_range_write` 只修改已有的表示，从不新建；目标不存在时回 409。
+- PUT 由 `methods::put::put` 执行，它从计划得到 `DavWriteMode`，传给 `DavWriteSystem::open_write(target, mode, options)`：`CreateOrReplace`（普通 PUT）、`CreateOnly`（`If-None-Match: *`，已存在时失败）、`ReplaceOnly`（任何形式的 `If-Match`，包括 entity tag；目标不存在时失败）、`ReplaceUnchanged(&version)`（有前置条件：Forge 对读到的 metadata 求值后，经 `DavWriteSystem::version(&metadata)` 取 backend 自己的版本标识，提交时仍是当前版本才写）。mode 不允许这次写入时，backend 返回 `DavWriteError::PreconditionFailed`，`write_error_response` 回答 412。条件头求值之后目标仍可能出现或消失（例如中间有一个 DELETE 提交），所以 backend 在提交写入的事务里（`finish`）再判断一次（RFC 9110 §9.3.4、§13.1.1、§13.1.2）；`CreateOrReplace` 因此要求 backend 在事务内按名字解析目标，在那里决定新建（查父集合的锁）还是替换（查资源的锁）。部分更新经 `DavWriteSystem::open_range_write` 只修改已有的表示，从不新建；目标不存在时回 409。
 - range write 是 `DavWriteSystem` 的一部分（`type RangeHandle`、`open_range_write`），不支持部分更新的 backend 写 `type RangeHandle = DavNoRangeWrite;`。`DavRandomWriteHandle::write_at` 显式接收 offset，不把远端对象存储伪装成本地 seekable file；越过末尾时空隙读作零字节。
 
 这三组新 port 使用 associated metadata/handle 和 `impl Future` 静态分发。Forge 不要求为 open、每个写入 chunk、finish 或 abort 分配 boxed future/handle；产品只有在自身需要运行时异构 backend 时才在自己的 adapter 边界做 type erasure。下载 body 最终保留一次现有 stream type erasure，用于把异构 storage stream 放入 transport-neutral response。
 
-GET/HEAD handler 先把请求路径解析一次，把得到的 representation 交给 `plan_download_response`。返回的 plan 持有这个 representation，只能通过 `plan.download.open()` 打开，所以响应头（包括 `Content-Type`）和字节不可能来自两次解析。Forge 会选择 full/range open，并核对 backend 声明的长度与协议 plan；HEAD、304、412 和 416 的 empty body 不会打开 storage stream。
+GET/HEAD handler 先把请求路径解析一次，把得到的 representation 交给 `plan_download_response`。返回的 plan 持有这个 representation，只能通过 `plan.download.open()` 打开，所以响应头（包括 `Content-Type`）和字节不可能来自两次解析。Forge 会选择 full/range open，并核对 backend 声明的长度与协议 plan；HEAD、304、412 和 416 的 empty body 不会打开 storage stream。`If` header 用 `enforce_if_header_with_representation(&filesystem, &locks, &resource, &representation, prefix)` 求值：请求目标的条件按这份 representation 的 entity tag 比较，而不是再读一次 metadata（RFC 9110 §8.8.1、RFC 4918 §10.4.3）；标签指向的其他资源仍读 `filesystem.metadata`。
 
 下载响应带 `Content-Encoding: identity`。RFC 9110 §8.4 说这个名字留给 `Accept-Encoding`，不应写在这里；保留它是因为 actix-web 的 `Compress` 和 tower-http 的 `CompressionLayer` 在默认设置下只认已有的 `Content-Encoding`，都不看 `Cache-Control: no-transform`。被压缩的响应会带着原字节的强 ETag，之后的 `Range` 请求也会指向客户端没收到过的字节。
 
@@ -355,14 +355,14 @@ streams 会随 transport stream 一起释放。
   `DavBackendError`（按 `DavBackendErrorKind` 分类），没有第二套文件系统错误。
 - 请求自己的资源是 `DavRequestResource<'h, T>`，只能由 `DavRequestResource::resolve` 从解析好的 `DavRequestHead` 构造，
   并持有这个 head。`DavRequestHead` 和 `DavRequestTarget` 的路径字段是私有的（读用 `target()`），只来自对请求的解析，
-  所以不能为别的路径造一个 head。`enforce_if_header`、`enforce_if_header_with_backends`、`plan_conditionals*` 和
+  所以不能为别的路径造一个 head。`enforce_if_header`、`enforce_if_header_with_backends`、`enforce_if_header_with_representation`、`plan_conditionals*` 和
   `resolve_mutation_credentials` 只收这个资源，`If` header、origin 和 method 都从它的 head 读，资源和 header 不会来自两个请求；
   目的地、父级或 `If` 标签资源都是普通的 `T`，传不进去。
 - mount 内每个路径都能解析。不存在的路径，**包括祖先集合不存在的路径**，解析为未映射的 target，它的 `metadata` 是
   `DavBackendErrorKind::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
   （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 的错误是 `DavResolveError`
   （`Forbidden`、`InvalidInput`、`Internal`），没有 “not found”，返回它的 adapter 编译不过。
-- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_range_write`）收同一个 target，在自己的事务里按路径重新解析并复核。`DavWriteMode` 是前置条件求值时的状态：`ReplaceUnchanged(&metadata)` 带着 Forge 读到并求值的元数据，backend 只在它仍是当前表示时提交，否则 `PreconditionFailed`（412，RFC 9110 §13.1.1），所以求值和提交之间插进来的写入不会被覆盖。
+- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_range_write`）收同一个 target，在自己的事务里按路径重新解析并复核。`DavWriteMode` 是前置条件求值时的状态：`ReplaceUnchanged(&version)` 的 `version` 是 `DavWriteSystem::version(&metadata)` 给出的 backend 自己的版本标识（`type Version` 由 backend 选，例如实体版本或行版本快照），`DavMetaData` 不必携带或暴露产品行；backend 只在它仍是当前表示时提交，否则 `PreconditionFailed`（412，RFC 9110 §13.1.1），所以求值和提交之间插进来的写入不会被覆盖。`version()` 返回 `None`（metadata 不能给出可比较的版本）时，带前置条件的写入回 412，不会无绑定地写。
 - 请求的路径在 head 之前就有（`DavRequestTarget::target()`）。产品在这里解析一次，能力快照用它，解析出 head 后用 `DavRequestResource::bind(&head, target)` 绑定；路径不一致返回 `DavTargetMismatch`。
 - LOCK 总是锁请求自己的资源：只有 `methods::lock::lock` 构造 `DavLockAcquireRequest`，`DavLockSystem::lock` 通过
   `request.target()` 拿到请求的同一个解析结果。backend 在事务前从它判断资源是否存在、lock-null 资源建在哪里，不再解析路径；
@@ -465,7 +465,7 @@ aster_forge_webdav::methods::lock::enforce_parent_unlocked(&locks, &source_paren
 
 transport 用 `transport::actix::body_stream(&mut payload)` 或 `transport::axum::body_stream(body)` 把请求内容交给 `put`。
 
-COPY/MOVE 的某一步被锁拒绝时，端口只返回 `DavMutationStepError::Locked(refusal)`；`refusal.checked()` 是被拒绝的那次检查的资源，Forge 据此判断是哪一侧（§9.8.5、§9.9.4）：COPY 总是目标侧；MOVE 中检查的是源或源的父集合（§7.4）时是源侧，其余是目标侧。共享锁可能在源侧被自己的锁放行、在目标侧拒绝，这时报在目标 URL 下。
+COPY/MOVE 的某一步被锁拒绝时，端口只返回 `DavMutationStepError::Locked(refusal)`；`refusal.checked()` 是被拒绝的那次检查的资源，Forge 据此判断是哪一侧（§9.8.5、§9.9.4）：COPY 总是目标侧；MOVE 中检查的是源或源的父集合（§7.4）时是源侧，其余是目标侧。共享锁可能在源侧被自己的锁放行、在目标侧拒绝，这时报在目标 URL 下。产品 store 的锁错误常常不带路径：`checked` 是 `Option<DavPath>`，不知道时填 `None`，不要伪造路径；对 MOVE 该拒绝报在目标侧（COPY 总是目标侧，DELETE 只有一侧）。`IfHeader::submitted_lock_tokens()` 返回 `If` 里出现的、去重排序的非 `DAV:` 锁 token（§10.4.1、§7.5.2），产品在事务内复核 token 时直接用它，不必自己扫 `If` 语法树。
 
 ## LOCK 与 UNLOCK 由 Forge 执行
 
@@ -492,6 +492,8 @@ let response = match request_head.method {
 | --- | --- | --- |
 | 匿名 principal | §6.4 | 403，不读 body |
 | `Timeout` | §10.7：取第一个能识别的值，不超过 `maximum_timeout`；`Infinite` 和缺省取上限 | 无法识别的值 400 |
+
+RFC 4918 §10.7 允许服务器不采纳 `Timeout`（§6.6 由服务器选择期限），所以 WebDAV 协商出的锁总是有限的：`DavLock.timeout_at` 写入 `Some(现在 + timeout)`。`timeout_at: None` 只表示产品自己存下的不过期锁（例如非 WebDAV principal 创建的锁），`lockdiscovery` 按 §14.29 把它渲染为 `Infinite`。
 | 刷新：无 body，`If` 恰好一个锁 token | §9.10.2；忽略 `Depth` | 否则 400 |
 | 新锁：`DAV:lockinfo`，`Depth` 0 或 infinity，缺省 infinity | §9.10.3、§14.11 | 否则 400；外部实体 403 |
 | `If` header | §10.4 | 为假 412 |
@@ -537,7 +539,7 @@ Forge 负责：
 - 通用解析、安全限制、namespace 和 reader/writer 由 `aster_forge_xml` 承担。
 - DAV error、multistatus/propstat、dead property、supportedlock/lockdiscovery 和 DeltaV nested
   response grammar。
-- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata 和 MKCOL；`DavMetaData` 是唯一的 metadata 模型，PROPFIND 的 `DavLivePropertyValueSnapshot::metadata` 返回同一个类型，`etag()` 返回 `DavEntityTag`：强校验器不带引号的值，只接受 `etagc` 里的可见 ASCII（`%x21 / %x23-7E`），带引号的、弱的（`W/"…"`）和 obs-text 都在构造时被拒绝，所以只有一种形状；Forge 用同一种方式渲染 `ETag` 头、`DAV:getetag` 以及 `If-Match`/`If-None-Match`/`If` 的比较（RFC 4918 §15.6、RFC 9110 §8.8.3）（quota 是 live property，由 `DavLivePropertyValueSnapshot::quota` 提供），`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交和声明过的范围写入，`DavLockSystem` 负责锁持久化与冲突查询。
+- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata 和 MKCOL；`DavMetaData` 是唯一的 metadata 模型，PROPFIND 的 `DavLivePropertyValueSnapshot::metadata` 返回同一个类型，`etag()` 返回 `DavEntityTag`：`DavEntityTag::new` 是强校验器，`DavEntityTag::weak` 是弱校验器；opaque 值不带引号和 `W/`，只接受 `etagc` 里的可见 ASCII（`%x21 / %x23-7E`），带引号的、已带 `W/` 的字符串和 obs-text 都在构造时被拒绝；`quoted()` 渲染 `"…"` 或 `W/"…"`。Forge 用同一种渲染处理 `ETag` 头、`DAV:getetag` 以及 `If-Match`（强比较，弱 current 不匹配）、`If-None-Match` 与 `If`（弱比较）、`If-Range`（强比较，弱 current 不匹配）（RFC 4918 §15.6、RFC 9110 §8.8.3）；不满足强验证器的验证值（如秒级精度的集合时间戳，RFC 9110 §8.8.1）必须用 `DavEntityTag::weak` 标弱（quota 是 live property，由 `DavLivePropertyValueSnapshot::quota` 提供），`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交和声明过的范围写入，`DavLockSystem` 负责锁持久化与冲突查询。
 - `DavLockSystem` 的 `discover`、`discover_members` 和 conflict lookup 都返回 typed backend failure；产品 adapter 不得把查询失败降级成空锁集合，Forge 会让 `If`、mutation guard 和 `lockdiscovery` fail closed。
 - `Depth: 1` PROPFIND 的锁可以每个请求只读一次：`member_locks(locks, collection)` 返回覆盖该集合或其直接成员的全部可见锁，`DavLock::covers` 再为每个成员选出适用的锁（RFC 4918 §6.1、§7.4）。
 - Forge 没有读写 dead property 的 port。PROPPATCH 在产品自己的事务内写入，并用同一份 credentials 复核锁。产品在目录分页时已经拿到资源 id，应按 id 每页批量查询一次，不要再逐个解析路径。

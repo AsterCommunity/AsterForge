@@ -577,8 +577,8 @@ fn if_range_matches(headers: &HeaderMap, etag: Option<&DavEntityTag>) -> bool {
     false
 }
 
-/// RFC 9110 §13.1.5: If-Range compares strongly, so a weak candidate never matches; the current
-/// tag is strong by its type ([`DavEntityTag`]).
+/// RFC 9110 §13.1.5: If-Range compares strongly, so a weak candidate never matches, and neither
+/// does a weak current tag ([`DavEntityTag::is_weak`]).
 fn strong_if_range_etag_matches(candidate: &str, current: Option<&DavEntityTag>) -> bool {
     if candidate
         .get(..2)
@@ -593,7 +593,7 @@ fn strong_if_range_etag_matches(candidate: &str, current: Option<&DavEntityTag>)
     else {
         return false;
     };
-    current.is_some_and(|current| candidate == current.as_str())
+    current.is_some_and(|current| !current.is_weak() && candidate == current.as_str())
 }
 
 fn range_not_satisfiable_plan(

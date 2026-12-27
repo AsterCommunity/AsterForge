@@ -38,7 +38,7 @@ fn run(
 fn token_not_submitted(lock_root: &str, checked: &str) -> DavLockRefusal {
     DavLockRefusal::TokenNotSubmitted {
         lock_root: DavPath::new(lock_root).unwrap(),
-        checked: DavPath::new(checked).unwrap(),
+        checked: Some(DavPath::new(checked).unwrap()),
     }
 }
 
@@ -210,7 +210,7 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
             destination.as_str(),
             DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
                 lock_root: DavPath::new("/locked-root/").unwrap(),
-                checked: DavPath::new("/to.txt").unwrap(),
+                checked: Some(DavPath::new("/to.txt").unwrap()),
             }),
         );
         let outcome = execute_recursive_mutation(
@@ -337,4 +337,36 @@ fn rfc4918_9_9_4_the_side_of_a_refused_step_is_the_one_whose_check_failed() {
         &port,
     );
     assert_eq!(outcome.failures[0].path().as_str(), "/a/b/c.txt");
+}
+
+/// A refusal without a checked path (a backend error carrying none) names no side by its path; a
+/// MOVE reports it under its destination side instead of fabricating a resource path.
+#[test]
+fn a_pathless_refusal_reports_a_move_failure_under_the_destination() {
+    let file_move = DavMutationRequest {
+        operation: DavMutationOperation::Move,
+        source: DavPath::new("/from.txt").unwrap(),
+        source_kind: DavResourceKind::File,
+        destination: Some(DavPath::new("/to.txt").unwrap()),
+        destination_kind: None,
+        destination_before: Existence::Missing,
+        overwrite: DavOverwrite::Allowed,
+        depth: DavTreeDepth::Infinity,
+    };
+    let port = Port::default().failing(
+        "/to.txt",
+        DavMutationStepError::Locked(DavLockRefusal::NotUsable {
+            lock_root: DavPath::root(),
+            checked: None,
+        }),
+    );
+    let outcome = run(file_move, &Enumerator::default(), &port);
+
+    assert_eq!(
+        outcome.failures,
+        [DavMutationFailure::status(
+            DavPath::new("/to.txt").unwrap(),
+            StatusCode::LOCKED.as_u16(),
+        )]
+    );
 }

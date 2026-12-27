@@ -170,8 +170,9 @@ pub enum DavLockRefusal {
         lock_root: DavPath,
         /// The resource whose check the lock refused: the target or the parent passed to
         /// [`blocking_lock`](crate::ports::credential::DavMutationCredentials::blocking_lock), as
-        /// its path. Only a COPY or MOVE step reads it, for the side it reports the refusal under.
-        checked: DavPath,
+        /// its path. `None` when the backend error carries no path; only a COPY or MOVE step reads
+        /// it, for the side it reports the refusal under (without it, the destination side).
+        checked: Option<DavPath>,
     },
     /// The request submitted the token, but its principal may not use the lock: another principal
     /// created it, or no `WebDAV` principal did (§6.4). The 423 does not ask for the token again.
@@ -180,7 +181,7 @@ pub enum DavLockRefusal {
         /// Root of the lock.
         lock_root: DavPath,
         /// The resource whose check the lock refused, as for [`Self::TokenNotSubmitted`].
-        checked: DavPath,
+        checked: Option<DavPath>,
     },
 }
 
@@ -195,11 +196,17 @@ impl DavLockRefusal {
         }
     }
 
-    /// Returns the resource whose check the lock refused.
+    /// Returns the resource whose check the lock refused, when the refusal carries it.
+    ///
+    /// A backend error from a product store often has no path; it sets `checked: None` rather than
+    /// fabricating one. Forge reports a refusal without a checked path under a MOVE's or COPY's
+    /// destination side; a DELETE has only one side.
     #[must_use]
-    pub const fn checked(&self) -> &DavPath {
+    pub const fn checked(&self) -> Option<&DavPath> {
         match self {
-            Self::TokenNotSubmitted { checked, .. } | Self::NotUsable { checked, .. } => checked,
+            Self::TokenNotSubmitted { checked, .. } | Self::NotUsable { checked, .. } => {
+                checked.as_ref()
+            }
         }
     }
 }
@@ -216,7 +223,9 @@ pub enum DavResourceKind {
 /// Protocol-visible state used to evaluate one resource referenced by an `If` header.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DavIfResourceState {
-    /// Current strong entity tag compared against `If` list members.
+    /// Current entity tag of the resource, strong or weak, compared against `If` list members
+    /// with the weak comparison function (RFC 9110 §8.8.3.2; RFC 4918 §10.4.4 lets the server
+    /// choose weak or strong comparison).
     pub etag: Option<DavEntityTag>,
     /// Lock tokens currently held on the resource.
     pub lock_tokens: Vec<String>,
@@ -243,35 +252,40 @@ pub trait DavIfStateResolver: DavResolve {
 /// checks the mode **in the transaction that commits the write**, in [`DavWriteHandle::finish`],
 /// and fails with [`DavWriteError::PreconditionFailed`] (412) when it no longer holds. A check in
 /// `open_write` only saves the upload of a write that is already refused; it is never the only
-/// one. A handle keeps the version identity it needs for that (for `ReplaceUnchanged`, from the
-/// metadata). The preconditions are
+/// one. A handle keeps the [`DavWriteSystem::Version`] it needs for that. The preconditions are
 /// `If-Match`, `If-None-Match`, `If-Unmodified-Since` and the entity tags of the `If` header's
 /// untagged lists ([RFC 4918 §10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)).
-pub enum DavWriteMode<'a, M> {
+pub enum DavWriteMode<'a, V> {
     /// The request has no precondition: create the target, or replace whatever is there.
+    ///
+    /// The backend resolves `target`'s path by name inside the committing transaction and decides
+    /// there which of the two it is: an existing representation is replaced (checking its lock
+    /// with `options.credentials`), an unmapped one is created (checking the parent's lock). The
+    /// target's existence read before the upload binds nothing. A target that turns out to be a
+    /// collection is a 405 the protocol layer has already refused.
     CreateOrReplace,
     /// The URL must still be unmapped: `If-None-Match: *`, or preconditions that were evaluated
     /// against an unmapped target.
     CreateOnly,
     /// `If-Match: *` alone: replace whatever representation is current, and fail if there is none.
     ReplaceOnly,
-    /// The preconditions were evaluated against this representation, the metadata
-    /// [`DavFileSystem::metadata`] returned for the target: replace it only if it is still the
-    /// current one. The backend compares by its own identity of the version (an entity tag, a
-    /// row version), never by the time.
-    ReplaceUnchanged(&'a M),
+    /// The preconditions were evaluated against the version [`DavWriteSystem::version`] returned
+    /// for the metadata [`DavFileSystem::metadata`] read for the target: replace it only if it is
+    /// still the current one. The backend compares by its own identity of the version (an entity
+    /// tag, a row version), never by the time.
+    ReplaceUnchanged(&'a V),
 }
 
-impl<M> Clone for DavWriteMode<'_, M> {
+impl<V> Clone for DavWriteMode<'_, V> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<M> Copy for DavWriteMode<'_, M> {}
+impl<V> Copy for DavWriteMode<'_, V> {}
 
-/// Shows the mode, not the product's metadata, which need not be `Debug`.
-impl<M> std::fmt::Debug for DavWriteMode<'_, M> {
+/// Shows the mode, not the backend's version, which need not be `Debug`.
+impl<V> std::fmt::Debug for DavWriteMode<'_, V> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::CreateOrReplace => "CreateOrReplace",
@@ -296,58 +310,106 @@ pub struct DavWriteOptions {
     pub credentials: DavMutationCredentials,
 }
 
-/// A strong entity tag: the opaque value **without its quotes**
+/// An entity tag: the opaque value **without its quotes or weakness indicator**
 /// ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3):
-/// `opaque-tag = DQUOTE *etagc DQUOTE`).
+/// `entity-tag = [ weak ] opaque-tag`, `opaque-tag = DQUOTE *etagc DQUOTE`,
+/// `weak = %s"W/"`).
 ///
-/// The one shape a backend gives: [`Self::new`] refuses a quoted or weak (`W/"…"`) tag, since
-/// both contain a `"`, which `etagc` excludes. It also refuses `obs-text`: RFC 9110 §5.5 asks new
-/// fields to use visible US-ASCII, and a header value cannot carry it portably. Forge adds the
-/// quotes when it renders the tag.
+/// The one shape a backend gives: [`Self::new`] makes a strong tag and [`Self::weak`] a weak
+/// one. Both refuse a quoted or already prefixed (`W/"…"`) tag, since the quotes and the `W/`
+/// contain characters outside `etagc`, and refuse `obs-text`: RFC 9110 §5.5 asks new fields to
+/// use visible US-ASCII, and a header value cannot carry it portably. Forge adds the quotes —
+/// and the `W/` for a weak tag — when it renders the tag ([`Self::quoted`]).
+///
+/// RFC 9110 §8.8.1 and §8.8.3: a strong validator changes whenever the representation data
+/// changes observably in a GET; an origin server whose entity tag does not satisfy that (a
+/// collection's timestamp with one-second resolution, for example) **MUST** mark it weak. A weak
+/// tag is sent as `W/"value"` and compares weakly: usable in `If-None-Match` and the `If` header,
+/// never satisfying `If-Match` or `If-Range` (RFC 9110 §8.8.3.2, §13.1.1, §13.1.5).
 ///
 /// ```
 /// use aster_forge_webdav::ports::backend::DavEntityTag;
-/// assert_eq!(DavEntityTag::new("v7").unwrap().as_str(), "v7");
+/// let strong = DavEntityTag::new("v7").unwrap();
+/// assert_eq!(strong.as_str(), "v7");
+/// assert_eq!(strong.quoted(), "\"v7\"");
+/// assert!(!strong.is_weak());
+/// let weak = DavEntityTag::weak("v7").unwrap();
+/// assert_eq!(weak.quoted(), "W/\"v7\"");
+/// assert!(weak.is_weak());
 /// assert!(DavEntityTag::new("\"v7\"").is_err());
 /// assert!(DavEntityTag::new("W/\"v7\"").is_err());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DavEntityTag(String);
+pub struct DavEntityTag {
+    opaque: String,
+    weak: bool,
+}
 
-/// A value that is not a bare strong entity tag: it holds a character outside `etagc`
-/// (`%x21 / %x23-7E`), such as a `"` of a quoted or weak tag.
+/// A value that is not a bare entity-tag value: it holds a character outside `etagc`
+/// (`%x21 / %x23-7E`), such as the quotes or `W/` of a rendered tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("an entity tag is the opaque value without quotes, of visible ASCII other than '\"'")]
+#[error("an entity tag is the opaque value without quotes or W/, of visible ASCII other than '\"'")]
 pub struct DavEntityTagError;
 
 impl DavEntityTag {
-    /// Checks `opaque` against `etagc` and keeps it.
+    /// Checks `opaque` against `etagc` and keeps it as a strong tag.
     ///
     /// # Errors
     ///
     /// [`DavEntityTagError`] when a character is not `%x21 / %x23-7E`.
     pub fn new(opaque: impl Into<String>) -> Result<Self, DavEntityTagError> {
-        let opaque = opaque.into();
-        if opaque
-            .bytes()
-            .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
-        {
-            Ok(Self(opaque))
-        } else {
-            Err(DavEntityTagError)
-        }
+        Ok(Self {
+            opaque: checked_opaque(opaque.into())?,
+            weak: false,
+        })
     }
 
-    /// The opaque value, without quotes.
+    /// Checks `opaque` against `etagc` and keeps it as a weak tag (`W/"opaque"` when rendered):
+    /// the validator may not change whenever the representation data changes observably in a
+    /// GET (RFC 9110 §8.8.1, §8.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`DavEntityTagError`] when a character is not `%x21 / %x23-7E`.
+    pub fn weak(opaque: impl Into<String>) -> Result<Self, DavEntityTagError> {
+        Ok(Self {
+            opaque: checked_opaque(opaque.into())?,
+            weak: true,
+        })
+    }
+
+    /// The opaque value, without quotes or the weakness indicator.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.opaque
     }
 
-    /// The tag as it is sent: `"value"`.
+    /// Whether this is a weak entity tag (`W/"…"`).
+    #[must_use]
+    pub const fn is_weak(&self) -> bool {
+        self.weak
+    }
+
+    /// The tag as it is sent: `"value"` for a strong tag, `W/"value"` for a weak one.
     #[must_use]
     pub fn quoted(&self) -> String {
-        format!("\"{}\"", self.0)
+        if self.weak {
+            format!("W/\"{}\"", self.opaque)
+        } else {
+            format!("\"{}\"", self.opaque)
+        }
+    }
+}
+
+/// Keeps `opaque` when every byte is `etagc` (`%x21 / %x23-7E`).
+fn checked_opaque(opaque: String) -> Result<String, DavEntityTagError> {
+    if opaque
+        .bytes()
+        .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
+    {
+        Ok(opaque)
+    } else {
+        Err(DavEntityTagError)
     }
 }
 
@@ -366,10 +428,17 @@ pub trait DavMetaData: Send + Sync {
     fn modified(&self) -> Option<SystemTime>;
     /// Reports whether the resource is a `WebDAV` collection.
     fn is_dir(&self) -> bool;
-    /// The strong entity tag of the representation ([`DavEntityTag`]). Forge renders it once,
-    /// the same way, for the `ETag` header, `DAV:getetag`
+    /// The entity tag of the representation ([`DavEntityTag`]), strong or weak. Forge renders it
+    /// once, the same way, for the `ETag` header, `DAV:getetag`
     /// ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the
-    /// same) and the comparisons of `If-Match`, `If-None-Match` and `If`.
+    /// same) and the comparisons of `If-Match` (strong, RFC 9110 §13.1.1), `If-None-Match` (weak,
+    /// §13.1.2), `If` (RFC 4918 §10.4.4) and `If-Range` (strong, §13.1.5).
+    ///
+    /// A validator that does not satisfy the strong-validator rules (RFC 9110 §8.8.1), such as a
+    /// collection whose timestamp changes at one-second resolution, must be returned with
+    /// [`DavEntityTag::weak`]: RFC 9110 §8.8.3 requires an entity tag that may change without the
+    /// representation data changing to be marked weak. `None` means the resource has no entity
+    /// tag at all; Forge then sends no `ETag` and no `DAV:getetag`.
     fn etag(&self) -> Option<DavEntityTag>;
     /// Media type of the representation (`DAV:getcontenttype`, RFC 4918 §15.5).
     fn content_type(&self) -> Option<&str> {
@@ -510,12 +579,27 @@ pub trait DavWriteSystem: DavFileSystem {
     /// Sequential write handle type produced by this system.
     type Handle: DavWriteHandle;
 
+    /// The backend's version identity of a representation, which
+    /// [`DavWriteMode::ReplaceUnchanged`] binds a write to and the committing transaction
+    /// compares. The backend chooses what an identity is (an entity tag, a row version, a small
+    /// snapshot); [`DavMetaData`] does not have to carry or expose a product row for it.
+    ///
+    /// `Sync` because [`DavWriteMode`] borrows the version across the write's awaits.
+    type Version: Sync;
+
+    /// Returns the version identity of the representation `metadata` describes, for
+    /// [`DavWriteMode::ReplaceUnchanged`]. `None` when this metadata cannot name a version: a
+    /// precondition-bound write then fails with 412 rather than going unbound.
+    fn version<'a>(&'a self, metadata: &'a Self::Metadata) -> Option<&'a Self::Version>;
+
     /// Opens a sequential write that replaces the whole representation of `target`, as `mode`
     /// allows.
     ///
     /// `target` is the request's resource as it was resolved. In its transaction the backend
     /// resolves `target`'s path again, checks the parent's or the resource's locks with
-    /// `options.credentials`, and checks that `mode` still holds.
+    /// `options.credentials`, and checks that `mode` still holds. For
+    /// [`DavWriteMode::CreateOrReplace`] that means resolving the name by path in the transaction
+    /// and deciding create-or-replace there.
     ///
     /// # Errors
     ///
@@ -524,7 +608,7 @@ pub trait DavWriteSystem: DavFileSystem {
     fn open_write<'a>(
         &'a self,
         target: &'a Self::Target,
-        mode: DavWriteMode<'a, Self::Metadata>,
+        mode: DavWriteMode<'a, Self::Version>,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
 
@@ -549,7 +633,7 @@ pub trait DavWriteSystem: DavFileSystem {
     fn open_range_write<'a>(
         &'a self,
         _target: &'a Self::Target,
-        _mode: DavWriteMode<'a, Self::Metadata>,
+        _mode: DavWriteMode<'a, Self::Version>,
         _options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::RangeHandle, DavWriteError>> + Send + 'a {
         std::future::ready(Err(

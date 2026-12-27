@@ -183,6 +183,11 @@ impl DavRandomWriteHandle for NoBackend {
 impl DavWriteSystem for NoBackend {
     type Handle = Self;
     type RangeHandle = Self;
+    type Version = Self;
+
+    fn version<'a>(&'a self, metadata: &'a Self) -> Option<&'a Self> {
+        Some(metadata)
+    }
 
     fn open_write<'a>(
         &'a self,

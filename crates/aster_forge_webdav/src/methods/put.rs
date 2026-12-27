@@ -42,7 +42,7 @@ use crate::{
         DavVersioningPrecondition, plan_versioning_method, versioning_precondition_response,
     },
     path::{DavPath, href_for_dav_path},
-    ports::backend::DavWriteMode,
+    ports::backend::{DavWriteError, DavWriteMode},
     wire::headers::DavProtocolError,
     wire::request::DavMethod,
     wire::response::DavResponse,
@@ -183,7 +183,12 @@ where
             &metadata,
         ) {
             (WriteCondition::ReplaceUnchanged, Some(metadata)) => {
-                DavWriteMode::ReplaceUnchanged(metadata)
+                match filesystem.version(metadata) {
+                    Some(version) => DavWriteMode::ReplaceUnchanged(version),
+                    None => {
+                        return write_error_response(prefix, &DavWriteError::PreconditionFailed);
+                    }
+                }
             }
             _ => DavWriteMode::ReplaceOnly,
         };
@@ -213,7 +218,10 @@ where
         WriteCondition::CreateOnly => DavWriteMode::CreateOnly,
         WriteCondition::ReplaceOnly => DavWriteMode::ReplaceOnly,
         WriteCondition::ReplaceUnchanged => match &metadata {
-            Some(metadata) => DavWriteMode::ReplaceUnchanged(metadata),
+            Some(metadata) => match filesystem.version(metadata) {
+                Some(version) => DavWriteMode::ReplaceUnchanged(version),
+                None => return write_error_response(prefix, &DavWriteError::PreconditionFailed),
+            },
             None => DavWriteMode::CreateOnly,
         },
     };
@@ -298,7 +306,7 @@ pub(crate) enum DavPutResourceState<'a> {
     Missing,
     /// The target is an existing file with the validators reported by the backend.
     File {
-        /// Current strong entity tag of the representation, if any.
+        /// Current entity tag of the representation, strong or weak, if any.
         etag: Option<&'a DavEntityTag>,
         /// Last modification time of the representation, if the backend tracks it.
         last_modified: Option<SystemTime>,

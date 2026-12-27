@@ -23,7 +23,7 @@ const OTHER: &str = "urn:uuid:other";
 fn not_submitted(lock_root: &str, checked: &str) -> DavLockRefusal {
     DavLockRefusal::TokenNotSubmitted {
         lock_root: path(lock_root),
-        checked: path(checked),
+        checked: Some(path(checked)),
     }
 }
 
@@ -233,7 +233,7 @@ fn only_shared_webdav_locks_are_cleared_by_another_lock() {
                     1,
                     DavLockRefusal::NotUsable {
                         lock_root: path("/a/"),
-                        checked: path("/a/"),
+                        checked: Some(path("/a/")),
                     }
                 )),
                 "{scope:?}, creator {creator:?}"

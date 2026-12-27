@@ -18,6 +18,8 @@ use crate::{
 use aster_forge_utils::http_validators::{self, EtagMatch, Existence};
 use std::future::Future;
 
+mod if_parser;
+
 /// `WebDAV` `Depth` header value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Depth {
@@ -51,6 +53,44 @@ pub struct Destination {
 pub struct IfHeader {
     /// Resource-tagged or untagged condition groups.
     pub groups: Vec<IfResourceGroup>,
+}
+
+impl IfHeader {
+    /// Returns every lock token the header submits, sorted and once each.
+    ///
+    /// RFC 4918 §10.4.1: "the mere fact that a state token appears in an If header means that it
+    /// has been 'submitted' with the request", "independently of whether or not the condition it
+    /// expressed was found to be true". §7.5.2: "for the purpose of submitting the lock token,
+    /// the actual form doesn't matter; what's relevant is that the lock token appears in the If
+    /// header, and that the If header itself evaluates to true". So neither a resource tag nor
+    /// `Not` matters here. Lock tokens never use the `DAV:` scheme (§10.4.8), which leaves out
+    /// `DAV:no-lock`.
+    ///
+    /// A lock backend re-checks the submitted tokens in its transaction (for example to compare
+    /// them against the credentials Forge hands it); comparing them with
+    /// [`aster_forge_crypto::constant_time_eq`] keeps the comparison constant-time.
+    #[must_use]
+    pub fn submitted_lock_tokens(&self) -> Vec<String> {
+        let mut tokens = self
+            .groups
+            .iter()
+            .flat_map(|group| &group.lists)
+            .flat_map(|list| &list.conditions)
+            .filter_map(|condition| match condition {
+                IfStateCondition::Token { value, .. } => Some(value),
+                IfStateCondition::Etag { .. } => None,
+            })
+            .filter(|token| {
+                !token
+                    .get(..4)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("DAV:"))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        tokens.sort();
+        tokens.dedup();
+        tokens
+    }
 }
 
 /// Conditions associated with one tagged resource or the request target.
@@ -432,7 +472,7 @@ pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProto
     let raw = value
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))?;
-    IfHeaderParser::new(raw).parse().map(Some)
+    if_parser::parse_if_value(raw).map(Some)
 }
 
 /// Resolves referenced resources and enforces the complete `WebDAV` `If` state-list precondition.
@@ -531,6 +571,90 @@ where
     enforce_if_header(&resolver, request, prefix).await
 }
 
+/// Enforces the request's `WebDAV` `If` header for GET and HEAD against the representation the
+/// download selected.
+///
+/// A download resolves the request path once into a representation whose metadata and bytes belong
+/// to one version; the request target's entity tag in the `If` header is that representation's,
+/// not a second metadata read that may already describe a newer version (RFC 9110 §8.8.1, RFC
+/// 4918 §10.4.3). Other resources a tagged list names still read their entity tag from
+/// [`DavFileSystem::metadata`], as [`enforce_if_header_with_backends`] does; lock tokens come from
+/// the lock system for every resource.
+///
+/// # Errors
+///
+/// Returns an error when filesystem or lock state lookup fails, or conditions do not match.
+pub async fn enforce_if_header_with_representation<F, L, M>(
+    filesystem: &F,
+    lock_system: &L,
+    request: &DavRequestResource<'_, F::Target>,
+    representation: &M,
+    prefix: &str,
+) -> Result<(), DavIfEvaluationError>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+    M: DavMetaData,
+{
+    let resolver = RepresentationIfStateResolver {
+        filesystem,
+        lock_system,
+        target_path: request.target().path(),
+        representation,
+    };
+    enforce_if_header(&resolver, request, prefix).await
+}
+
+struct RepresentationIfStateResolver<'a, F, L, M> {
+    filesystem: &'a F,
+    lock_system: &'a L,
+    target_path: &'a DavPath,
+    representation: &'a M,
+}
+
+impl<F, L, M> DavResolve for RepresentationIfStateResolver<'_, F, L, M>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+    M: DavMetaData,
+{
+    type Target = F::Target;
+
+    fn resolve<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<F::Target, DavResolveError>> + Send + 'a {
+        self.filesystem.resolve(path)
+    }
+}
+
+impl<F, L, M> DavIfStateResolver for RepresentationIfStateResolver<'_, F, L, M>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+    M: DavMetaData,
+{
+    async fn resolve_if_state(
+        &self,
+        target: &F::Target,
+    ) -> Result<DavIfResourceState, DavBackendError> {
+        let etag = if target.path() == self.target_path {
+            self.representation.etag()
+        } else {
+            match self.filesystem.metadata(target).await {
+                Ok(metadata) => metadata.etag(),
+                Err(error) if error.kind == DavBackendErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let lock_tokens = active_locks(self.lock_system, self.lock_system.discover(target).await?)?
+            .into_iter()
+            .map(|lock| lock.token)
+            .collect();
+        Ok(DavIfResourceState { etag, lock_tokens })
+    }
+}
+
 struct BackendIfStateResolver<'a, F, L> {
     filesystem: &'a F,
     lock_system: &'a L,
@@ -587,7 +711,7 @@ fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> boo
                 http_validators::if_none_match_header_matches(
                     value,
                     Existence::Exists,
-                    Some(etag.as_str()),
+                    Some(&etag.quoted()),
                 ) == Ok(EtagMatch::Matched)
             });
             match sense {
@@ -726,214 +850,4 @@ pub(crate) fn strip_mount_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a 
                 .get(prefix.len())
                 .is_some_and(|byte| *byte == b'/')
     })
-}
-
-fn normalize_lock_token(value: &str) -> String {
-    value
-        .trim()
-        .trim_matches(|character| character == '<' || character == '>')
-        .to_string()
-}
-
-/// Maximum tagged resource groups accepted in one `If` header. Transport header limits already
-/// bound the bytes; this bounds the group count before evaluation allocates a per-resource entry
-/// for each group.
-const MAX_IF_GROUPS: usize = 1_024;
-
-struct IfHeaderParser<'a> {
-    /// The input not consumed yet.
-    rest: &'a str,
-}
-
-impl<'a> IfHeaderParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { rest: input }
-    }
-
-    fn parse(&mut self) -> Result<IfHeader, DavProtocolError> {
-        self.skip_linear_whitespace();
-        if self.is_eof() {
-            return Err(DavProtocolError::bad_request("Invalid If header"));
-        }
-
-        let tagged = self.peek_char() == Some('<');
-        let mut groups = Vec::new();
-        if tagged {
-            while !self.is_eof() {
-                if groups.len() >= MAX_IF_GROUPS {
-                    return Err(DavProtocolError::bad_request("Invalid If header"));
-                }
-                let tagged_path = self.parse_angle_value()?;
-                let mut lists = Vec::new();
-                loop {
-                    self.skip_linear_whitespace();
-                    if self.peek_char() != Some('(') {
-                        break;
-                    }
-                    lists.push(self.parse_state_list()?);
-                }
-                if lists.is_empty() {
-                    return Err(DavProtocolError::bad_request("Invalid If header"));
-                }
-                groups.push(IfResourceGroup {
-                    tagged_path: Some(tagged_path),
-                    lists,
-                });
-                self.skip_linear_whitespace();
-                if self.is_eof() {
-                    break;
-                }
-                if self.peek_char() != Some('<') {
-                    return Err(DavProtocolError::bad_request("Invalid If header"));
-                }
-            }
-        } else {
-            let mut lists = Vec::new();
-            while !self.is_eof() {
-                lists.push(self.parse_state_list()?);
-                self.skip_linear_whitespace();
-                if self.peek_char() == Some('<') {
-                    return Err(DavProtocolError::bad_request("Invalid If header"));
-                }
-            }
-            groups.push(IfResourceGroup {
-                tagged_path: None,
-                lists,
-            });
-        }
-        Ok(IfHeader { groups })
-    }
-
-    fn parse_state_list(&mut self) -> Result<IfStateList, DavProtocolError> {
-        self.expect_char('(')?;
-        let mut conditions = Vec::new();
-        loop {
-            self.skip_linear_whitespace();
-            if let Some(after) = self.rest.strip_prefix(')') {
-                self.rest = after;
-                break;
-            }
-            if self.is_eof() {
-                return Err(DavProtocolError::bad_request("Invalid If header"));
-            }
-
-            let sense = self.consume_not();
-            self.skip_linear_whitespace();
-            let condition = match self.peek_char() {
-                Some('<') => IfStateCondition::Token {
-                    value: normalize_lock_token(&self.parse_angle_value()?),
-                    sense,
-                },
-                Some('[') => IfStateCondition::Etag {
-                    value: self.parse_bracket_value()?,
-                    sense,
-                },
-                _ => return Err(DavProtocolError::bad_request("Invalid If header")),
-            };
-            conditions.push(condition);
-        }
-
-        if conditions.is_empty() {
-            return Err(DavProtocolError::bad_request("Invalid If header"));
-        }
-        Ok(IfStateList { conditions })
-    }
-
-    /// A coded-URL token: `<` + URI + `>` (RFC 4918 §10.4.2). `>` is not a URI character, so
-    /// the first `>` is the token's end and a plain split is exact.
-    fn parse_angle_value(&mut self) -> Result<String, DavProtocolError> {
-        self.expect_char('<')?;
-        let (value, after) = self
-            .rest
-            .split_once('>')
-            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
-        self.rest = after;
-        let value = value.trim();
-        if value.is_empty() {
-            return Err(DavProtocolError::bad_request("Invalid If header"));
-        }
-        Ok(value.to_string())
-    }
-
-    /// An entity-tag condition: `[` entity-tag `]` (RFC 4918 §10.4.1). Linear whitespace
-    /// between a bracket and the tag is accepted (the parser skips it), a deliberate relaxation
-    /// of the grammar. The tag is `[ weak ] DQUOTE *etagc DQUOTE` (RFC 9110 §8.8.3), so a `]`
-    /// inside the quotes is a value character: scanning to the closing DQUOTE is what keeps
-    /// `["abc]def"]` one condition instead of a truncated, always-failing one (#907), and the
-    /// weak `W/` prefix is accepted and kept (`%s"W/"`, case-sensitive). The value keeps the
-    /// prefix and the quotes — that is the name the evaluation compares, through the weak
-    /// comparison function (RFC 9110 §8.8.1), which is what RFC 4918 §10.4.4 leaves to the server
-    /// (#917).
-    fn parse_bracket_value(&mut self) -> Result<String, DavProtocolError> {
-        self.expect_char('[')?;
-        self.skip_linear_whitespace();
-        let weak = self.rest.strip_prefix("W/").is_some();
-        if weak && let Some((_, after_weak)) = self.rest.split_at_checked(2) {
-            self.rest = after_weak;
-        }
-        let quoted = self.parse_quoted_etag()?;
-        self.skip_linear_whitespace();
-        self.expect_char(']')?;
-        if weak {
-            Ok(format!("W/{quoted}"))
-        } else {
-            Ok(quoted)
-        }
-    }
-
-    /// A DQUOTE, the value up to the next DQUOTE, and the closing DQUOTE, returned with the
-    /// quotes. Only an unterminated value is rejected here: the value is opaque, and an
-    /// `etagc` violation can only ever fail to match, the same as any other name.
-    fn parse_quoted_etag(&mut self) -> Result<String, DavProtocolError> {
-        self.expect_char('"')?;
-        let Some(end) = self.rest.find('"') else {
-            return Err(DavProtocolError::bad_request("Invalid If header"));
-        };
-        let (value, after) = self
-            .rest
-            .split_at_checked(end)
-            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
-        let after = after
-            .strip_prefix('"')
-            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
-        self.rest = after;
-        Ok(format!("\"{value}\""))
-    }
-
-    fn consume_not(&mut self) -> IfConditionSense {
-        let Some((candidate, after_not)) = self.rest.split_at_checked(3) else {
-            return IfConditionSense::Matches;
-        };
-        if !candidate.eq_ignore_ascii_case("not") {
-            return IfConditionSense::Matches;
-        }
-        if after_not.chars().next().is_some_and(|character| {
-            !character.is_ascii_whitespace() && character != '<' && character != '['
-        }) {
-            return IfConditionSense::Matches;
-        }
-        self.rest = after_not;
-        IfConditionSense::Not
-    }
-
-    fn expect_char(&mut self, expected: char) -> Result<(), DavProtocolError> {
-        let after = self
-            .rest
-            .strip_prefix(expected)
-            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
-        self.rest = after;
-        Ok(())
-    }
-
-    fn skip_linear_whitespace(&mut self) {
-        self.rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
-    }
-
-    fn peek_char(&self) -> Option<char> {
-        self.rest.chars().next()
-    }
-
-    fn is_eof(&self) -> bool {
-        self.rest.is_empty()
-    }
 }
