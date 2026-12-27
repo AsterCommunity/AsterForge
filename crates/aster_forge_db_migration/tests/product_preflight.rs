@@ -715,6 +715,16 @@ async fn postgres_a_failing_statement_is_a_failure() {
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
+async fn postgres_the_product_context_reaches_the_preflight_and_the_migrations() {
+    on(
+        postgres().await,
+        the_product_context_reaches_the_preflight_and_the_migrations,
+    )
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
 async fn mysql_a_refusal_changes_nothing() {
     on(mysql().await, a_refusal_changes_nothing).await;
 }
@@ -735,4 +745,14 @@ async fn mysql_the_stepper_passes_its_run() {
 #[tokio::test]
 async fn mysql_a_failing_statement_is_a_failure() {
     on(mysql().await, a_failing_statement_is_a_failure).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_the_product_context_reaches_the_preflight_and_the_migrations() {
+    on(
+        mysql().await,
+        the_product_context_reaches_the_preflight_and_the_migrations,
+    )
+    .await;
 }

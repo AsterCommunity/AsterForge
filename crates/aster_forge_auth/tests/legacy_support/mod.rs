@@ -13,9 +13,9 @@ use aster_forge_auth::mfa::{
     LegacyRecoveryCodeOutcome, LegacyRecoveryCodes, LegacyRecoveryCodesError,
     LegacyRecoveryCodesFuture,
 };
-use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::TransactionRef;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use sea_orm_migration::prelude::*;
 
 /// The product's legacy table: `(id, account_id, code, used_at)`.
 const LEGACY_TABLE: &str = "legacy_recovery_codes";
@@ -129,14 +129,29 @@ impl LegacyRecoveryCodes for LegacyCodes {
     }
 }
 
-/// The product's legacy table, empty; it must not exist yet.
+/// The product's legacy table, empty; it must not exist yet. `code` is compared byte for byte
+/// on every backend, as the product's own codes are.
 pub async fn create_legacy(db: &DatabaseConnection) {
-    db.execute_sql(&format!(
-        "CREATE TABLE {LEGACY_TABLE} (id BIGINT NOT NULL PRIMARY KEY, account_id BIGINT NOT \
-         NULL, code VARCHAR(64) NOT NULL, used_at VARCHAR(16) NULL)"
-    ))
-    .await
-    .expect("the product's legacy table");
+    let backend = db.get_database_backend();
+    let table = Table::create()
+        .table(Alias::new(LEGACY_TABLE))
+        .col(
+            ColumnDef::new(Alias::new("id"))
+                .big_integer()
+                .not_null()
+                .primary_key(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("account_id"))
+                .big_integer()
+                .not_null(),
+        )
+        .col(aster_forge_db_migration::ddl::binary_key(backend, "code", 64).not_null())
+        .col(aster_forge_db_migration::ddl::short_text("used_at", 16).null())
+        .to_owned();
+    db.execute(&table)
+        .await
+        .expect("the product's legacy table");
 }
 
 /// One unused legacy code of `account`, keyed `id`.
@@ -160,7 +175,8 @@ pub async fn insert_legacy(db: &DatabaseConnection, id: i64, account: AccountId,
 pub async fn seed_legacy(db: &DatabaseConnection, codes: &[(AccountId, &str)]) {
     create_legacy(db).await;
     for (index, (account, code)) in codes.iter().enumerate() {
-        let id = i64::try_from(index).expect("a small index") + 1;
+        let id: i64 = std::convert::TryFrom::try_from(index).expect("a small index");
+        let id = id + 1;
         insert_legacy(db, id, *account, code).await;
     }
 }

@@ -34,11 +34,22 @@ pub(super) async fn a_legacy_code_completes_once_and_not_twice(backend: Backend)
     let budget = ample().await;
 
     assert_eq!(
+        use_code(&db, &store, ALICE, &budget, "LÉGACYCODE0001").await,
+        SecondFactorOutcome::Rejected,
+        "a code differing outside ASCII never matches the product's stored code"
+    );
+    assert_eq!(legacy.verify_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        legacy_unused(&db, ALICE).await,
+        1,
+        "the accented input consumed nothing"
+    );
+    assert_eq!(
         use_code(&db, &store, ALICE, &budget, "legacy-code-0001").await,
         SecondFactorOutcome::Accepted,
         "the product's legacy code completes as one of Forge's does"
     );
-    assert_eq!(legacy.verify_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(legacy.verify_calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         legacy_unused(&db, ALICE).await,
         0,
@@ -49,7 +60,7 @@ pub(super) async fn a_legacy_code_completes_once_and_not_twice(backend: Backend)
         SecondFactorOutcome::Rejected,
         "a legacy code is used at most once"
     );
-    assert_eq!(legacy.verify_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(legacy.verify_calls.load(Ordering::SeqCst), 3);
     assert_eq!(
         use_code(&db, &store, ALICE, &budget, "legacy-code-0002").await,
         SecondFactorOutcome::Rejected,
