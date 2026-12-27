@@ -111,6 +111,7 @@ def test_product_features_drop_test_only_and_exclusive_features():
             "rustls-aws-lc-rs": [],
             "native-tls": [],
             "test-support": [],
+            "test-support-notification": [],
             "database-container-tests": ["test-support"],
             "store-tests": [],
             "helpers": ["test-support"],
