@@ -218,10 +218,13 @@ impl RuntimeLeaseDbStore {
     ///   lease (its expiry is the Unix epoch): it is the same boundary at which another owner's acquisition
     ///   takes the lease over, so this returns `Some` exactly when
     ///   [`try_acquire`](Self::try_acquire) by another owner at the same reading would stay
-    ///   standby. An expired lease that nobody has taken over
-    ///   is not held, even though its owner's fence still passes
+    ///   standby, for a row whose stored owner is a runtime id. An expired lease that nobody has
+    ///   taken over is not held, even though its owner's fence still passes
     ///   [`check_fence_in`](Self::check_fence_in) until a takeover.
-    /// - Otherwise the stored holder ([`RuntimeLeaseOwner`]: lease, owner, generation and expiry).
+    /// - Otherwise the stored holder ([`RuntimeLeaseOwner`]: lease, owner, generation and
+    ///   expiry), or [`RuntimeLeaseStoreError::StoredOwnerNotRuntimeId`] when the live row's
+    ///   stored `owner_id` is not a runtime id (a legacy-imported text owner; `try_acquire`
+    ///   still stays standby on that row, with `owner: None`).
     ///
     /// This is a plain read on the store's pool: it takes no lock, does not
     /// wait for a guarded transaction that holds the lease row, and is not a
