@@ -46,6 +46,10 @@ impl SecretContext {
 
 /// Seals and opens envelopes for one [`SecretContext`] with a validated key,
 /// optionally falling back to a previous key for opening.
+///
+/// A legacy raw key that predates [`MasterKey`] validation is not a `SecretSealer`: open its
+/// existing envelopes (and reseal them once) with [`decrypt_secret`] directly on the raw key
+/// bytes, then seal through a sealer built from a validated [`MasterKey`] (#999).
 #[derive(Clone)]
 pub struct SecretSealer {
     context: SecretContext,

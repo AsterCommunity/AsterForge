@@ -16,7 +16,7 @@ ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(R
 HTTP_TLS = ["rustls-aws-lc-rs", "native-tls", "native-tls-vendored"]
 HTTP_NON_TLS = ["json", "form", "query", "multipart", "stream", "blocking", "http2", "charset", "system-proxy"]
 HTTP = HTTP_NON_TLS + HTTP_TLS
-CRYPTO = ["password", "sha256", "hmac", "master-key", "secret-envelope-format", "secret-envelope"]
+CRYPTO = ["password", "sha256", "hmac", "master-key", "serde", "secret-envelope-format", "secret-envelope"]
 
 
 def cargo(path, args, features=(), failure=None):

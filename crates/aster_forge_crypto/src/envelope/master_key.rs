@@ -169,6 +169,48 @@ impl std::fmt::Display for MasterKey {
     }
 }
 
+impl std::str::FromStr for MasterKey {
+    type Err = MasterKeyProblem;
+
+    /// Parses a configured key with [`MasterKey::new`]'s rules; the error is the
+    /// [`MasterKeyProblem`], whose `Display` names the problem and never the key.
+    fn from_str(key: &str) -> Result<Self, Self::Err> {
+        Self::new(key)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for MasterKey {
+    /// Writes the key itself, for configuration storage only: the serialized form is the
+    /// secret, so never log or return it.
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.expose_secret())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MasterKey {
+    /// Validates the key with [`MasterKey::new`]; a refused key reports its
+    /// [`MasterKeyProblem`], never the value.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MasterKeyVisitor;
+
+        impl serde::de::Visitor<'_> for MasterKeyVisitor {
+            type Value = MasterKey;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a master key string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<MasterKey, E> {
+                MasterKey::new(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(MasterKeyVisitor)
+    }
+}
+
 fn distinct_bytes(bytes: &[u8]) -> usize {
     let mut seen = [false; 256];
     for &byte in bytes {

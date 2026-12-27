@@ -90,7 +90,7 @@ fn verify_accepts_only_the_tag_under_that_key_and_input() {
 
     let other_tag = other.mac(&parts);
     let wrong_input = [b"code\n".as_slice(), b"123457".as_slice()];
-    let truncated = &tag[..31];
+    let truncated = tag.get(..31).expect("a 31-byte prefix");
     let extended = tag.iter().copied().chain([0_u8]).collect::<Vec<_>>();
     for (parts, rejected) in [
         (&parts[..], &other_tag[..]),

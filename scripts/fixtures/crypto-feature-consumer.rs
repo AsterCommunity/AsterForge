@@ -46,7 +46,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             key.mac_hex(&[b"code\n", b"com.example.email-code", b"\n", b"123456"]),
             "dfab4c9091f14b8da6aada5fca7beaa6a2f60655cc141739eaa51fc6a7f3ac74"
         );
-        assert!(HmacSha256Key::new(&[0x42; 31]).is_none());
+        assert!(HmacSha256Key::new(&[0x42; 31]).is_some());
+        assert!(HmacSha256Key::new(b"").is_none());
+        let tag = key.mac(&[b"part-one", b"part-two"]);
+        key.verify(&[b"part-one", b"part-two"], &tag[..])?;
+        assert!(matches!(
+            key.verify(&[b"part-one", b"other"], &tag[..]),
+            Err(CryptoError::MacMismatch)
+        ));
         for algorithm in [
             HmacAlgorithm::Sha1,
             HmacAlgorithm::Sha256,
@@ -69,6 +76,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *key.derive_subkey("fixture:v1")
         );
         assert!(aster_forge_crypto::MasterKey::new("short").is_err());
+        let text = key.expose_secret();
+        let parsed: aster_forge_crypto::MasterKey = text.parse()?;
+        assert_eq!(parsed, key);
     }
     #[cfg(all(feature = "hmac", feature = "master-key"))]
     {

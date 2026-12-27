@@ -117,6 +117,10 @@ async fn an_unreachable_redis_keeps_typed_sources_without_the_password() {
         panic!("{source:?}");
     };
     assert!(driver.is_unavailable(), "{driver:?}");
+    assert!(
+        source.is_unavailable(),
+        "the typed source says Redis is unavailable"
+    );
     let chain = format!("{} {error:?}", error_chain(&error));
     assert!(!chain.contains("hunter2"), "{chain}");
     assert!(chain.contains("redis driver error (kind Io)"), "{chain}");
@@ -137,6 +141,11 @@ async fn a_closed_in_memory_channel_is_the_typed_source() {
         source,
         crate::ConfigNotificationError::ChannelClosed
     ));
+    assert!(!source.is_unavailable());
+    assert!(
+        !crate::ConfigNotificationError::ChannelLagged { skipped: 3 }.is_unavailable(),
+        "a lagged in-memory channel is not an unavailable Redis"
+    );
 }
 
 /// Config-sync settings are refused with the setting's name and the rule, never its value. A

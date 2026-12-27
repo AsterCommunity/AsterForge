@@ -113,7 +113,7 @@ impl HmacSha256Key {
     /// parts are not framed ([`Self::mac_hex`]).
     #[must_use]
     pub fn mac(&self, parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
-        let mut mac = self.hmac(parts);
+        let mac = self.hmac(parts);
         let mut tag = Zeroizing::new([0_u8; 32]);
         tag.copy_from_slice(&mac.finalize().into_bytes());
         tag
