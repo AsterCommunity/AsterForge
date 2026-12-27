@@ -549,3 +549,52 @@ pub(super) async fn the_ask_links_on_the_requests_origin_or_is_refused(backend: 
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// The ask refuses while registration is closed or mail is unavailable, before mailing anything
+/// and writing nothing: the flow keeps its times, no allowance is spent, and the same ask works
+/// once the policy allows it.
+pub(super) async fn the_ask_refuses_without_mail_or_registration(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let link = pending(&world, "r1", "quinn@mail.example").await;
+    let untouched = flow_times(&world, &link).await;
+    set_policy(&world, |policy| {
+        policy.mail = MailAvailability::Unavailable;
+    });
+    assert_eq!(
+        ask(&world, &link, "quinn@mail.example").await,
+        MailStepRequest::Refused(MailStepRejection::MailUnavailable)
+    );
+    assert!(mails(&world).is_empty(), "nothing mailed");
+    assert_eq!(
+        flow_times(&world, &link).await,
+        untouched,
+        "rolled back: the flow untouched"
+    );
+    set_policy(&world, |policy| {
+        policy.mail = MailAvailability::Available;
+        policy.registration_open = false;
+    });
+    assert_eq!(
+        ask(&world, &link, "quinn@mail.example").await,
+        MailStepRequest::Refused(MailStepRejection::RegistrationClosed)
+    );
+    assert!(mails(&world).is_empty(), "nothing mailed");
+    assert_eq!(
+        flow_times(&world, &link).await,
+        untouched,
+        "rolled back: the flow untouched"
+    );
+    set_policy(&world, |policy| policy.registration_open = true);
+    assert_eq!(
+        ask(&world, &link, "quinn@mail.example").await,
+        MailStepRequest::Sent
+    );
+    assert_eq!(
+        mails(&world).len(),
+        1,
+        "no allowance was spent by the refusals"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

@@ -47,6 +47,7 @@
   presentation and verifies the token without touching the cache. Additive: no table, no hook or
   mail-variant change.
 
+- **`ProviderPolicy::mail: MailAvailability` and early sign-in refusals (`aster_forge_auth`, #1013)** — `MailAvailability::{Available, Unavailable}` says whether the instance can send mail (breaking: `ProviderPolicy` literals set it). A sign-in that would need the mail step is refused before a pending flow is stored, with `ExternalRejection::MailUnavailable` when mail is unconfigured and `ExternalRejection::RegistrationClosed` when registration is closed; the mail step refuses the same with `MailStepRejection::{MailUnavailable, RegistrationClosed}`, writing and mailing nothing. A vouched address with an existing account still goes to the link page and immediate creation still signs in without mail.
 - **OIDC honours `email_verified_claim` (`aster_forge_external_auth`, #1013)** — the generic OIDC
   driver, and Google through it, reads the configured claim name, dotted path or JSON pointer
   from the verified ID token (`email_verified` when unset), accepting a JSON bool or the strings
@@ -2603,6 +2604,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Assumed accounts keep their credentials on password reset (`aster_forge_auth`, #1013)** — a reset of an `Assumed` account keeps its passkeys, linked logins, app passwords and external identities as a `Proven` account does; `Unchecked` and awaiting-activation accounts still lose them (`ResetCredentials::{Kept, Removed}`, `ResetPreview`).
+- **Requiring a password change ends a due access review (`aster_forge_auth`, #1013)** — `AdminChange::PasswordChange(PasswordChangeDue::Required)` ends a due review like `TemporaryPassword`, audited as `AccessReviewFinished` with the administrator as the actor; other session-ending changes still leave it due.
 - **`SessionProofError::Restricted` carries the session's restriction (breaking, `aster_forge_auth`, #1013)** — the variant is now `Restricted(Restriction)` (`MustChangePassword` or `ReviewAccess`), so a product maps the refusal without reading the live request again. Update exhaustive matches and `Err(SessionProofError::Restricted)` patterns.
 - **CI matrix batching** — When more than 20 Linux jobs are selected, up to four short stable
   jobs with the same extra MSRV requirement can share a runner. Jobs with declared services or

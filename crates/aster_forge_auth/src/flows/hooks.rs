@@ -777,7 +777,8 @@ pub trait AccountHooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<ExpiredRegistration, Self::Error>> + Send;
 
     /// Removes what gives access to `account` without a sign-in, when its credentials go (a
-    /// password reset of an unproven account, the account's deletion, or an administrator's
+    /// password reset of an account whose address is neither proven nor assumed, the account's
+    /// deletion, or an administrator's
     /// temporary password with `OtherWaysIn::Remove`), in that transaction, after every Forge
     /// lock of it (the last
     /// stage of Forge's lock order): sessions of the product's own kinds (Drive: WOPI sessions,
@@ -854,8 +855,9 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// A password reset completed for `account`
     /// ([`AccountFlows::confirm_password_reset`](super::AccountFlows::confirm_password_reset)),
     /// after every Forge lock of it, after Forge cleared what it keeps (every other link
-    /// and code, the pending address) and, for an unproven account, after
-    /// [`Self::remove_credentials_in`] ([`ResetCredentials::Removed`]): clear the product's own pending
+    /// and code, the pending address) and, for an account whose address is neither proven nor
+    /// assumed, after [`Self::remove_credentials_in`] ([`ResetCredentials::Removed`]): clear the
+    /// product's own pending
     /// changes started before the reset (its own email-change rows, say), so nothing an intruder
     /// started survives the owner's reset. Every reset calls it. The lock-order rule of
     /// [`Self::remove_credentials_in`] applies.

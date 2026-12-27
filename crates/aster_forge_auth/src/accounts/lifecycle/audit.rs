@@ -130,7 +130,8 @@ pub enum AccountEvent {
     /// The password was reset by a mailed link: the address is proven, the session version
     /// moved, and the access review is due.
     PasswordReset,
-    /// A reset removed what gave access without a sign-in (the account was unproven): the
+    /// A reset removed what gave access without a sign-in (the address was neither proven nor
+    /// assumed): the
     /// product's `AccountHooks::remove_credentials_in` ran. Written with
     /// [`Self::PasswordReset`].
     CredentialsRemoved,

@@ -272,3 +272,96 @@ pub(super) async fn a_new_identity_is_judged(backend: Backend) {
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// Without mail configured, a sign-in that would need the mail step is refused before a pending
+/// flow is stored: an unvouched or missing address, and a vouched one under creation after mail.
+/// Immediate creation and the link page need no mail and still go through.
+pub(super) async fn mail_unavailable_refuses_before_pending(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    set_policy(&world, |policy| {
+        policy.mail = MailAvailability::Unavailable;
+    });
+    for (subject, email, verification) in [
+        ("m1", None, Unverified),
+        ("m2", Some("mara@mail.example"), Unverified),
+    ] {
+        let answer = finish(&world, &profile(subject, email, verification)).await;
+        assert!(
+            matches!(
+                answer,
+                ExternalSignIn::Rejected(ExternalRejection::MailUnavailable)
+            ),
+            "{subject}: {answer:?}"
+        );
+        assert_eq!(
+            pending_flows_of(&world, subject).await,
+            0,
+            "{subject}: no pending flow"
+        );
+    }
+    set_policy(&world, |policy| {
+        policy.account_creation = AccountCreation::AfterMailConfirmation;
+    });
+    assert!(matches!(
+        finish(&world, &profile("m3", Some("nina@mail.example"), Verified)).await,
+        ExternalSignIn::Rejected(ExternalRejection::MailUnavailable)
+    ));
+    assert_eq!(pending_flows_of(&world, "m3").await, 0, "no pending flow");
+    set_policy(&world, |policy| {
+        policy.account_creation = AccountCreation::Immediate;
+    });
+    assert!(matches!(
+        finish(&world, &profile("m4", Some("olga@mail.example"), Verified)).await,
+        ExternalSignIn::SignedIn {
+            how: SignedInHow::Created,
+            ..
+        }
+    ));
+    assert!(matches!(
+        finish(&world, &profile("m5", Some("user5@example.com"), Verified)).await,
+        ExternalSignIn::SignInToLink { .. }
+    ));
+    assert_eq!(
+        pending_flows_of(&world, "m5").await,
+        1,
+        "the link page needs no mail"
+    );
+    assert_eq!(world.product.0.created.lock().expect("created").len(), 1);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Registration closed refuses the mail step's sign-in at the callback, before a pending flow is
+/// stored; a vouched address with an existing account still goes to the link page.
+pub(super) async fn registration_closed_refuses_the_mail_step_early(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    set_policy(&world, |policy| policy.registration_open = false);
+    for (subject, email, verification) in [
+        ("c1", None, Unverified),
+        ("c2", Some("pia@mail.example"), Unverified),
+    ] {
+        let answer = finish(&world, &profile(subject, email, verification)).await;
+        assert!(
+            matches!(
+                answer,
+                ExternalSignIn::Rejected(ExternalRejection::RegistrationClosed)
+            ),
+            "{subject}: {answer:?}"
+        );
+        assert_eq!(
+            pending_flows_of(&world, subject).await,
+            0,
+            "{subject}: no pending flow"
+        );
+    }
+    assert!(matches!(
+        finish(&world, &profile("c3", Some("user5@example.com"), Verified)).await,
+        ExternalSignIn::SignInToLink { .. }
+    ));
+    assert_eq!(pending_flows_of(&world, "c3").await, 1);
+    assert!(world.product.0.created.lock().expect("created").is_empty());
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

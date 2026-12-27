@@ -5,6 +5,16 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_external_auth::flow::{Authority, Evidence, ExternalAuthProfile};
 use aster_forge_external_auth::provider::{ExternalAuthProviderKind, MicrosoftTenantId};
 
+/// Whether the instance can send mail, for the sign-in that needs the mail step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailAvailability {
+    /// A mail sender is configured: the mail step mails its link.
+    Available,
+    /// No mail sender is configured: a sign-in that needs the mail step is refused before a
+    /// pending flow is stored, and the mail step mails nothing.
+    Unavailable,
+}
+
 /// When a first sign-in through the provider creates an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountCreation {
@@ -25,8 +35,12 @@ pub struct ProviderPolicy {
     pub kind: ExternalAuthProviderKind,
     /// When a first sign-in creates an account.
     pub account_creation: AccountCreation,
-    /// Whether the instance takes new accounts at all; closed, no sign-in creates one.
+    /// Whether the instance takes new accounts at all; closed, no sign-in creates one, and a
+    /// sign-in that would need the mail step is refused before a pending flow is stored.
     pub registration_open: bool,
+    /// Whether the instance can send mail: without it, a sign-in that would need the mail step
+    /// is refused before a pending flow is stored, and the mail step mails nothing.
+    pub mail: MailAvailability,
     /// The address domains it may sign in with (lowercase); `None` for any. A sign-in reporting an
     /// address outside them is refused, a linked identity's too; one reporting none is not (m9).
     pub allowed_domains: Option<Vec<String>>,

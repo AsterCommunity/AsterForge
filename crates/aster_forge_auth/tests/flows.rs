@@ -456,6 +456,7 @@ database_support::backend_tests! {
         a_reset_sets_the_password,
         each_password_change_keeps_its_notice,
         an_unproven_reset_removes_credentials,
+        an_assumed_reset_keeps_credentials,
         a_refused_reset_writes_only_its_audit,
         links_issued_before_a_reset_die_with_it,
         password_sign_in_off_refuses_the_reset,
@@ -554,6 +555,7 @@ database_support::backend_tests! {
         #[cfg(feature = "mfa")]
         a_reset_sign_in_waiting_for_its_code_stays_the_resets,
         a_temporary_password_ends_the_review,
+        requiring_a_password_change_ends_the_review,
         #[cfg(feature = "legacy-recovery-codes")]
         removing_the_other_ways_in_deletes_the_legacy_codes,
         #[cfg(feature = "legacy-recovery-codes")]
@@ -672,7 +674,7 @@ use access_review::{
     a_due_password_change_keeps_its_restriction, a_finished_review_goes_on_unrestricted,
     a_proof_from_before_a_finish_signs_in_again, a_second_reset_moves_the_review_to_its_session,
     a_temporary_password_ends_the_review, no_other_sign_in_while_the_review_is_due,
-    no_review_due_writes_nothing,
+    no_review_due_writes_nothing, requiring_a_password_change_ends_the_review,
 };
 #[cfg(feature = "mfa")]
 use access_review::{
@@ -788,8 +790,9 @@ use reset::an_unproven_reset_removes_the_external_identities;
 use reset::{
     a_refused_reset_writes_only_its_audit, a_reset_past_the_window_is_refused,
     a_reset_proves_an_account_awaiting_activation, a_reset_sets_the_password,
-    an_unproven_reset_removes_credentials, each_password_change_keeps_its_notice,
-    links_issued_before_a_reset_die_with_it, password_sign_in_off_refuses_the_reset,
+    an_assumed_reset_keeps_credentials, an_unproven_reset_removes_credentials,
+    each_password_change_keeps_its_notice, links_issued_before_a_reset_die_with_it,
+    password_sign_in_off_refuses_the_reset,
 };
 #[cfg(feature = "database-container-tests")]
 use reset::{

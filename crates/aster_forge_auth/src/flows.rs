@@ -79,13 +79,14 @@
 //!   in that session ([`AccountFlows::finish_access_review`]: the session goes on unrestricted,
 //!   every other one ends). The link is consumed, and every other link and
 //!   code of the account deleted: nothing issued before the reset (an email change awaiting
-//!   confirmation, say) works after it. Last, an unproven account loses what gives access
-//!   without a sign-in ([`AccountHooks::remove_credentials_in`]); second factors stay.
+//!   confirmation, say) works after it. Last, an account whose address is neither proven nor
+//!   assumed loses what gives access without a sign-in
+//!   ([`AccountHooks::remove_credentials_in`]); second factors stay.
 //!
 //! | State of the account at the confirmation | Answer | Written |
 //! |---|---|---|
-//! | proven | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
-//! | awaiting activation inside its window, unchecked, assumed | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
+//! | proven, assumed | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
+//! | awaiting activation inside its window, unchecked | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
 //! | awaiting activation past its window, disabled, another address, password sign-in off | [`PasswordReset::LinkNotValid`] | nothing |
 //! | no profile, not admitted (under the lock) | [`PasswordReset::LinkNotValid`] | the refusal's audit |
 //! | dead, malformed or spent link | [`PasswordReset::LinkNotValid`] | nothing, no hash |

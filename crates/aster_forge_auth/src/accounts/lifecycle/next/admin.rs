@@ -278,15 +278,19 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
         };
         effects.writes.push(write);
     }
-    // A temporary password ends a due access review (47, #689): the administrator vouches for the
-    // account, which then changes the password at its next sign-in, unless the same batch waives
-    // the change (47, #720: intended), when it signs in unrestricted. Any other change that ends
-    // the sessions leaves the review due, and the reset's session ends with the rest: the owner
-    // resets again.
-    let review_ends = written
-        .iter()
-        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)))
-        && state.access_review == AccessReview::Due;
+    // A temporary password or a required password change ends a due access review (47, #1013):
+    // the administrator vouches for the account, which then changes the password at its next
+    // sign-in, unless the same batch waives the change (47, #720: intended), when it signs in
+    // unrestricted. Any other change that ends the sessions leaves the review due, and the reset's
+    // session ends with the rest: the owner resets again.
+    let review_ends = state.access_review == AccessReview::Due
+        && written.iter().any(|change| {
+            matches!(
+                change,
+                AdminChange::TemporaryPassword(..)
+                    | AdminChange::PasswordChange(PasswordChangeDue::Required)
+            )
+        });
     if review_ends {
         state.access_review = AccessReview::Done;
         effects.writes.push(Write::FinishAccessReview);
