@@ -213,16 +213,26 @@ WOPI 或其他协议所需的状态码和响应体。
 
 适合反向代理、真实客户端 IP 和 loopback http 判断。产品侧仍要决定 trusted proxy 配置来源。
 
-`TrustedProxies` 是校验过的可信代理列表，每个条目是 CIDR 网段（`10.0.0.0/8`）或单个 IP
-（`192.0.2.1`），条目不 trim。只能经 `parse` 或反序列化（feature `serde`，从字符串数组）构造，
+`TrustedProxies` 是校验过的可信代理列表，每个条目是 CIDR 网段（`10.0.0.0/8`）、单个 IP
+（`192.0.2.1`）或关键字 `private`，条目不 trim。只能经 `parse` 或反序列化（feature `serde`，从字符串数组）构造，
 默认值不信任任何代理。任何一个条目为空或不是地址都会拒绝整个列表，返回 `TrustedProxyError`
-（`Empty` / `InvalidNetwork` / `InvalidAddress` / `Ipv4Mapped`，带从 1 开始的位置，不带条目原文），不会跳过。
+（`Empty` / `InvalidNetwork` / `InvalidAddress` / `Ipv4Mapped` / `CoveredByPreset`，带从 1 开始的位置，不带条目原文），不会跳过。
 IPv4 映射的 IPv6 地址（`::ffff:10.0.0.5`）一律按它映射的 IPv4 地址比较和返回（#748）：双栈监听把 IPv4 的
 peer 和代理报告成这种形式，规范化之后才能匹配 IPv4 条目，`ClientAddress` 也不随监听的 socket 变化。所以
 落在 `::ffff:0:0/96` 里的条目永远匹配不到，解析时以 `Ipv4Mapped` 拒绝，要写成 IPv4（`10.0.0.5`、
 `10.0.0.0/8`）；覆盖范围更大的 IPv6 网段（如 `::/0`）照常接受。产品把配置字段
 声明为 `TrustedProxies`，非法条目在加载配置时就让服务拒绝启动；否则一个拼错的 CIDR 会让该代理后面的
 所有客户端都被识别为代理自身地址，共用一个限流桶和审计 IP。序列化时单地址网段写回裸地址。
+
+关键字 `private`（#1022）展开为 RFC 1918（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、
+RFC 6598 共享地址（`100.64.0.0/10`，CGNAT 与平台转发面，如 Railway 边缘）和 RFC 4193 唯一本地地址
+（`fc00::/7`）。它是 opt-in 的：默认仍不信任任何代理；列表可以和 `private` 未覆盖的网段混写，但不能重复
+`private`，也不能再写落在预设内的网段或地址——`private` 直接放在第一位时重复条目返回
+`TrustedProxyError::CoveredByPreset { position }`。序列化写出的是展开后的五个网段，不是关键字。
+安全边界：列表里的对端可以设置 `X-Forwarded-For`、`X-Forwarded-Proto` 和 `X-Forwarded-Host`。所以
+`private` 只适用于监听端口只能经运维自己的代理到达的部署（平台转发面、项目隔离的私网）；在共享
+LAN / 共享 VPC / 多租户集群里，同私网内不可信的对端能直连端口并伪造这些 header，这类部署必须逐个列出
+代理地址。
 
 ### numbers
 
