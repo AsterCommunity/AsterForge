@@ -19,6 +19,7 @@ impl TaskView {
         Self(task)
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) const fn stored(&self) -> &StoredTask {
         &self.0
     }

@@ -4,11 +4,6 @@
 //! id tie-breaker, and both `(value, id)` and id-only cursors.
 
 #![cfg(feature = "database-container-tests")]
-#![expect(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    reason = "test code: a panic fails the test"
-)]
 
 use aster_forge_api::SortOrder;
 use aster_forge_db::ExecuteSql as _;
@@ -101,22 +96,23 @@ fn expected_optional_order(
     rows.into_iter().map(|row| row.0).collect()
 }
 
-async fn run(db: &DatabaseConnection) {
-    seed(db).await;
-    let rows: &[(i64, i32, Option<&str>)] = &[
-        (1, 3, Some("a")),
-        (2, 1, Some("b")),
-        (3, 2, None),
-        (4, 2, Some("a")),
-        (5, 1, None),
-        (6, 3, Some("b")),
-        (7, 1, Some("a")),
-        (8, 2, None),
-    ];
+/// The rows every ordering test runs over: values, ties and `NULL`s.
+const ROWS: &[(i64, i32, Option<&str>)] = &[
+    (1, 3, Some("a")),
+    (2, 1, Some("b")),
+    (3, 2, None),
+    (4, 2, Some("a")),
+    (5, 1, None),
+    (6, 3, Some("b")),
+    (7, 1, Some("a")),
+    (8, 2, None),
+];
 
+/// Every placement and direction orders and pages by the nullable key exactly as expected.
+async fn nullable_pages(db: &DatabaseConnection) {
     for nulls in [NullPlacement::First, NullPlacement::Last] {
         for direction in [SortOrder::Asc, SortOrder::Desc] {
-            let expected = expected_optional_order(rows, direction, nulls);
+            let expected = expected_optional_order(ROWS, direction, nulls);
             let ordered: Vec<i64> = order_by_column_with_nulls(
                 Entity::find(),
                 Column::Note,
@@ -161,9 +157,12 @@ async fn run(db: &DatabaseConnection) {
             assert_eq!(paged, expected, "{direction:?} {nulls:?}");
         }
     }
+}
 
+/// Both directions page by the non-null `(score, id)` cursor through ties.
+async fn non_null_pages(db: &DatabaseConnection) {
     for direction in [SortOrder::Asc, SortOrder::Desc] {
-        let mut expected: Vec<(i32, i64)> = rows.iter().map(|row| (row.1, row.0)).collect();
+        let mut expected: Vec<(i32, i64)> = ROWS.iter().map(|row| (row.1, row.0)).collect();
         expected.sort_by(|a, b| {
             let score = match direction {
                 SortOrder::Asc => a.0.cmp(&b.0),
@@ -195,7 +194,12 @@ async fn run(db: &DatabaseConnection) {
             seen.extend(page.into_iter().map(|row| row.id));
         }
         assert_eq!(seen, expected, "{direction:?}");
+    }
+}
 
+/// Both directions page one id at a time with the id-only cursor.
+async fn id_only_pages(db: &DatabaseConnection) {
+    for direction in [SortOrder::Asc, SortOrder::Desc] {
         let mut ids: Vec<i64> = Vec::new();
         let mut after: Option<i64> = None;
         loop {
@@ -214,13 +218,20 @@ async fn run(db: &DatabaseConnection) {
             ids.push(row.id);
             after = Some(row.id);
         }
-        let mut expected_ids: Vec<i64> = rows.iter().map(|row| row.0).collect();
+        let mut expected_ids: Vec<i64> = ROWS.iter().map(|row| row.0).collect();
         expected_ids.sort_by(|a, b| match direction {
             SortOrder::Asc => a.cmp(b),
             SortOrder::Desc => b.cmp(a),
         });
         assert_eq!(ids, expected_ids, "{direction:?}");
     }
+}
+
+async fn run(db: &DatabaseConnection) {
+    seed(db).await;
+    nullable_pages(db).await;
+    non_null_pages(db).await;
+    id_only_pages(db).await;
 }
 
 #[tokio::test]

@@ -392,6 +392,10 @@ impl Effects<'_> {
 
     /// Whether the product's legacy recovery codes stay: always without the feature.
     #[cfg(not(feature = "legacy-recovery-codes"))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the feature build reads self; without the feature every effect keeps legacy codes"
+    )]
     const fn keeps_legacy_recovery_codes(&self) -> bool {
         true
     }

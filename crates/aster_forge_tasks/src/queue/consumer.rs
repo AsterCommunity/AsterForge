@@ -202,7 +202,7 @@ impl Drop for RunningGuard {
 
 #[cfg(feature = "runtime-component")]
 mod runner;
-#[cfg(feature = "runtime-component")]
+#[cfg(all(feature = "runtime-component", feature = "test-support"))]
 pub use runner::TaskConsumerReport;
 #[cfg(feature = "runtime-component")]
 pub(crate) use runner::run_task_consumer;

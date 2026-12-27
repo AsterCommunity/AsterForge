@@ -21,9 +21,11 @@ use super::metrics::{TaskMetric, TaskMetricsRecorder};
 use super::store::TaskStoreError;
 use super::store::apply::{Applied, TaskChange};
 use super::store::claim::{ClaimOrigin, Claimed, LaneClaim};
+#[cfg(feature = "test-support")]
+use crate::DispatchStats;
 use crate::{
-    BackgroundTaskComponent, DispatchStats, LeaseTtl, TaskConsumer, TaskConsumerConfig,
-    TaskCoreError, TaskDispatchOutcome, TaskNotify, TaskWakeup,
+    BackgroundTaskComponent, LeaseTtl, TaskConsumer, TaskConsumerConfig, TaskCoreError,
+    TaskDispatchOutcome, TaskNotify, TaskWakeup,
 };
 
 mod attempt;

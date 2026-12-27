@@ -489,18 +489,25 @@ impl crate::TaskConsumer for Idle {
     fn wakeup(&self) -> &crate::TaskWakeup {
         &self.0
     }
-    async fn claim(&self, _available: usize) -> Result<Vec<()>, Self::Error> {
-        Ok(Vec::new())
+    fn claim(
+        &self,
+        _available: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<()>, Self::Error>> + Send {
+        std::future::ready(Ok(Vec::new()))
     }
-    async fn execute(
+    fn execute(
         &self,
         (): (),
         _cancellation: tokio_util::sync::CancellationToken,
-    ) -> Result<crate::TaskDispatchOutcome, Self::Error> {
-        Ok(crate::TaskDispatchOutcome::default())
+    ) -> impl std::future::Future<Output = Result<crate::TaskDispatchOutcome, Self::Error>> + Send
+    {
+        std::future::ready(Ok(crate::TaskDispatchOutcome::default()))
     }
-    async fn release_unstarted(&self, (): ()) -> Result<(), Self::Error> {
-        Ok(())
+    fn release_unstarted(
+        &self,
+        (): (),
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 
