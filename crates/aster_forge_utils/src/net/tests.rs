@@ -147,12 +147,125 @@ fn errors_name_the_position_but_never_the_entry() {
     );
     assert_eq!(
         refused(&["not-a-proxy"]).to_string(),
-        "trusted proxy entry 1 is not an IP address such as 192.0.2.1, or a CIDR network such as \
-         10.0.0.0/8"
+        "trusted proxy entry 1 is not an IP address such as 192.0.2.1, a CIDR network such as \
+         10.0.0.0/8, or the keyword private"
     );
     assert_eq!(
         refused(&["10.0.0.0/8", "192.0.2.1", " "]).to_string(),
         "trusted proxy entry 3 is empty"
+    );
+}
+
+#[test]
+fn parse_accepts_the_private_preset_keyword() {
+    let trusted = proxies(&["private"]);
+
+    for inside in [
+        "10.0.0.0",
+        "10.255.255.255",
+        "172.16.0.0",
+        "172.31.255.255",
+        "192.168.0.0",
+        "192.168.255.255",
+        "100.64.0.0",
+        "100.64.0.37",
+        "100.127.255.254",
+        "fc00::1",
+        "fd12::1",
+        "fdff:ffff::1",
+        "::ffff:10.0.0.5",
+    ] {
+        assert!(trusted.contains(ip(inside)), "{inside}");
+    }
+    for outside in [
+        "9.255.255.255",
+        "11.0.0.0",
+        "172.15.255.255",
+        "172.32.0.0",
+        "192.167.255.255",
+        "192.169.0.0",
+        "100.63.255.255",
+        "100.128.0.0",
+        "203.0.113.1",
+        "fbff:ffff::1",
+        "fe00::1",
+        "2001:db8::1",
+        "::1",
+        "127.0.0.1",
+    ] {
+        assert!(!trusted.contains(ip(outside)), "{outside}");
+    }
+    // Opt-in only: the default keeps trusting no proxy.
+    assert!(!TrustedProxies::default().contains(ip("10.0.0.1")));
+    assert!(!TrustedProxies::default().contains(ip("fd12::1")));
+}
+
+#[test]
+fn the_private_preset_combines_with_networks_outside_it() {
+    let trusted = proxies(&["private", "203.0.113.10", "2001:db8::/32", "10.0.0.0/7"]);
+
+    assert!(trusted.contains(ip("100.64.0.37")));
+    assert!(trusted.contains(ip("fd12::1")));
+    assert!(trusted.contains(ip("203.0.113.10")));
+    assert!(trusted.contains(ip("2001:db8::1")));
+    // A network wider than a preset network is not covered by it and stays accepted.
+    assert!(trusted.contains(ip("11.0.0.1")));
+    assert!(!trusted.contains(ip("203.0.113.11")));
+}
+
+#[test]
+fn the_private_preset_refuses_entries_it_covers() {
+    for covered in [
+        "10.0.0.0/8",
+        "10.1.0.0/16",
+        "10.1.2.3",
+        "172.16.0.0/12",
+        "172.20.1.1",
+        "192.168.1.0/24",
+        "192.168.1.1",
+        "100.64.0.0/10",
+        "100.100.1.1",
+        "fc00::/7",
+        "fd12::/16",
+        "fd12::1",
+    ] {
+        assert_eq!(
+            refused(&["private", covered]),
+            TrustedProxyError::CoveredByPreset { position: 2 },
+            "{covered}"
+        );
+        assert_eq!(
+            refused(&[covered, "private"]),
+            TrustedProxyError::CoveredByPreset { position: 1 },
+            "{covered}"
+        );
+    }
+    assert_eq!(
+        refused(&["private", "private"]),
+        TrustedProxyError::CoveredByPreset { position: 2 }
+    );
+    assert_eq!(
+        refused(&["private", "10.0.0.0/8"]).to_string(),
+        "trusted proxy entry 2 is covered by the private preset"
+    );
+    // The first offending entry wins over later invalid ones.
+    assert_eq!(
+        refused(&["private", "10.0.0.0/8", "not-a-proxy"]),
+        TrustedProxyError::CoveredByPreset { position: 2 }
+    );
+    // An invalid entry still refuses the whole list next to the keyword.
+    assert_eq!(
+        refused(&["private", "not-a-proxy"]),
+        TrustedProxyError::InvalidAddress { position: 2 }
+    );
+    // The keyword is exact: case and surrounding whitespace are not accepted.
+    assert_eq!(
+        refused(&["PRIVATE"]),
+        TrustedProxyError::InvalidAddress { position: 1 }
+    );
+    assert_eq!(
+        refused(&[" private"]),
+        TrustedProxyError::InvalidAddress { position: 1 }
     );
 }
 
@@ -284,6 +397,42 @@ mod serde {
 
         let absent = serde_json::from_str::<NetworkTrustConfig>("{}").unwrap();
         assert_eq!(absent.trusted_proxies, TrustedProxies::default());
+    }
+
+    #[test]
+    fn the_private_preset_keyword_loads_and_serializes_as_its_networks() {
+        let loaded =
+            serde_json::from_str::<NetworkTrustConfig>(r#"{"trusted_proxies": ["private"]}"#)
+                .unwrap();
+        assert!(loaded.trusted_proxies.contains(ip("100.64.0.37")));
+        assert!(loaded.trusted_proxies.contains(ip("fd12::1")));
+        assert!(loaded.trusted_proxies.contains(ip("10.0.0.1")));
+        assert!(!loaded.trusted_proxies.contains(ip("203.0.113.1")));
+
+        let json = serde_json::to_string(&loaded.trusted_proxies).unwrap();
+        assert_eq!(
+            json,
+            r#"["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10","fc00::/7"]"#
+        );
+        assert_eq!(
+            serde_json::from_str::<TrustedProxies>(&json).unwrap(),
+            loaded.trusted_proxies
+        );
+    }
+
+    #[test]
+    fn a_configuration_with_an_entry_covered_by_the_private_preset_fails_to_load() {
+        let error = serde_json::from_str::<NetworkTrustConfig>(
+            r#"{"trusted_proxies": ["private", "10.0.0.0/8"]}"#,
+        )
+        .expect_err("the configuration must be refused");
+
+        assert!(
+            error
+                .to_string()
+                .contains("trusted proxy entry 2 is covered by the private preset"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -591,6 +740,8 @@ fn untrusted_forwarding_warns_once_per_list_and_its_clones() {
     assert_eq!(event.field("peer_scope"), Some("public"));
     assert_eq!(event.field("peer_ip_version"), Some("v4"));
     assert!(event.message.contains("trusted_proxies"), "{event:?}");
+    assert!(event.message.contains("private"), "{event:?}");
+    assert!(event.message.contains("request origin"), "{event:?}");
     assert!(!format!("{event:?}").contains("203.0.113.9"), "{event:?}");
 
     // Another list warns on its own, and equality still compares the entries only.

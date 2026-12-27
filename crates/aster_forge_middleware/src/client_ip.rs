@@ -38,10 +38,12 @@
 //!
 //! The list defaults to empty, which is right for a direct deployment and silently wrong behind
 //! a reverse proxy or CDN: every client then resolves to the proxy's address and shares its
-//! rate-limit bucket. The first request whose peer is not a trusted proxy but which carries
+//! rate-limit bucket, and a TLS-terminating proxy's `https` origin reads as `http` (source
+//! checks refuse it). The first request whose peer is not a trusted proxy but which carries
 //! `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Proto` or `X-Forwarded-Host` logs one WARN
 //! ([`TrustedProxies::warn_untrusted_forwarding`](aster_forge_utils::net::TrustedProxies::warn_untrusted_forwarding)):
-//! the headers are ignored and the client address is the peer; add the proxy's addresses to
+//! the headers are ignored and the client address and request origin are the peer's; add the
+//! proxy's addresses (or the `private` preset keyword for a proxy on a private network) to
 //! `trusted_proxies` and have the proxy send `X-Forwarded-For` (`Forwarded` is never read). It
 //! names the headers present (never their values) and the peer's class (`peer_scope`: loopback,
 //! private or public; `peer_ip_version`), never the address. Only the direct peer is checked: a

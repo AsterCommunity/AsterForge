@@ -326,6 +326,8 @@ async fn an_untrusted_peer_forwarding_warns_once_alike() {
         assert_eq!(warning.field("peer_scope"), Some("public"));
         assert_eq!(warning.field("peer_ip_version"), Some("v4"));
         assert!(warning.message.contains("trusted_proxies"), "{warning:?}");
+        assert!(warning.message.contains("private"), "{warning:?}");
+        assert!(warning.message.contains("request origin"), "{warning:?}");
         assert!(
             warning.message.contains("Forwarded is never read"),
             "{warning:?}"
@@ -334,6 +336,31 @@ async fn an_untrusted_peer_forwarding_warns_once_alike() {
         for value in ["203.0.113.9", "198.51.100", "https", "evil.example"] {
             assert!(!logged.contains(value), "{value} in {logged}");
         }
+    }
+}
+
+/// The default empty list behind an undeclared proxy: the first request carrying forwarding
+/// headers logs one WARN on both stacks, naming the `private` keyword and the request origin,
+/// and later requests log nothing more.
+#[actix_web::test]
+async fn an_empty_list_with_forwarded_headers_warns_once_alike() {
+    let forwarding = Parts {
+        peer: Some("203.0.113.9:4000"),
+        headers: &[
+            ("x-forwarded-for", "198.51.100.2"),
+            ("x-forwarded-proto", "https"),
+        ],
+    };
+    for warnings in forwarding_warnings(&[], &[forwarding, forwarding]).await {
+        let [warning] = warnings.as_slice() else {
+            panic!("one WARN expected: {warnings:?}");
+        };
+        assert!(warning.message.contains("trusted_proxies"), "{warning:?}");
+        assert!(warning.message.contains("private"), "{warning:?}");
+        assert!(warning.message.contains("request origin"), "{warning:?}");
+        let logged = format!("{warning:?}");
+        assert!(!logged.contains("203.0.113.9"), "{logged}");
+        assert!(!logged.contains("198.51.100"), "{logged}");
     }
 }
 
