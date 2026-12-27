@@ -50,6 +50,16 @@ impl ConfigSyncRuntime {
         }
     }
 
+    /// A disabled runtime for a test that only names its product namespace: same as [`Self::disabled`]
+    /// with a generated [`RuntimeId`] (#987). Production code names its one process runtime id
+    /// through [`Self::disabled`] (or builds the runtime with
+    /// [`build_config_sync_runtime`](super::build_config_sync_runtime)).
+    #[cfg(any(test, feature = "test-support-notification"))]
+    #[must_use]
+    pub fn disabled_for(namespace: ReverseDns) -> Self {
+        Self::disabled(namespace, RuntimeId::generate())
+    }
+
     /// Returns the product namespace this runtime accepts and publishes.
     #[must_use]
     pub const fn namespace(&self) -> &ReverseDns {

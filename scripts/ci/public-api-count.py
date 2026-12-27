@@ -4,7 +4,7 @@
 The crate is documented with its product features: every feature that builds with the others
 (`crate-test-plan.py`'s `compatible`, which keeps one member of each exclusive group, so a
 `native-tls` choice is never built next to rustls), without the test-only features
-(`test-support`, `*-tests`) and any feature that enables one. rustdoc writes its JSON output
+(`test-support`, `test-support-*`, `*-tests`) and any feature that enables one. rustdoc writes its JSON output
 (`cargo +nightly rustdoc -- -Z unstable-options --output-format json`) into a temporary target
 directory, deleted afterwards (or into `CARGO_TARGET_DIR` when it is set, kept for warm reruns).
 rustdoc's JSON format changes between nightlies: the script pins one nightly (`NIGHTLY`) and the
@@ -80,7 +80,11 @@ Counts = Counter[tuple[str, str]]
 
 
 def is_test_only(feature: str) -> bool:
-    return feature == "test-support" or feature.endswith("-tests")
+    return (
+        feature == "test-support"
+        or feature.startswith("test-support-")
+        or feature.endswith("-tests")
+    )
 
 
 def product_features(package: dict) -> list[str]:

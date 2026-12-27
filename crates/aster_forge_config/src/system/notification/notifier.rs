@@ -10,7 +10,7 @@ use super::message::ConfigReloadMessage;
 /// ([`ConfigSyncRuntime::reload_subscription`](crate::system::ConfigSyncRuntime::reload_subscription),
 /// with its check and reconcile, #455): a product cannot run a reload loop of its own (#613).
 /// Tests read what was published with `InMemoryConfigNotifier::published` (feature
-/// `test-support`).
+/// `test-support-notification`).
 pub struct ConfigNotification {
     receiver: ConfigNotificationReceiver,
 }
@@ -124,13 +124,13 @@ impl InMemoryConfigNotifier {
 }
 
 /// What was published through an [`InMemoryConfigNotifier`] since [`InMemoryConfigNotifier::published`]
-/// was called, for tests (feature `test-support`).
-#[cfg(any(test, feature = "test-support"))]
+/// was called, for tests (feature `test-support-notification`).
+#[cfg(any(test, feature = "test-support-notification"))]
 pub struct PublishedReloads {
     receiver: broadcast::Receiver<ConfigReloadMessage>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support-notification"))]
 impl InMemoryConfigNotifier {
     /// The messages published from now on, in order: what a test checks a write published,
     /// without a subscription of its own (#613).
@@ -142,7 +142,7 @@ impl InMemoryConfigNotifier {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support-notification"))]
 impl PublishedReloads {
     /// The next published message, waiting for it; `None` once the notifier is gone.
     pub async fn next(&mut self) -> Option<ConfigReloadMessage> {

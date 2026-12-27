@@ -718,8 +718,10 @@ retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`�
 执行 `pg_terminate_backend(pg_backend_pid())` 结束自己的会话。客户端看到连接在 COMMIT 中途断开，这正是结果未知的
 那种失败，Forge 报告 `CommitOutcomeUnknown`（`kind()` 为 `ConnectionLost`），副作用收到同样的结局。会话在提交记录之前
 结束，实际没有提交，所以测试应断言报告的结局和副作用，而不是断言写入已持久化；连接池会换一个新连接。**只支持
-PostgreSQL**（#575）：COMMIT 时失败的约束在 PostgreSQL 和 SQLite 上都是已确认回滚，SQLite 和 MySQL 也没法从事务内部
-丢掉一次 COMMIT，所以「结果未知」的测试跑在 PostgreSQL 容器上；SQLite、MySQL 上直接返回错误。产品 repo 不需要改签名：
+PostgreSQL**（#575，#987）：它是一个 PostgreSQL-only 的测试接缝。COMMIT 时失败的约束在 PostgreSQL 和 SQLite 上都是已确认回滚，
+SQLite 和 MySQL 也没法从事务内部丢掉一次 COMMIT，所以「结果未知」的测试跑在 PostgreSQL 容器上；SQLite、MySQL 上
+`fail_commit` 直接返回 `BackendNotSupported`。测试要覆盖多个结局时，用 `testing::commit_failure::fail_commit_supported(backend)`
+判断当前后端能否注入，不要把 `backend == Postgres` 写进产品测试：
 
 ```toml
 [dev-dependencies]
@@ -727,13 +729,16 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 ```
 
 ```rust
-let error = transaction::with_transaction_effects(db, effects, async |txn, effects| {
-    asset_repo::delete_on(txn, effects, id).await?;
-    testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
-})
-.await
-.unwrap_err();
-// 断言：缓存已失效（may_have_committed），对象未删除（!is_committed）
+// 只在能注入未知提交结果的后端跑这个结局；其他后端跑各自支持的结局。
+if testing::commit_failure::fail_commit_supported(db.get_database_backend()) {
+    let error = transaction::with_transaction_effects(db, effects, async |txn, effects| {
+        asset_repo::delete_on(txn, effects, id).await?;
+        testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
+    })
+    .await
+    .unwrap_err();
+    // 断言：缓存已失效（may_have_committed），对象未删除（!is_committed）
+}
 ```
 
 ### 交错测试（pause points）

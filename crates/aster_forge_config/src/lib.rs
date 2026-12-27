@@ -25,7 +25,12 @@
 //! - `config-migrations`: `file::migrations`: declared migrations of renamed, reshaped and
 //!   removed `config.toml` keys, applied at startup. Both rewrite the file through
 //!   `file::write`, its one write path.
-//! - `test-support` (implies `store`; `[dev-dependencies]` only): `SystemConfigStore::delete_any`,
+//! - `test-support-notification` (`[dev-dependencies]` only, no database feature):
+//!   `testing::ScriptedConfigNotifier` (records published reload messages, with scripted publish
+//!   failures and a failing subscription), `InMemoryConfigNotifier::published` and
+//!   `ConfigSyncRuntime::disabled_for`.
+//! - `test-support` (implies `store`, `aster_forge_db/test-support` and
+//!   `test-support-notification`; `[dev-dependencies]` only): `SystemConfigStore::delete_any`,
 //!   which deletes a system row too, for tests simulating a lost row, and
 //!   `testing::assert_setting_round_trips`, which checks a setting type stores what it reads.
 //!
@@ -180,7 +185,7 @@ pub use aster_forge_config_macros::ValidateConfig;
 mod error;
 pub mod file;
 pub mod system;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "test-support-notification"))]
 pub mod testing;
 
 pub use error::{

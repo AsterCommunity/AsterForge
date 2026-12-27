@@ -103,7 +103,8 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `db`：为 `aster_forge_db::DatabaseConfigInput` 实现 `ValidatableConfig`，产品根配置直接嵌入它作为 `[database]` 段（#197，见[配置段校验契约](#配置段校验契约)）。不选数据库 TLS 后端。
 - `store`：系统配置表 `aster_forge_system_config` 的 `SystemConfigStore`（`ForgeStore`），只做运行时读写的组件只开它。不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
 - `migrations`：在 `store` 之上加这张表的 Forge 迁移集合 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件开。
-- `test-support`（隐含 `store`）：仅测试用，只在 `[dev-dependencies]` 里开。`SystemConfigStore::delete_any(key)` 删除任意一行（包括 system 行），用来模拟产品之外丢失的行。
+- `test-support-notification`：仅测试用，只在 `[dev-dependencies]` 里开，不拉 `store` 或 `aster_forge_db/test-support`（不开任何数据库 feature）。提供 `testing::ScriptedConfigNotifier`（`aster_forge_config::testing`，记录成功发布的 `ConfigReloadMessage`、`publish_attempts()` 计数，`fail_next_publishes(n)` / `fail_all_publishes()` 脚本化失败，`subscribe` 固定返回 `ChannelClosed`）、`InMemoryConfigNotifier::published()`（`PublishedReloads`）和 `ConfigSyncRuntime::disabled_for(namespace)`（只收产品 namespace 的测试用 disabled runtime，runtime id 自动生成）。
+- `test-support`（隐含 `store`、`aster_forge_db/test-support` 和 `test-support-notification`）：仅测试用，只在 `[dev-dependencies]` 里开。`SystemConfigStore::delete_any(key)` 删除任意一行（包括 system 行），用来模拟产品之外丢失的行；与上面相同的 notifier 测试支持也在这里可用。
 - `database-container-tests`：仅测试用，在 PostgreSQL / MySQL 容器上跑表测试，隐含 `test-support`。
 
 原来的 `sea-orm`、`sea-orm-native-tls` 和 `sea-orm-core` feature 已删除（#172 D7）：配置值枚举上的 `DeriveActiveEnum` 现在只在 `store` 内部使用，产品不再需要也不能用 Forge 的配置枚举去定义自己的 SeaORM 实体。
@@ -910,7 +911,7 @@ config_sync.publish_reload(["site_name"]).await?;
 
 消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。`ConfigReloadMessage::decode` 在解析前拒绝超过 `MAX_RELOAD_MESSAGE_BYTES`（1 MiB）的 payload，返回 `ConfigCoreError::ReloadMessageTooLarge { max_bytes }`，不解码也不回显内容；合法消息的 key 是 registry 里的短 key，远小于上限。每个 Redis 订阅跳过所有解码失败的消息（包括超限），连续失败只在第一条记 WARN，后续记 DEBUG；下一次成功解码记一次 INFO，再按 namespace 和 origin 过滤。解码状态与传输断线、回调失败各自独立。
 
-订阅只在本 crate 内读（#613）：`ConfigNotification::recv` 和 `ConfigSyncRuntime::notifier()` 是 crate 私有的，读通知的只有 `ConfigSyncRuntime::reload_subscription`（带 check 和 reconcile，#455），产品写不出自己的 reload 循环。`ConfigChangeNotifier::subscribe` 留在 trait 上（产品的测试替身要实现它），但它返回的 `ConfigNotification` 在 crate 外读不了。测试要看一次写入发布了什么，用 `InMemoryConfigNotifier::published()`（feature `test-support`）：返回 `PublishedReloads`，`next().await` 等下一条，`try_next()` 只取已发布的。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
+订阅只在本 crate 内读（#613）：`ConfigNotification::recv` 和 `ConfigSyncRuntime::notifier()` 是 crate 私有的，读通知的只有 `ConfigSyncRuntime::reload_subscription`（带 check 和 reconcile，#455），产品写不出自己的 reload 循环。`ConfigChangeNotifier::subscribe` 留在 trait 上，但它返回的 `ConfigNotification` 在 crate 外读不了；产品的提交通知测试用 `aster_forge_config::testing::ScriptedConfigNotifier`（feature `test-support-notification`，`test-support` 隐含它）：记录成功发布的 `ConfigReloadMessage`（`published()`）、计数每次 publish 尝试（`publish_attempts()`），`fail_next_publishes(n)` 让接下来 n 次发布失败、`fail_all_publishes()` 让所有发布失败（错误为 `ConfigNotificationError::ChannelClosed`，失败的尝试不记录），`subscribe` 固定返回 `ChannelClosed`。测试要看一次写入发布了什么，用 `InMemoryConfigNotifier::published()`（同一 feature）：返回 `PublishedReloads`，`next().await` 等下一条，`try_next()` 只取已发布的。产品测试只命名 namespace 时用 `ConfigSyncRuntime::disabled_for(namespace)`（同一 feature）。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
 
 `publish_reload` 在没有订阅者时返回 `Ok`：配置变更本身已经成功，单进程部署不起订阅 worker 是合法形态（Redis PUBLISH 对零接收者本来也不报错，两种 notifier 语义一致）。
 

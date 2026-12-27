@@ -1,8 +1,128 @@
-//! Test helpers for setting types (feature `test-support`, `[dev-dependencies]` only).
+//! Test helpers (feature `test-support-notification` or `test-support`, `[dev-dependencies]` only):
+//! setting round-trip checks and the [`ScriptedConfigNotifier`] reload-notification double.
 
 use std::fmt::Debug;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::system::{ConfigKey, SettingValue, validate_storage_value};
+use async_trait::async_trait;
+
+use crate::system::{
+    ConfigChangeNotifier, ConfigKey, ConfigNotification, ConfigReloadMessage, SettingValue,
+    validate_storage_value,
+};
+use crate::{ConfigNotificationError, Result};
+
+/// A [`ConfigChangeNotifier`] for tests whose publish answers are scripted and whose published
+/// messages are recorded (#987).
+///
+/// Clones share one state, so a test keeps a clone to inspect and hands another to the code
+/// under test. Every publish attempt is counted; while failures are scripted it returns
+/// [`ConfigNotificationError::ChannelClosed`] without recording the message, and once they are
+/// spent it records the message and returns `Ok(())`. `subscribe` always fails with
+/// [`ConfigNotificationError::ChannelClosed`]: use [`InMemoryConfigNotifier`] when a test also
+/// needs a working subscription.
+///
+/// [`InMemoryConfigNotifier`]: crate::system::InMemoryConfigNotifier
+///
+/// ```
+/// use aster_forge_config::system::ConfigChangeNotifier as _;
+/// use aster_forge_config::testing::ScriptedConfigNotifier;
+///
+/// # async fn check() {
+/// let notifier = ScriptedConfigNotifier::default();
+/// notifier.fail_all_publishes();
+/// # let message = aster_forge_config::system::ConfigReloadMessage::new(
+/// #     aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test"),
+/// #     aster_forge_utils::id::RuntimeId::generate(),
+/// #     ["site.title"],
+/// # );
+/// assert!(notifier.publish_reload(message).await.is_err());
+/// assert_eq!(notifier.publish_attempts(), 1);
+/// assert!(notifier.published().is_empty());
+/// # }
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct ScriptedConfigNotifier {
+    state: Arc<ScriptedConfigNotifierState>,
+}
+
+#[derive(Debug, Default)]
+struct ScriptedConfigNotifierState {
+    published: Mutex<Vec<ConfigReloadMessage>>,
+    publish_attempts: AtomicUsize,
+    publish_failures: AtomicUsize,
+}
+
+impl ScriptedConfigNotifier {
+    /// Fails the next `count` publish attempts with
+    /// [`ConfigNotificationError::ChannelClosed`], then accepts publishes again.
+    pub fn fail_next_publishes(&self, count: usize) {
+        self.state.publish_failures.store(count, Ordering::SeqCst);
+    }
+
+    /// Fails every publish attempt with [`ConfigNotificationError::ChannelClosed`].
+    pub fn fail_all_publishes(&self) {
+        self.state
+            .publish_failures
+            .store(usize::MAX, Ordering::SeqCst);
+    }
+
+    /// How many publish calls were attempted, failed and accepted ones alike.
+    #[must_use]
+    pub fn publish_attempts(&self) -> usize {
+        self.state.publish_attempts.load(Ordering::SeqCst)
+    }
+
+    /// Every message accepted by `publish_reload` so far, in order.
+    #[must_use]
+    pub fn published(&self) -> Vec<ConfigReloadMessage> {
+        self.lock_published().clone()
+    }
+
+    /// Takes one scripted publish failure, if any remain.
+    fn take_publish_failure(&self) -> bool {
+        let mut remaining = self.state.publish_failures.load(Ordering::SeqCst);
+        loop {
+            let Some(next) = remaining.checked_sub(1) else {
+                return false;
+            };
+            match self.state.publish_failures.compare_exchange(
+                remaining,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(current) => remaining = current,
+            }
+        }
+    }
+
+    fn lock_published(&self) -> std::sync::MutexGuard<'_, Vec<ConfigReloadMessage>> {
+        // Nothing panics while the lock is held, so a poisoned list is still consistent.
+        self.state
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl ConfigChangeNotifier for ScriptedConfigNotifier {
+    async fn publish_reload(&self, message: ConfigReloadMessage) -> Result<()> {
+        self.state.publish_attempts.fetch_add(1, Ordering::SeqCst);
+        if self.take_publish_failure() {
+            return Err(ConfigNotificationError::ChannelClosed.into());
+        }
+        self.lock_published().push(message);
+        Ok(())
+    }
+
+    async fn subscribe(&self) -> Result<ConfigNotification> {
+        Err(ConfigNotificationError::ChannelClosed.into())
+    }
+}
 
 /// Asserts that a setting type stores what it reads (#512): each of `samples` parses, its
 /// `Display` (the stored form) fits `T::VALUE_TYPE` (a boolean is `true` or `false`, a string
@@ -64,3 +184,6 @@ where
         );
     }
 }
+
+#[cfg(test)]
+mod tests;
