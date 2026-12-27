@@ -23,8 +23,8 @@ use crate::{
     },
     discovery::extension::{DavExtensionPackage, DavExtensionSet},
     methods::put::{
-        DavPutPlanError, DavPutResourceState, DavPutWritePlan, WriteCondition, plan_put_request,
-        put_plan_error_response, put_success_response, write_condition,
+        DavPutPlanError, DavPutResourceState, DavPutWritePlan, WriteCondition, WriteTarget,
+        plan_put_request, put_plan_error_response, put_success_response, write_condition,
     },
     path::DavPath,
     ports::backend::{
@@ -326,26 +326,26 @@ fn put_requires_the_method_and_rejects_undeclared_partial_write_headers() {
 /// form of the same guard (RFC 4918 §10.4); a tagged list binds nothing.
 #[test]
 fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
-    use Existence::{Exists, Missing};
-    for (headers, if_header, exists, expected) in [
-        (&[][..], None, Exists, WriteCondition::CreateOrReplace),
+    use WriteTarget::{Dated, Missing};
+    for (headers, if_header, target, expected) in [
+        (&[][..], None, Dated, WriteCondition::CreateOrReplace),
         (&[][..], None, Missing, WriteCondition::CreateOrReplace),
         (
             &[(IF_MATCH, "*")][..],
             None,
-            Exists,
+            Dated,
             WriteCondition::ReplaceOnly,
         ),
         (
             &[(IF_MATCH, "\"v1\"")][..],
             None,
-            Exists,
+            Dated,
             WriteCondition::ReplaceUnchanged,
         ),
         (
             &[(IF_MATCH, "\"v0\", \"v1\"")][..],
             None,
-            Exists,
+            Dated,
             WriteCondition::ReplaceUnchanged,
         ),
         (
@@ -357,7 +357,7 @@ fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
         (
             &[(IF_NONE_MATCH, "\"v0\"")][..],
             None,
-            Exists,
+            Dated,
             WriteCondition::ReplaceUnchanged,
         ),
         (
@@ -369,7 +369,7 @@ fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
         (
             &[(IF_UNMODIFIED_SINCE, "Fri, 01 Jan 2100 00:00:00 GMT")][..],
             None,
-            Exists,
+            Dated,
             WriteCondition::ReplaceUnchanged,
         ),
         (
@@ -378,13 +378,13 @@ fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
                 (IF_UNMODIFIED_SINCE, "Fri, 01 Jan 2100 00:00:00 GMT"),
             ][..],
             None,
-            Exists,
+            Dated,
             WriteCondition::ReplaceUnchanged,
         ),
         (
             &[][..],
             Some("([\"v1\"])"),
-            Exists,
+            Dated,
             WriteCondition::ReplaceUnchanged,
         ),
         (
@@ -396,13 +396,13 @@ fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
         (
             &[][..],
             Some("(<urn:uuid:lock>)"),
-            Exists,
+            Dated,
             WriteCondition::CreateOrReplace,
         ),
         (
             &[][..],
             Some("</webdav/other> ([\"v1\"])"),
-            Exists,
+            Dated,
             WriteCondition::CreateOrReplace,
         ),
     ] {
@@ -418,11 +418,26 @@ fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
                 .expect("an If header")
         });
         assert_eq!(
-            write_condition(&map, if_header.as_ref(), exists),
+            write_condition(&map, if_header.as_ref(), target),
             expected,
-            "{headers:?} {if_header:?} {exists:?}"
+            "{headers:?} {if_header:?} {target:?}"
         );
     }
+}
+
+/// RFC 9110 §13.1.4: a resource without a modification time ignores `If-Unmodified-Since`, so it
+/// binds no version and the write is an ordinary create-or-replace.
+#[test]
+fn rfc9110_13_1_4_if_unmodified_since_without_a_modification_time_binds_nothing() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_UNMODIFIED_SINCE,
+        HeaderValue::from_static("Fri, 01 Jan 2100 00:00:00 GMT"),
+    );
+    assert_eq!(
+        write_condition(&headers, None, WriteTarget::Undated),
+        WriteCondition::CreateOrReplace
+    );
 }
 
 #[test]

@@ -322,10 +322,12 @@ pub struct DavWriteOptions {
 /// and the `W/` for a weak tag — when it renders the tag ([`Self::quoted`]).
 ///
 /// RFC 9110 §8.8.1 and §8.8.3: a strong validator changes whenever the representation data
-/// changes observably in a GET; an origin server whose entity tag does not satisfy that (a
-/// collection's timestamp with one-second resolution, for example) **MUST** mark it weak. A weak
-/// tag is sent as `W/"value"` and compares weakly: usable in `If-None-Match` and the `If` header,
-/// never satisfying `If-Match` or `If-Range` (RFC 9110 §8.8.3.2, §13.1.1, §13.1.5).
+/// changes observably in a GET; a weak validator might not change for every change to the
+/// representation data (a collection's timestamp with one-second resolution, for example). An
+/// origin server whose entity tag does not satisfy all the characteristics of a strong validator
+/// **MUST** mark it weak. A weak tag is sent as `W/"value"` and compares weakly: usable in
+/// `If-None-Match` and the `If` header, never satisfying `If-Match` or `If-Range` (RFC 9110
+/// §8.8.3.2, §13.1.1, §13.1.5).
 ///
 /// ```
 /// use aster_forge_webdav::ports::backend::DavEntityTag;
@@ -365,8 +367,8 @@ impl DavEntityTag {
     }
 
     /// Checks `opaque` against `etagc` and keeps it as a weak tag (`W/"opaque"` when rendered):
-    /// the validator may not change whenever the representation data changes observably in a
-    /// GET (RFC 9110 §8.8.1, §8.8.3).
+    /// the tag may stay the same when the representation data changes, for example a timestamp
+    /// with one-second resolution (RFC 9110 §8.8.1, §8.8.3).
     ///
     /// # Errors
     ///
@@ -435,10 +437,11 @@ pub trait DavMetaData: Send + Sync {
     /// §13.1.2), `If` (RFC 4918 §10.4.4) and `If-Range` (strong, §13.1.5).
     ///
     /// A validator that does not satisfy the strong-validator rules (RFC 9110 §8.8.1), such as a
-    /// collection whose timestamp changes at one-second resolution, must be returned with
-    /// [`DavEntityTag::weak`]: RFC 9110 §8.8.3 requires an entity tag that may change without the
-    /// representation data changing to be marked weak. `None` means the resource has no entity
-    /// tag at all; Forge then sends no `ETag` and no `DAV:getetag`.
+    /// collection whose timestamp has one-second resolution and can stay the same when the
+    /// representation data changes, must be returned with [`DavEntityTag::weak`]: RFC 9110
+    /// §8.8.3 requires an entity tag that might not change for every change to the representation
+    /// data to be marked weak. `None` means the resource has no entity tag at all; Forge then
+    /// sends no `ETag` and no `DAV:getetag`.
     fn etag(&self) -> Option<DavEntityTag>;
     /// Media type of the representation (`DAV:getcontenttype`, RFC 4918 §15.5).
     fn content_type(&self) -> Option<&str> {
