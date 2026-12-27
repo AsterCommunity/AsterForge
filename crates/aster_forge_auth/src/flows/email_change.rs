@@ -53,7 +53,9 @@ pub enum EmailChangeRequest {
     /// the account no longer has, so there is nothing to mail again: nothing written.
     NothingPending,
     /// The session ended, or (for a new address) the sign-in is not recent: confirm who you are
-    /// (`AccountStore::reverify`) or sign in again. Nothing written.
+    /// (`AccountStore::reverify`, or sign in again through the external provider when
+    /// [`AccountFlows::reverify_methods`](super::AccountFlows::reverify_methods) says the account
+    /// has no in-place factor) or sign in again. Nothing written.
     SignInAgain,
 }
 

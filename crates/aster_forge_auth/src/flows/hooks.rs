@@ -702,6 +702,22 @@ pub trait AccountHooks: Send + Sync + 'static {
         flow: MailFlow,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
+    /// Whether `account` has a passkey the product holds, a way to confirm it is you in place
+    /// ([`AccountFlows::reverify_methods`](super::AccountFlows::reverify_methods)): Forge does
+    /// not verify `WebAuthn` assertions and keeps no passkey rows (#529), so only the product
+    /// knows. Read without a lock: the answer is a hint for the confirmation prompt, and the
+    /// passkey assertion the product verifies is the authority
+    /// ([`AccountStore::reverify`](crate::accounts::AccountStore::reverify) and the
+    /// second-factor step check what they are given as always). Return `false` without passkeys.
+    ///
+    /// # Errors
+    ///
+    /// The product's error, when it cannot read its rows.
+    fn has_passkey(
+        &self,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
     /// The outbox row of `mail`: the product's template code and payload (for a link, its URL
     /// from [`LinkMail::url`] and its expiry; for a taken-address notice, "sign in, or
     /// reset the password") and recipient name. Forge inserts it in the delivery's transaction, so

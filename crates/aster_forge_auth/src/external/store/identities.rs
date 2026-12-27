@@ -187,6 +187,23 @@ impl ForgeStore for ExternalIdentityStore {
 }
 
 impl ExternalIdentityStore {
+    /// Whether `account` has at least one linked external identity; read without a lock.
+    ///
+    /// # Errors
+    ///
+    /// [`aster_forge_db::DbError`].
+    pub(crate) async fn any_for_account(
+        &self,
+        account: AccountId,
+    ) -> std::result::Result<bool, aster_forge_db::DbError> {
+        let row = identity::Entity::find()
+            .filter(identity::Column::AccountId.eq(account.get()))
+            .one(&self.db)
+            .await
+            .map_err(aster_forge_db::DbError::from)?;
+        Ok(row.is_some())
+    }
+
     /// The identity with `namespace` and `subject`, if one is linked; read without a lock.
     ///
     /// # Errors

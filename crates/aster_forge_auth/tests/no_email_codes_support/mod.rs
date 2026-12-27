@@ -78,6 +78,10 @@ impl AccountHooks for NoEmailCodes {
         std::future::ready(Ok(false))
     }
 
+    fn has_passkey(&self, _account: &Account) -> impl Future<Output = Result<bool, Never>> + Send {
+        std::future::ready(Ok(false))
+    }
+
     fn flow_mail(
         &self,
         _mail: &FlowMail<'_>,

@@ -179,6 +179,10 @@ struct Record {
     admin_asked: Mutex<Vec<(AdminActor, AdminAction)>>,
     /// `may_administer_in` makes a plain read first, as a product reading its own rows does.
     admin_reads: std::sync::atomic::AtomicBool,
+    /// Accounts the product reports a passkey for (`has_passkey`).
+    passkeys: Mutex<HashSet<AccountId>>,
+    /// `has_passkey` fails.
+    fail_passkey: std::sync::atomic::AtomicBool,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
@@ -556,6 +560,10 @@ database_support::backend_tests! {
         a_reset_sign_in_waiting_for_its_code_stays_the_resets,
         a_temporary_password_ends_the_review,
         requiring_a_password_change_ends_the_review,
+        reverify_methods_report_the_factor_to_offer,
+        a_passkey_lookup_error_propagates,
+        #[cfg(feature = "mfa")]
+        an_active_totp_is_offered_before_other_factors,
         #[cfg(feature = "legacy-recovery-codes")]
         removing_the_other_ways_in_deletes_the_legacy_codes,
         #[cfg(feature = "legacy-recovery-codes")]
@@ -656,6 +664,8 @@ mod read_committed;
 mod registration;
 #[path = "flows/reset.rs"]
 mod reset;
+#[path = "flows/reverify.rs"]
+mod reverify;
 #[path = "flows/rows.rs"]
 mod rows;
 #[path = "flows/stack.rs"]
@@ -799,6 +809,9 @@ use reset::{
     password_sign_in_off_meanwhile_refuses, the_window_passing_meanwhile_refuses,
     two_confirmations_of_one_link_reset_once,
 };
+#[cfg(feature = "mfa")]
+use reverify::an_active_totp_is_offered_before_other_factors;
+use reverify::{a_passkey_lookup_error_propagates, reverify_methods_report_the_factor_to_offer};
 use rows::{
     a_delivery_composes_with_its_profile_and_a_notice_without, activation_rows,
     password_reset_rows, the_allowance_of_new_links_and_repeats,

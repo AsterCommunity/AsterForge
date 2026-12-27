@@ -215,6 +215,11 @@ impl AccountHooks for Product {
         Ok(true)
     }
 
+    async fn has_passkey(&self, _account: &Account) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        Ok(false)
+    }
+
     fn flow_mail(
         &self,
         mail: &FlowMail<'_>,
