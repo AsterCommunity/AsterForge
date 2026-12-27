@@ -22,7 +22,7 @@ use crate::{
 pub struct DavConditionalResource<'a> {
     /// Whether the request target currently maps to a representation.
     pub existence: Existence,
-    /// Current strong entity tag.
+    /// Current entity tag, strong or weak.
     pub etag: Option<&'a DavEntityTag>,
     /// Current modification time when the product can provide one authoritatively.
     pub last_modified: Option<SystemTime>,
@@ -129,12 +129,12 @@ pub fn plan_http_conditionals(
     resource: DavConditionalResource<'_>,
 ) -> Result<DavConditionalPlan, DavConditionalPlanError> {
     let validator_headers = validator_headers(resource);
+    let current_etag = resource.etag.map(DavEntityTag::quoted);
+    let current_etag = current_etag.as_deref();
 
-    let Ok(if_match) = http_validators::if_match_headers_match(
-        headers,
-        resource.existence,
-        resource.etag.map(DavEntityTag::as_str),
-    ) else {
+    let Ok(if_match) =
+        http_validators::if_match_headers_match(headers, resource.existence, current_etag)
+    else {
         if http_validators::if_match_headers_match(headers, resource.existence, None).is_err() {
             return Err(DavProtocolError::bad_request("Invalid If-Match header").into());
         }
@@ -171,11 +171,9 @@ pub fn plan_http_conditionals(
         }
     }
 
-    let Ok(if_none_match) = http_validators::if_none_match_headers_match(
-        headers,
-        resource.existence,
-        resource.etag.map(DavEntityTag::as_str),
-    ) else {
+    let Ok(if_none_match) =
+        http_validators::if_none_match_headers_match(headers, resource.existence, current_etag)
+    else {
         if http_validators::if_none_match_headers_match(headers, resource.existence, None).is_err()
         {
             return Err(DavProtocolError::bad_request("Invalid If-None-Match header").into());

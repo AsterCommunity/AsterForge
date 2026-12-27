@@ -36,7 +36,7 @@ pub(crate) enum DavRangeStart {
 pub(crate) async fn write_range<W, B>(
     filesystem: &W,
     target: &W::Target,
-    mode: DavWriteMode<'_, W::Metadata>,
+    mode: DavWriteMode<'_, W::Version>,
     options: DavWriteOptions,
     start: DavRangeStart,
     length: u64,

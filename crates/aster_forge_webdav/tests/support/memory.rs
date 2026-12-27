@@ -678,6 +678,11 @@ impl DavRandomWriteHandle for MemoryRangeWrite {
 impl DavWriteSystem for Memory {
     type Handle = MemoryWrite;
     type RangeHandle = MemoryRangeWrite;
+    type Version = Meta;
+
+    fn version<'a>(&'a self, metadata: &'a Meta) -> Option<&'a Meta> {
+        Some(metadata)
+    }
 
     fn open_range_write<'a>(
         &'a self,

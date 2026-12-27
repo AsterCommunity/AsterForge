@@ -279,6 +279,7 @@ struct Metadata<'a> {
     length: u64,
     content_type: &'a str,
     etag: Option<&'a str>,
+    weak: bool,
     modified: SystemTime,
 }
 
@@ -296,8 +297,13 @@ impl DavMetaData for Metadata<'_> {
     }
 
     fn etag(&self) -> Option<DavEntityTag> {
-        self.etag
-            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
+        self.etag.map(|etag| {
+            if self.weak {
+                DavEntityTag::weak(etag).expect("entity tag")
+            } else {
+                DavEntityTag::new(etag).expect("entity tag")
+            }
+        })
     }
 
     fn content_type(&self) -> Option<&str> {
@@ -341,6 +347,7 @@ fn plan_download_response(
         length,
         content_type,
         etag,
+        weak: false,
         modified,
     };
     aster_forge_webdav::wire::response::plan_download_response(headers, method, representation)
@@ -360,6 +367,7 @@ fn plan_download_response_with_multi_range(
         length,
         content_type,
         etag,
+        weak: false,
         modified,
     };
     aster_forge_webdav::wire::response::plan_download_response_with_multi_range(

@@ -53,7 +53,7 @@ fn delete_prunes_failed_collection_and_continues_sibling() {
             locked_path.as_str(),
             DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
                 lock_root: DavPath::new("/source/failed/").unwrap(),
-                checked: locked_path.clone(),
+                checked: Some(locked_path.clone()),
             }),
         );
 

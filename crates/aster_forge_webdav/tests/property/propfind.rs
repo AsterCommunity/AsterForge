@@ -430,6 +430,18 @@ fn rfc4918_15_6_getetag_is_the_etag_header_of_the_same_metadata() {
     };
     let etag = text(&file, "getetag").expect("getetag");
     assert!(etag.contains(">&quot;v7&quot;<"), "{etag}");
+    let weak = Values {
+        metadata: Meta {
+            is_dir: false,
+            len: 12,
+            etag: Some("v7".to_owned()),
+            etag_weak: true,
+            ..Meta::default()
+        },
+        ..Values::default()
+    };
+    let weak_etag = text(&weak, "getetag").expect("weak getetag");
+    assert!(weak_etag.contains(">W/&quot;v7&quot;<"), "{weak_etag}");
     let length = text(&file, "getcontentlength").expect("getcontentlength");
     assert!(length.contains(">12<"), "{length}");
     let collection = Values::default();

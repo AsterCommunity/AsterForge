@@ -594,7 +594,7 @@ fn deep_operations_need_the_locks_of_members() {
         check(DavTreeDepth::Infinity),
         Err(DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/tree/member"),
-            checked: path("/tree/"),
+            checked: Some(path("/tree/")),
         }))
     );
 }
@@ -608,7 +608,7 @@ fn a_refusal_display_is_fixed_text() {
     assert_eq!(
         DavLockRefusal::TokenNotSubmitted {
             lock_root: root.clone(),
-            checked: checked.clone(),
+            checked: Some(checked.clone()),
         }
         .to_string(),
         "the lock token was not submitted"
@@ -616,7 +616,7 @@ fn a_refusal_display_is_fixed_text() {
     assert_eq!(
         DavLockRefusal::NotUsable {
             lock_root: root,
-            checked,
+            checked: Some(checked),
         }
         .to_string(),
         "the lock cannot be used by this principal"
@@ -631,11 +631,11 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
     let refusals = [
         DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/locked/"),
-            checked: path("/locked/member"),
+            checked: Some(path("/locked/member")),
         },
         DavLockRefusal::NotUsable {
             lock_root: path("/locked/"),
-            checked: path("/locked/member"),
+            checked: Some(path("/locked/member")),
         },
     ];
     for (if_header, refusal) in [None, Some(submitted.as_str())].into_iter().zip(refusals) {

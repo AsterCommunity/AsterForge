@@ -42,7 +42,7 @@ use crate::{
         DavVersioningPrecondition, plan_versioning_method, versioning_precondition_response,
     },
     path::{DavPath, href_for_dav_path},
-    ports::backend::DavWriteMode,
+    ports::backend::{DavWriteError, DavWriteMode},
     wire::headers::DavProtocolError,
     wire::request::DavMethod,
     wire::response::DavResponse,
@@ -178,12 +178,22 @@ where
     if let DavPutWritePlan::Partial(partial) = plan.write {
         // RFC 9110 §14.5: the content replaces the range at the offset Content-Range names, in
         // the existing representation; it never creates one (a missing target was 409 above).
+        let write_target = if last_modified.is_some() {
+            WriteTarget::Dated
+        } else {
+            WriteTarget::Undated
+        };
         let mode = match (
-            write_condition(headers, head.if_header.as_ref(), Existence::Exists),
+            write_condition(headers, head.if_header.as_ref(), write_target),
             &metadata,
         ) {
             (WriteCondition::ReplaceUnchanged, Some(metadata)) => {
-                DavWriteMode::ReplaceUnchanged(metadata)
+                match filesystem.version(metadata) {
+                    Some(version) => DavWriteMode::ReplaceUnchanged(version),
+                    None => {
+                        return write_error_response(prefix, &DavWriteError::PreconditionFailed);
+                    }
+                }
             }
             _ => DavWriteMode::ReplaceOnly,
         };
@@ -203,17 +213,20 @@ where
         )
         .await;
     }
-    let existence = if metadata.is_some() {
-        Existence::Exists
-    } else {
-        Existence::Missing
+    let write_target = match &metadata {
+        None => WriteTarget::Missing,
+        Some(_) if last_modified.is_some() => WriteTarget::Dated,
+        Some(_) => WriteTarget::Undated,
     };
-    let mode = match write_condition(headers, head.if_header.as_ref(), existence) {
+    let mode = match write_condition(headers, head.if_header.as_ref(), write_target) {
         WriteCondition::CreateOrReplace => DavWriteMode::CreateOrReplace,
         WriteCondition::CreateOnly => DavWriteMode::CreateOnly,
         WriteCondition::ReplaceOnly => DavWriteMode::ReplaceOnly,
         WriteCondition::ReplaceUnchanged => match &metadata {
-            Some(metadata) => DavWriteMode::ReplaceUnchanged(metadata),
+            Some(metadata) => match filesystem.version(metadata) {
+                Some(version) => DavWriteMode::ReplaceUnchanged(version),
+                None => return write_error_response(prefix, &DavWriteError::PreconditionFailed),
+            },
             None => DavWriteMode::CreateOnly,
         },
     };
@@ -255,7 +268,19 @@ pub(crate) enum WriteCondition {
     ReplaceUnchanged,
 }
 
-/// The write condition of a PUT whose preconditions held for a target that `exists` or not.
+/// The target state a PUT's preconditions are chosen against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteTarget {
+    /// No representation exists at the target.
+    Missing,
+    /// A representation exists and has a modification time, so `If-Unmodified-Since` applies.
+    Dated,
+    /// A representation exists without a modification time: `If-Unmodified-Since` is ignored
+    /// (RFC 9110 §13.1.4) and binds nothing.
+    Undated,
+}
+
+/// The write condition of a PUT whose preconditions held for `target`.
 ///
 /// Any precondition binds the write to the state it was evaluated against, since that state can
 /// change before the commit (RFC 9110 §13.1.1): an unmapped target must stay unmapped, an existing
@@ -263,11 +288,13 @@ pub(crate) enum WriteCondition {
 /// (§13.1.1), and `If-None-Match: *` that none does (§13.1.2). The preconditions are `If-Match`,
 /// `If-None-Match`, `If-Unmodified-Since` (§13.1.4), and an entity tag in an untagged list of the
 /// `If` header, which RFC 4918 §10.4 evaluates against the same resource; a tagged list names
-/// another resource or the same one by URL, and binds nothing here.
+/// another resource or the same one by URL, and binds nothing here. An `If-Unmodified-Since` on a
+/// representative without a modification time (`WriteTarget::Undated`) is ignored by §13.1.4 and
+/// binds nothing.
 pub(crate) fn write_condition(
     headers: &HeaderMap,
     if_header: Option<&IfHeader>,
-    resource: Existence,
+    target: WriteTarget,
 ) -> WriteCondition {
     let if_match_any = header_equals(headers, IF_MATCH, "*");
     let if_etag = if_header.is_some_and(|header| {
@@ -279,15 +306,17 @@ pub(crate) fn write_condition(
             .flat_map(|list| &list.conditions)
             .any(|condition| matches!(condition, IfStateCondition::Etag { .. }))
     });
+    let if_unmodified_since_applies =
+        matches!(target, WriteTarget::Dated) && headers.contains_key(IF_UNMODIFIED_SINCE);
     let other = (headers.contains_key(IF_MATCH) && !if_match_any)
         || headers.contains_key(IF_NONE_MATCH)
-        || headers.contains_key(IF_UNMODIFIED_SINCE)
+        || if_unmodified_since_applies
         || if_etag;
-    match (resource, if_match_any, other) {
+    match (target, if_match_any, other) {
         (_, false, false) => WriteCondition::CreateOrReplace,
-        (Existence::Missing, _, _) => WriteCondition::CreateOnly,
-        (Existence::Exists, true, false) => WriteCondition::ReplaceOnly,
-        (Existence::Exists, _, true) => WriteCondition::ReplaceUnchanged,
+        (WriteTarget::Missing, _, _) => WriteCondition::CreateOnly,
+        (WriteTarget::Dated | WriteTarget::Undated, true, false) => WriteCondition::ReplaceOnly,
+        (WriteTarget::Dated | WriteTarget::Undated, _, true) => WriteCondition::ReplaceUnchanged,
     }
 }
 
@@ -298,7 +327,7 @@ pub(crate) enum DavPutResourceState<'a> {
     Missing,
     /// The target is an existing file with the validators reported by the backend.
     File {
-        /// Current strong entity tag of the representation, if any.
+        /// Current entity tag of the representation, strong or weak, if any.
         etag: Option<&'a DavEntityTag>,
         /// Last modification time of the representation, if the backend tracks it.
         last_modified: Option<SystemTime>,

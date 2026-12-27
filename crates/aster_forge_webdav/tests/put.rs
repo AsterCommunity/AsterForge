@@ -15,11 +15,13 @@ use aster_forge_webdav::{
         DavCapabilityDeclaration, DavCapabilitySnapshot, DavResourceState, plan_capabilities,
     },
     methods::put::put,
+    path::DavPath,
     ports::backend::{
-        DavBackendError, DavBackendErrorKind, DavLockScope, DavRequestResource, DavResolve,
-        DavWriteError,
+        DavBackendError, DavBackendErrorKind, DavEntityTag, DavFileSystem, DavLockScope,
+        DavMetaData, DavNoRangeWrite, DavRequestResource, DavResolve, DavResolveError,
+        DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem,
     },
-    ports::credential::{DavPrincipal, DavPrincipalId},
+    ports::credential::{DavMutationCredentials, DavPrincipal, DavPrincipalId},
     wire::headers::DavTreeDepth,
     wire::request::{DavMethod, DavMethodSet, DavRequestHead, DavRequestOrigin},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
@@ -28,6 +30,8 @@ use bytes::Bytes;
 use futures::executor::block_on;
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 
 #[path = "support/profile.rs"]
 mod profile;
@@ -502,4 +506,198 @@ fn rfc4918_11_5_a_put_over_a_storage_limit_is_a_plain_507() {
         "{}",
         body(&response)
     );
+}
+
+/// A write backend whose [`DavWriteSystem::Version`] is not its metadata type: the version is a
+/// snapshot string derived from the metadata, or nothing when `provides_version` is off.
+struct VersionedWrite {
+    inner: Memory,
+    provides_version: bool,
+    seen: Arc<Mutex<Option<String>>>,
+}
+
+struct VersionedMeta {
+    inner: memory::Meta,
+    version: String,
+}
+
+impl DavMetaData for VersionedMeta {
+    fn content_length(&self) -> u64 {
+        self.inner.content_length()
+    }
+
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.inner.modified()
+    }
+
+    fn is_dir(&self) -> bool {
+        self.inner.is_dir()
+    }
+
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.inner.etag()
+    }
+}
+
+impl DavResolve for VersionedWrite {
+    type Target = memory::PathTarget;
+
+    fn resolve<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<Self::Target, DavResolveError>> + Send + 'a {
+        self.inner.resolve(path)
+    }
+}
+
+impl DavFileSystem for VersionedWrite {
+    type Metadata = VersionedMeta;
+
+    async fn metadata<'a>(
+        &'a self,
+        target: &'a memory::PathTarget,
+    ) -> Result<Self::Metadata, DavBackendError> {
+        let inner = self.inner.metadata(target).await?;
+        let version = format!("snapshot:{}", inner.etag.clone().unwrap_or_default());
+        Ok(VersionedMeta { inner, version })
+    }
+
+    fn create_dir<'a>(
+        &'a self,
+        target: &'a memory::PathTarget,
+        credentials: DavMutationCredentials,
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send + 'a {
+        self.inner.create_dir(target, credentials)
+    }
+}
+
+struct RecordingWrite;
+
+impl DavWriteHandle for RecordingWrite {
+    fn write_bytes(
+        &mut self,
+        _buf: Bytes,
+    ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_ {
+        std::future::ready(Ok(()))
+    }
+
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+impl DavWriteSystem for VersionedWrite {
+    type Handle = RecordingWrite;
+    type RangeHandle = DavNoRangeWrite;
+    type Version = String;
+
+    fn version<'a>(&'a self, metadata: &'a VersionedMeta) -> Option<&'a String> {
+        self.provides_version.then_some(&metadata.version)
+    }
+
+    fn open_write<'a>(
+        &'a self,
+        _target: &'a memory::PathTarget,
+        mode: DavWriteMode<'a, String>,
+        _options: DavWriteOptions,
+    ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a {
+        if let DavWriteMode::ReplaceUnchanged(version) = mode
+            && let Ok(mut seen) = self.seen.lock()
+        {
+            *seen = Some(version.clone());
+        }
+        std::future::ready(Ok(RecordingWrite))
+    }
+}
+
+fn send_versioned(
+    versioned: &VersionedWrite,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<Result<&'static [u8], DavBodyError>>,
+) -> DavResponse {
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
+    let uri: http::Uri = format!("{PREFIX}{path}").parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        map.append(
+            HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+            HeaderValue::from_str(value).expect("header value"),
+        );
+    }
+    let head = DavRequestHead::parse_known_method(
+        DavMethod::Put,
+        &target,
+        &map,
+        aster_forge_webdav::wire::headers::DavPropfindDepthPolicy::AllowInfinity,
+    )
+    .expect("request head");
+    let body = futures::stream::iter(body.into_iter().map(|chunk| chunk.map(Bytes::from_static)));
+    let snapshot = snapshot(&[DavMethod::Options, DavMethod::Put]);
+    block_on(async {
+        let resolved = versioned
+            .resolve(head.target())
+            .await
+            .expect("the versioned backend resolves every path");
+        let request = DavRequestResource::bind(&head, resolved).expect("the request's own path");
+        put(
+            versioned,
+            &versioned.inner,
+            &request,
+            alice(),
+            &snapshot,
+            body,
+            PREFIX,
+        )
+        .await
+    })
+}
+
+/// A precondition-bound write is bound to the backend's version token from
+/// [`DavWriteSystem::version`], not to its metadata type: `ReplaceUnchanged` carries the version
+/// value, which here is a string distinct from the entity tag the preconditions compared.
+#[test]
+fn replace_unchanged_binds_the_write_to_the_backends_version() {
+    let versioned = VersionedWrite {
+        inner: Memory::new(&[], &["/a.txt"]),
+        provides_version: true,
+        seen: Arc::new(Mutex::new(None)),
+    };
+    let response = send_versioned(
+        &versioned,
+        "/a.txt",
+        &[("If-Match", "\"v1\"")],
+        vec![Ok(b"new".as_slice())],
+    );
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        versioned.seen.lock().unwrap().clone(),
+        Some("snapshot:v1".to_owned())
+    );
+}
+
+/// When the metadata cannot name a version, a precondition-bound write fails closed with 412 and
+/// never opens the write port.
+#[test]
+fn a_write_without_a_backend_version_fails_closed_with_412() {
+    let versioned = VersionedWrite {
+        inner: Memory::new(&[], &["/a.txt"]),
+        provides_version: false,
+        seen: Arc::new(Mutex::new(None)),
+    };
+    let response = send_versioned(
+        &versioned,
+        "/a.txt",
+        &[("If-Match", "\"v1\"")],
+        vec![Ok(b"new".as_slice())],
+    );
+    assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(versioned.seen.lock().unwrap().clone(), None);
 }

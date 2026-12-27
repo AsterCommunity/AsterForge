@@ -396,3 +396,53 @@ fn protocol_and_backend_failures_are_mapped_by_forge() {
         assert_eq!(response.headers.get(CACHE_CONTROL).unwrap(), "no-store");
     }
 }
+
+/// RFC 9110 §13.1.5 compares If-Range strongly, so a weak current tag never matches; RFC 9110
+/// §8.8.3 renders it `W/"…"` on 304 and 412, and `If-None-Match` matches it weakly while
+/// `If-Match` does not.
+#[test]
+fn weak_current_entity_tag_renders_weak_and_never_satisfies_if_range_or_if_match() {
+    let metadata = || Metadata {
+        length: 20,
+        content_type: "text/plain",
+        etag: Some("etag-1"),
+        weak: true,
+        modified: representation_time(),
+    };
+    let mut range = HeaderMap::new();
+    range.insert(RANGE, HeaderValue::from_static("bytes=0-1"));
+    range.insert(IF_RANGE, HeaderValue::from_static("\"etag-1\""));
+    let plan = aster_forge_webdav::wire::response::plan_download_response(
+        &range,
+        DavDownloadMethod::Get,
+        metadata(),
+    )
+    .map(Planned::from)
+    .expect("If-Range should plan");
+    assert_eq!(plan.response.status, StatusCode::OK);
+    assert_eq!(plan.response.headers.get(ETAG).unwrap(), "W/\"etag-1\"");
+
+    let mut not_modified = HeaderMap::new();
+    not_modified.insert(IF_NONE_MATCH, HeaderValue::from_static("\"etag-1\""));
+    let plan = aster_forge_webdav::wire::response::plan_download_response(
+        &not_modified,
+        DavDownloadMethod::Get,
+        metadata(),
+    )
+    .map(Planned::from)
+    .expect("If-None-Match should weakly match");
+    assert_eq!(plan.response.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(plan.response.headers.get(ETAG).unwrap(), "W/\"etag-1\"");
+
+    let mut failed = HeaderMap::new();
+    failed.insert(IF_MATCH, HeaderValue::from_static("\"etag-1\""));
+    let plan = aster_forge_webdav::wire::response::plan_download_response(
+        &failed,
+        DavDownloadMethod::Get,
+        metadata(),
+    )
+    .map(Planned::from)
+    .expect("If-Match should refuse a weak current tag");
+    assert_eq!(plan.response.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(plan.response.headers.get(ETAG).unwrap(), "W/\"etag-1\"");
+}

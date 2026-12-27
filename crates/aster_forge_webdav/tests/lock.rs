@@ -774,7 +774,7 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
         PREFIX,
         &DavLockRefusal::TokenNotSubmitted {
             lock_root: path.clone(),
-            checked: path.clone(),
+            checked: Some(path.clone()),
         }
         .into(),
     );
@@ -788,7 +788,7 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
         PREFIX,
         &DavLockRefusal::NotUsable {
             lock_root: path.clone(),
-            checked: path,
+            checked: Some(path),
         }
         .into(),
     );

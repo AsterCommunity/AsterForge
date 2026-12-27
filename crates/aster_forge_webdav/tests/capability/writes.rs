@@ -143,6 +143,11 @@ impl DavFileSystem for NoRanges {
 impl DavWriteSystem for NoRanges {
     type Handle = MemoryWrite;
     type RangeHandle = DavNoRangeWrite;
+    type Version = Meta;
+
+    fn version<'a>(&'a self, metadata: &'a Meta) -> Option<&'a Meta> {
+        Some(metadata)
+    }
 
     fn open_write<'a>(
         &'a self,
