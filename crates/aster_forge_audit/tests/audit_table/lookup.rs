@@ -105,6 +105,81 @@ pub(super) async fn lookups_find_stored_rows_by_key_and_record(backend: Backend)
         .expect("store other");
     assert_eq!(store.find_record(&never).await.expect("lookup"), None);
 
+    derived_key_chain_is_followed(&store, &db).await;
+
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// A derived key that is itself taken sends the writer to another derivation; the lookup
+/// follows the chain and never returns the row holding an intermediate key.
+async fn derived_key_chain_is_followed(store: &AuditLogStore, db: &DatabaseConnection) {
+    // A derived key that is itself taken sends the writer to another derivation; the lookup
+    // follows the chain and never returns the row holding an intermediate key.
+    let chain_key = key("lookup-chain");
+    let record_a = accepted(vec![(keyed(&chain_key, "lookup.chain.a", 1), at(10, 0))])
+        .await
+        .pop()
+        .expect("one record");
+    store.create_many(vec![record_a]).await.expect("store a");
+    let record_b = accepted(vec![(keyed(&chain_key, "lookup.chain.b", 2), at(11, 0))])
+        .await
+        .pop()
+        .expect("one record");
+    store
+        .create_many(vec![record_b.clone()])
+        .await
+        .expect("store b at the first derived key");
+    let first_derived = store
+        .find_record(&record_b)
+        .await
+        .expect("lookup")
+        .expect("row at the first derived key");
+    assert_eq!(first_derived.action, "lookup.chain.b");
+    assert_ne!(first_derived.idempotency_key, chain_key);
+    db.execute_sql(&format!(
+        "DELETE FROM {TABLE} WHERE id = {}",
+        first_derived.id
+    ))
+    .await
+    .expect("free the first derived key");
+
+    let mut occupant = request("lookup.chain.c");
+    occupant.idempotency_key = first_derived.idempotency_key.clone();
+    let occupant_record = accepted(vec![(occupant, at(12, 0))])
+        .await
+        .pop()
+        .expect("one record");
+    store
+        .create_many(vec![occupant_record])
+        .await
+        .expect("occupy the first derived key");
+    assert_eq!(
+        store.find_record(&record_b).await.expect("lookup"),
+        None,
+        "the intermediate key holds another request and the next derivation is empty"
+    );
+    store
+        .create_many(vec![record_b.clone()])
+        .await
+        .expect("store b at the second derived key");
+    let second_derived = store
+        .find_record(&record_b)
+        .await
+        .expect("lookup")
+        .expect("row at the second derived key");
+    assert_eq!(second_derived.action, "lookup.chain.b");
+    assert_ne!(second_derived.idempotency_key, chain_key);
+    assert_ne!(
+        second_derived.idempotency_key,
+        first_derived.idempotency_key
+    );
+    assert_eq!(
+        store
+            .find_by_idempotency_key(&first_derived.idempotency_key)
+            .await
+            .expect("lookup occupant")
+            .map(|entry| entry.action),
+        Some("lookup.chain.c".to_owned())
+    );
 }

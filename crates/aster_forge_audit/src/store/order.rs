@@ -119,8 +119,8 @@ impl AuditLogSortValue {
 /// (the page's `next_cursor`); a product that sends it to a client serializes the cursor with
 /// serde (`{"direction": ..., "value": ..., "id": ...}`) and deserializes it back.
 ///
-/// Deserialization checks structure only, like every cursor: an unknown key, a missing field
-/// or a value a backend cannot store fails here, and the order check is the store's
+/// Deserialization checks structure only, like every cursor: an unknown key or a missing
+/// field fails here, and the order check is the store's
 /// ([`AuditLogQueryError::CursorOrderMismatch`](super::AuditLogQueryError::CursorOrderMismatch)).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditLogCursor {

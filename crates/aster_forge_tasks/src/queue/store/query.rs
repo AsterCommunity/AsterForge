@@ -471,14 +471,15 @@ async fn find_on(
 }
 
 /// How many ids of a `matches_in` chunk fit one statement beside the filter's own binds: the
-/// namespace, the kind when one is named, the subject when set and each named status take a
-/// parameter too.
+/// namespace, the `LIMIT 1` (`SeaQuery` binds it too), the kind when one is named, the subject
+/// when set and each named status take a parameter too.
 fn id_chunk_capacity(max_bind: usize, filter: &TaskListFilter<'_>) -> usize {
     let kind = match filter.kind {
         TaskKindFilter::Any => 0,
         TaskKindFilter::Only(_) | TaskKindFilter::Nothing => 1,
     };
     let fixed = 1_usize
+        .saturating_add(1)
         .saturating_add(kind)
         .saturating_add(usize::from(filter.subject.is_some()))
         .saturating_add(filter.statuses.len());
@@ -498,7 +499,11 @@ mod tests {
     #[test]
     fn id_chunks_leave_room_for_the_filter_binds() {
         let empty = TaskListFilter::default();
-        assert_eq!(id_chunk_capacity(10, &empty), 9, "namespace takes one");
+        assert_eq!(
+            id_chunk_capacity(10, &empty),
+            8,
+            "namespace and LIMIT take two"
+        );
         let full = TaskListFilter {
             kind: TaskKindFilter::Only(TaskKindName::new("render")),
             subject: Some("user:1"),
@@ -506,9 +511,43 @@ mod tests {
         };
         assert_eq!(
             id_chunk_capacity(10, &full),
-            5,
-            "namespace, kind, subject, two statuses"
+            4,
+            "namespace, LIMIT, kind, subject and two statuses take six"
         );
         assert_eq!(id_chunk_capacity(2, &full), 1, "never zero");
+    }
+
+    /// A chunk filled to `id_chunk_capacity` binds exactly the backend limit together with
+    /// the filter and the `LIMIT 1`: one id more would overflow `PostgreSQL`'s 65,535.
+    #[test]
+    fn a_full_id_chunk_binds_exactly_the_backend_limit() {
+        use super::super::entity::task::{Column, Entity};
+        use aster_forge_db::bind_limit::max_bind_parameters;
+        use aster_forge_utils::reverse_dns::ReverseDns;
+        use sea_orm::{
+            ColumnTrait as _, DbBackend, EntityTrait as _, QueryFilter as _, QuerySelect as _,
+            QueryTrait as _,
+        };
+
+        let namespace = ReverseDns::new("com.astercosm.forge.test");
+        let filter = TaskListFilter {
+            kind: TaskKindFilter::Only(TaskKindName::new("render")),
+            subject: Some("user:1"),
+            statuses: &[TaskStatus::Pending],
+        };
+        let max = max_bind_parameters(DbBackend::Postgres);
+        let capacity = id_chunk_capacity(max, &filter);
+        let ids: Vec<i64> = (0..i64::try_from(capacity).expect("small")).collect();
+        let condition = filter
+            .condition(&namespace, Some(filter.statuses))
+            .add(Column::Id.is_in(ids));
+        let sql = Entity::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(condition)
+            .limit(1)
+            .build(DbBackend::Postgres)
+            .sql;
+        assert_eq!(sql.matches('$').count(), max, "{sql}");
     }
 }

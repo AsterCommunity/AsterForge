@@ -270,9 +270,10 @@ impl TaskQueue {
     /// retry: attempts and the run's columns reset, the stored steps start over (under the
     /// task's row lock). Wake the consumers after the commit ([`Self::wake`]).
     ///
-    /// Only a failed task whose failure allows a manual retry is requeued. Every other task,
-    /// a canceled task included, answers [`RetryOutcome::NotFailed`] and changes nothing: a
-    /// canceled task is terminal, retrying it means queueing a new task.
+    /// A failed task whose failure allows a manual retry is requeued; a failed task that does
+    /// not answers [`RetryOutcome::NotRetryable`]; every task that has not failed, a canceled
+    /// task included, answers [`RetryOutcome::NotFailed`] and changes nothing. A canceled task
+    /// is terminal: retrying it means queueing a new task.
     ///
     /// # Errors
     ///

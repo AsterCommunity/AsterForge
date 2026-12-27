@@ -164,9 +164,11 @@ aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
 常用查询参数结构：
 
 - `CreatedAtCursorQuery`、`UpdatedAtCursorQuery`：固定 `after_created_at` / `after_updated_at` 加 `after_id`。
-- `SortValueIdCursorQuery`：`after_value: Option<String>` 加 `after_id: Option<i64>`，值由端点自己编码；`cursor(label)` 返回 `Option<(String, i64)>`。
-- `IdCursorQuery`：只有 `after_id`，`cursor(label)` 返回 `Option<i64>`。
-- `SortOrderNameIdCursorQuery`：`after_sort_order`、`after_name`、`after_id`，`cursor(label)` 返回 `Option<(i32, String, i64)>`。
+- `SortValueIdCursorQuery`：`after_value: Option<String>` 加 `after_id: Option<i64>`，值由端点自己编码；`cursor(label)` 返回 `Result<Option<(String, i64)>, ApiError>`。
+- `IdCursorQuery`：只有 `after_id`，`cursor(label)` 返回 `Result<Option<i64>, ApiError>`。
+- `SortOrderNameIdCursorQuery`：`after_sort_order`、`after_name`、`after_id`，`cursor(label)` 返回 `Result<Option<(i32, String, i64)>, ApiError>`。
+
+三个 `cursor(label)` 先用 `?` 把校验错误（`ApiError::InvalidCursor`）传播出去，再处理里面的 `Option`：`None` 是第一页。
 
 三个带 `.cursor(label)` 的结构把校验交给同名 `parse_*` 函数，只检查结构（缺项、空白值、非正 id）；带 `openapi` 时它们和固定结构一样派生 `IntoParams` / `ToSchema`。
 

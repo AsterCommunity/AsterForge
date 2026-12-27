@@ -139,10 +139,12 @@ impl AuditLogStore {
     }
 
     /// The stored row of a writer-accepted `record`: the row under its idempotency key when
-    /// that row holds the same request content, or the row under the derived conflict key the
-    /// writer stores an entry with when its key belongs to a different request (#457). `None`
-    /// when neither exists, so a record the writer may have stored before a lost answer is
-    /// found without scanning a time range.
+    /// that row holds the same request content, or the row under a derived conflict key the
+    /// writer stores an entry with when its key belongs to a different request (#457); the
+    /// writer derives again when that key is taken too, and this lookup follows the same chain.
+    /// A row under any key in the chain is returned only when its request digest equals the
+    /// record's; `None` when the chain ends at a missing key. A record the writer may have
+    /// stored before a lost answer is found without scanning a time range.
     ///
     /// # Errors
     ///
@@ -159,21 +161,21 @@ impl AuditLogStore {
             ip_address: request.ip_address.as_deref(),
             user_agent: request.user_agent.as_deref(),
         });
-        let derived = derived_key_text(request.idempotency_key.as_str(), &digest);
-        Entity::find()
-            .filter(
-                Condition::any()
-                    .add(
-                        Condition::all()
-                            .add(Column::IdempotencyKey.eq(request.idempotency_key.as_str()))
-                            .add(Column::RequestDigest.eq(digest.to_vec())),
-                    )
-                    .add(Column::IdempotencyKey.eq(derived.as_str())),
-            )
-            .one(&self.db)
-            .await
-            .map_err(database)
-            .map(|row| row.map(AuditLogEntry::from))
+        let mut key = request.idempotency_key.as_str().to_owned();
+        loop {
+            let row = Entity::find()
+                .filter(Column::IdempotencyKey.eq(key.as_str()))
+                .one(&self.db)
+                .await
+                .map_err(database)?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            if row.request_digest.as_slice() == digest.as_slice() {
+                return Ok(Some(AuditLogEntry::from(row)));
+            }
+            key = derived_key_text(&key, &digest);
+        }
     }
 
     /// Counts rows created in `[start, end)`.
