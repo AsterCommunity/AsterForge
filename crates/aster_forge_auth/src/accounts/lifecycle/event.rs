@@ -180,7 +180,8 @@ pub enum Event<'a> {
     },
     /// The account's owner finishes the access review in a session
     /// (`AccountFlows::finish_access_review`): only the session the password reset opened may.
-    /// The other way a review ends is an administrator's [`AdminChange::TemporaryPassword`].
+    /// The other way a review ends is an administrator's [`AdminChange::TemporaryPassword`] or
+    /// required [`AdminChange::PasswordChange`].
     FinishAccessReview {
         /// How the session it is asked in was opened, as its row says under the account's lock.
         session: SessionOrigin,

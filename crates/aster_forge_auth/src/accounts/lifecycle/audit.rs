@@ -149,8 +149,9 @@ pub enum AccountEvent {
     /// it (`AccountFlows::finish_access_review`): the session it was finished in goes on at a new
     /// session version, restricted only by a password change still due, and every other session
     /// ended; the owner acted, so `FlowAudit::actor` is `None`. Or an administrator set a
-    /// temporary password (`AdminChange::TemporaryPassword`, audited beside it): every session
-    /// ended, and `FlowAudit::actor` is the administrator.
+    /// temporary password (`AdminChange::TemporaryPassword`) or required a password change
+    /// (`AdminChange::PasswordChange(PasswordChangeDue::Required)`), audited beside it: every
+    /// session ended, and `FlowAudit::actor` is the administrator.
     AccessReviewFinished,
     /// An email change was asked for
     /// (`AccountFlows::request_email_change`): the

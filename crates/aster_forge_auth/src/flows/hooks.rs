@@ -927,9 +927,10 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// earlier changes leave it, and one refusal refuses the batch (each refused change audited).
     /// A creation asks before its name is claimed, an invitation before its address's allowance.
     ///
-    /// An [`AdminChange::TemporaryPassword`] also ends the access review a password reset made
-    /// due: a product that lets only some administrators vouch for an account under review
-    /// refuses it for the others when `target.access_review_due()`.
+    /// An [`AdminChange::TemporaryPassword`] or a required [`AdminChange::PasswordChange`] also
+    /// ends the access review a password reset made due: a product that lets only some
+    /// administrators vouch for an account under review refuses it for the others when
+    /// `target.access_review_due()`.
     fn may_administer_in(
         &self,
         txn: TransactionRef<'_>,

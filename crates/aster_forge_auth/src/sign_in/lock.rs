@@ -243,8 +243,7 @@ impl AccountStore {
     /// [`AccountFlows::reverify_methods`](crate::flows::AccountFlows::reverify_methods): an
     /// account with no in-place factor (`ReverifyMethods::ProviderOnly`) has nothing to answer
     /// the prompt with, and the product guides it to sign in again through its linked external
-    /// provider ([`ExternalFlows::start_login`](crate::external::sign_in::ExternalFlows::start_login))
-    /// instead.
+    /// provider (`ExternalFlows::start_login`, feature `external`) instead.
     ///
     /// The pending confirmation is completed by the second-factor step in this transaction
     /// (`MfaStore::second_factor_in`, or
