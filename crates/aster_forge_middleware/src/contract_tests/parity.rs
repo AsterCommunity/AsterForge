@@ -339,6 +339,31 @@ async fn an_untrusted_peer_forwarding_warns_once_alike() {
     }
 }
 
+/// The default empty list behind an undeclared proxy: the first request carrying forwarding
+/// headers logs one WARN on both stacks, naming the `private` keyword and the request origin,
+/// and later requests log nothing more.
+#[actix_web::test]
+async fn an_empty_list_with_forwarded_headers_warns_once_alike() {
+    let forwarding = Parts {
+        peer: Some("203.0.113.9:4000"),
+        headers: &[
+            ("x-forwarded-for", "198.51.100.2"),
+            ("x-forwarded-proto", "https"),
+        ],
+    };
+    for warnings in forwarding_warnings(&[], &[forwarding, forwarding]).await {
+        let [warning] = warnings.as_slice() else {
+            panic!("one WARN expected: {warnings:?}");
+        };
+        assert!(warning.message.contains("trusted_proxies"), "{warning:?}");
+        assert!(warning.message.contains("private"), "{warning:?}");
+        assert!(warning.message.contains("request origin"), "{warning:?}");
+        let logged = format!("{warning:?}");
+        assert!(!logged.contains("203.0.113.9"), "{logged}");
+        assert!(!logged.contains("198.51.100"), "{logged}");
+    }
+}
+
 /// Nothing is logged on either stack for a trusted proxy's forwarding headers, for a request
 /// without forwarding headers, or for a direct deployment (no trusted proxy) without them.
 #[actix_web::test]

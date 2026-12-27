@@ -253,6 +253,11 @@ fn the_private_preset_refuses_entries_it_covers() {
         refused(&["private", "10.0.0.0/8", "not-a-proxy"]),
         TrustedProxyError::CoveredByPreset { position: 2 }
     );
+    // An invalid entry still refuses the whole list next to the keyword.
+    assert_eq!(
+        refused(&["private", "not-a-proxy"]),
+        TrustedProxyError::InvalidAddress { position: 2 }
+    );
     // The keyword is exact: case and surrounding whitespace are not accepted.
     assert_eq!(
         refused(&["PRIVATE"]),
