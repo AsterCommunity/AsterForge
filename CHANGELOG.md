@@ -51,10 +51,10 @@
 - **`ProviderPolicy::mail: MailAvailability` and early sign-in refusals (`aster_forge_auth`, #1013)** — `MailAvailability::{Available, Unavailable}` says whether the instance can send mail (breaking: `ProviderPolicy` literals set it). A sign-in that would need the mail step is refused before a pending flow is stored, with `ExternalRejection::MailUnavailable` when mail is unconfigured and `ExternalRejection::RegistrationClosed` when registration is closed; the mail step refuses the same with `MailStepRejection::{MailUnavailable, RegistrationClosed}`, writing and mailing nothing. A vouched address with an existing account still goes to the link page and immediate creation still signs in without mail.
 - **OIDC honours `email_verified_claim` (`aster_forge_external_auth`, #1013)** — the generic OIDC
   driver, and Google through it, reads the configured claim name, dotted path or JSON pointer
-  from the verified ID token (`email_verified` when unset), accepting a JSON bool or the strings
-  `"true"`/`"false"` as the OAuth2 driver does; only an explicit true is
-  `EmailVerification::Verified`. Non-standard ID token claims stay available to profile
-  extraction.
+  from the verified ID token (`email_verified` when unset); a custom claim accepts a JSON bool or
+  the strings `"true"`/`"false"` as the OAuth2 driver does, while the standard `email_verified`
+  claim stays a JSON bool. Only an explicit true is `EmailVerification::Verified`. Non-standard
+  ID token claims stay available to profile extraction.
 - **A passwordless account sets its first password (`aster_forge_auth`)** — an account an
   external provider created has no local password and starts `Password::None`. Setting a first
   password now goes through the one entry, `AccountFlows::change_password`, with
