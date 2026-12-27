@@ -12,7 +12,7 @@ pub use config::{
     ConfigSyncBackend, ConfigSyncConfig, UnknownConfigSyncBackend, build_config_sync_runtime,
 };
 pub use message::{ConfigReloadDecision, ConfigReloadMessage, MAX_RELOAD_MESSAGE_BYTES};
-#[cfg(feature = "test-support")]
+#[cfg(feature = "test-support-notification")]
 pub use notifier::PublishedReloads;
 #[cfg(feature = "redis-pubsub")]
 pub use notifier::RedisConfigChangeNotifier;

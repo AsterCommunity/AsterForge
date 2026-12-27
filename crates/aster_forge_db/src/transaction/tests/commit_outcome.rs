@@ -8,9 +8,9 @@ use super::super::{
 use super::rollback_failure::FAILING_COMMIT;
 use super::sqlite_db;
 use crate::ExecuteSql as _;
-use crate::testing::commit_failure::fail_commit;
+use crate::testing::commit_failure::{fail_commit, fail_commit_supported};
 use crate::{DatabaseErrorKind, DbError, DriverError, DriverStage};
-use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait};
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, TransactionTrait};
 
 const DEFERRED_FK_SCHEMA: &str = "PRAGMA foreign_keys = ON; \
      CREATE TABLE parent (id INTEGER PRIMARY KEY); \
@@ -193,6 +193,15 @@ async fn manual_commit_reports_a_deferred_key_failure_as_a_rollback() {
         error.database_error_kind(),
         Some(DatabaseErrorKind::ForeignKeyConstraint)
     );
+}
+
+/// Only `PostgreSQL` can inject an unknown `COMMIT` outcome; the predicate agrees with
+/// [`fail_commit`]'s backend check (#575, #987).
+#[test]
+fn fail_commit_is_supported_only_on_postgres() {
+    assert!(fail_commit_supported(DatabaseBackend::Postgres));
+    assert!(!fail_commit_supported(DatabaseBackend::Sqlite));
+    assert!(!fail_commit_supported(DatabaseBackend::MySql));
 }
 
 /// `fail_commit` refuses `SQLite`: it can't make a `COMMIT`'s outcome unknown there (#575).
