@@ -123,14 +123,16 @@ pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
     let store = Leases::connect(&ready, clock);
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, 30)
     );
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Importing instead copies the lease without a `generation` column (the target's default 0), so
-/// the old owner stays the holder and the next takeover gets generation 1.
+/// the old owner stays the holder and the next takeover gets generation 1. The copied owner text
+/// (`old-runtime`) is not a runtime id: an acquisition stands by without owner details, and
+/// `current_holder` reports the unreadable owner instead of hiding the lease (#988).
 pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
     let (database, db) = backend.open().await;
     #[expect(
@@ -159,13 +161,24 @@ pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Back
         }
     );
     let store = Leases::connect(&ready, clock);
+    store.clock.set(now);
+    let error = store
+        .store
+        .current_holder(&LEASE_ID)
+        .await
+        .expect_err("a text owner is not a runtime id");
     assert!(matches!(
-        acquire(&store, "node-a", now, 30).await,
-        RuntimeLeaseAcquire::Standby { owner: Some(owner) } if owner.owner_id == "old-runtime"
+        error,
+        RuntimeLeaseStoreError::StoredOwnerNotRuntimeId(_)
     ));
     assert_eq!(
+        acquire(&store, "node-a", now, 30).await,
+        RuntimeLeaseAcquire::Standby { owner: None },
+        "the imported lease is held; its text owner has no typed details"
+    );
+    assert_eq!(
         acquire(&store, "node-a", now + chrono::Duration::seconds(61), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now + chrono::Duration::seconds(61), 30)
     );
     db.close().await.expect("close");
     database.cleanup().await;

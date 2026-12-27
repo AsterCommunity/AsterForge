@@ -44,20 +44,25 @@ impl RuntimeLeaseDbStore {
     ///
     /// # Errors
     ///
-    /// [`RuntimeLeaseStoreError::Database`] when the row cannot be read.
+    /// [`RuntimeLeaseStoreError::StoredOwnerNotRuntimeId`] when the stored `owner_id` is not a
+    /// runtime id (a row copied from the legacy table), and [`RuntimeLeaseStoreError::Database`]
+    /// when the row cannot be read.
     pub async fn find(
         &self,
         lease_id: &ReverseDns,
     ) -> Result<Option<RuntimeLeaseSnapshot>, RuntimeLeaseStoreError> {
-        Ok(Entity::find_by_id(lease_id.as_str().to_owned())
+        let row = Entity::find_by_id(lease_id.as_str().to_owned())
             .one(&self.db)
             .await
-            .map_err(DbError::from)?
-            .map(|model| RuntimeLeaseSnapshot {
+            .map_err(DbError::from)?;
+        row.map(|model| {
+            Ok(RuntimeLeaseSnapshot {
                 last_renewed_at: model.last_renewed_at,
                 created_at: model.created_at,
                 updated_at: model.updated_at,
-                owner: owner_from_model(model),
-            }))
+                owner: owner_from_model(lease_id, &model)?,
+            })
+        })
+        .transpose()
     }
 }

@@ -78,6 +78,26 @@ fn a_reading_is_storable_from_the_epoch_on() {
     assert_eq!(clock.read(), Err(TimestampProblem::AfterYear9999));
 }
 
+/// `Clock::time_source` hands out the very source the clock and its clones wrap, so a Forge type
+/// built from it reads the same clock in production and under a `ManualClock` (#988).
+#[test]
+fn time_source_is_the_shared_source() {
+    let manual = ManualClock::new(at(1_800_000_000));
+    let source: Arc<dyn TimeSource> = Arc::new(manual.clone());
+    let clock = Clock::new(Arc::clone(&source));
+
+    let shared = clock.time_source();
+    assert!(Arc::ptr_eq(&source, &shared));
+    assert!(Arc::ptr_eq(&shared, &clock.clone().time_source()));
+
+    manual.advance(TimeDelta::seconds(7));
+    assert_eq!(
+        Clock::new(shared).read(),
+        Ok(at(1_800_000_000) + TimeDelta::seconds(7))
+    );
+    assert_eq!(clock.read(), Ok(at(1_800_000_000) + TimeDelta::seconds(7)));
+}
+
 /// A source that breaks its contract and reads inside a leap second is refused, not stored.
 #[test]
 fn a_source_reading_a_leap_second_is_refused() {

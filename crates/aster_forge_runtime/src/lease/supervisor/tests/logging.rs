@@ -16,9 +16,23 @@ use tokio_util::sync::CancellationToken;
 use super::node;
 use crate::lease::supervisor::{
     FencedWrite, RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
+    RuntimeLeaseOwner, runtime_lease_expires_at,
 };
 
 const FAILED: &str = "runtime lease acquisition failed; retrying after the standby interval";
+
+/// An acquired lease for `claim` at `generation`, dated from the Unix epoch: the supervisor reads
+/// no expiry from it.
+fn acquired(claim: &RuntimeLeaseClaim<'_>, generation: i64) -> RuntimeLeaseAcquire {
+    RuntimeLeaseAcquire::Acquired {
+        owner: RuntimeLeaseOwner {
+            lease_id: claim.lease_id.clone(),
+            owner_id: claim.owner_id.clone(),
+            generation,
+            expires_at: runtime_lease_expires_at(chrono::DateTime::UNIX_EPOCH, claim.ttl),
+        },
+    }
+}
 
 #[derive(Debug)]
 struct Unavailable;
@@ -41,12 +55,12 @@ impl crate::lease::supervisor::RuntimeLeaseStore for Arc<FlakyStore> {
 
     async fn try_acquire(
         &self,
-        _: RuntimeLeaseClaim<'_>,
+        claim: RuntimeLeaseClaim<'_>,
     ) -> Result<RuntimeLeaseAcquire, Unavailable> {
         if self.attempts.fetch_add(1, Ordering::SeqCst) < self.failures {
             Err(Unavailable)
         } else {
-            Ok(RuntimeLeaseAcquire::Acquired { generation: 7 })
+            Ok(acquired(&claim, 7))
         }
     }
 
@@ -160,9 +174,9 @@ impl crate::lease::supervisor::RuntimeLeaseStore for Arc<RenewFailures> {
 
     async fn try_acquire(
         &self,
-        _: RuntimeLeaseClaim<'_>,
+        claim: RuntimeLeaseClaim<'_>,
     ) -> Result<RuntimeLeaseAcquire, Unavailable> {
-        Ok(RuntimeLeaseAcquire::Acquired { generation: 1 })
+        Ok(acquired(&claim, 1))
     }
 
     async fn renew(&self, _: &RuntimeLeaseFence, _: Duration) -> Result<FencedWrite, Unavailable> {

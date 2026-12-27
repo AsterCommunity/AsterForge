@@ -298,20 +298,19 @@ Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemC
 
 - **store**（auth 的 MFA、验证 token、冷却，mail，audit，external_auth 的身份与登录流程表，config，runtime 租约，tasks 的 scheduled task 表）：方法不接收时钟参数，请求里也不带 `now`。
 - **产品实现的 trait**（tasks 的认领、heartbeat、重试/失败，auth 的 refresh 轮换）：Forge 只给时长（`LeaseTtl`、`retry_delay`），从不给读数；实现在自己的锁之后用自己的 `Clock` 读（见 `aster_forge_tasks`、`aster_forge_auth` 文档）。
-- **五处有文档的豁免**直接读 `TimeSource`，各带 `#[expect(clippy::disallowed_methods, reason = "exemption N of #404 ...")]`：`Clock` 自己的那一次读取；auth 的 `unix_seconds`（JWT 与登录退避：验 token 和退避都不碰数据库，读数之前没有数据库锁）；cache 内存 GCRA 的 `acquire`（在自己的桶互斥锁之后读）；OTLP 导出器的“最近一次成功”诊断时间（只给运维看，不存储不比较）；config 迁移备份文件名里的时间（`migrate_config(.., &dyn TimeSource)`，数据库存在之前读，只是文件名）。所以 JWT（`JwtSigner::new` / `JwtVerifier::new`）、登录退避（`LoginBackoff::new`）和 GCRA（`GcraLimiter::new`）在唯一的构造函数里接收 `Arc<dyn TimeSource>`，没有自己建 `SystemClock` 的默认构造（#443）：产品把建 `Clock` 用的同一个来源传给它们，测试的 `ManualClock` 因此同时驱动 store、登录退避、JWT 过期和本地限流。`Clock` 没有取出来源的方法，来源由产品在启动时持有：
+- **五处有文档的豁免**直接读 `TimeSource`，各带 `#[expect(clippy::disallowed_methods, reason = "exemption N of #404 ...")]`：`Clock` 自己的那一次读取；auth 的 `unix_seconds`（JWT 与登录退避：验 token 和退避都不碰数据库，读数之前没有数据库锁）；cache 内存 GCRA 的 `acquire`（在自己的桶互斥锁之后读）；OTLP 导出器的“最近一次成功”诊断时间（只给运维看，不存储不比较）；config 迁移备份文件名里的时间（`migrate_config(.., &dyn TimeSource)`，数据库存在之前读，只是文件名）。所以 JWT（`JwtSigner::new` / `JwtVerifier::new`）、登录退避（`LoginBackoff::new`）和 GCRA（`GcraLimiter::new`）在唯一的构造函数里接收 `Arc<dyn TimeSource>`，没有自己建 `SystemClock` 的默认构造（#443）：产品把建 `Clock` 用的同一个来源传给它们，测试的 `ManualClock` 因此同时驱动 store、登录退避、JWT 过期和本地限流。持有 `Clock` 的代码用 `Clock::time_source()` 交出它包裹的来源（#988），不必另存一个 `Arc`：
 
 ```rust
 use std::sync::Arc;
 use aster_forge_db::clock::Clock;
-use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::time::SystemClock;
 
 // 启动时建一次：测试换成 Arc::new(manual.clone())。
-let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
-let clock = Clock::new(time_source.clone());
+let clock = Clock::new(Arc::new(SystemClock));
 let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-let limiter = GcraLimiter::new(cache.clone(), cfg.rate_limit.redis_eviction, time_source.clone()).await?;
-let backoff = LoginBackoff::new(cache, limiter.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
-let verifier = JwtVerifier::new(key, jwt_policy, JwtLeeway::secs::<0>(), time_source);
+let limiter = GcraLimiter::new(cache.clone(), cfg.rate_limit.redis_eviction, clock.time_source()).await?;
+let backoff = LoginBackoff::new(cache, limiter.clone(), ReverseDns::new("com.example.product.login"), policy, clock.time_source());
+let verifier = JwtVerifier::new(key, jwt_policy, JwtLeeway::secs::<0>(), clock.time_source());
 let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's key and domain
 ```
 

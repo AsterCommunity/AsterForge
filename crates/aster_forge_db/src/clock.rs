@@ -12,8 +12,9 @@
 //! [`ForgeReady`](crate::schema::ForgeReady) ([`verify`](crate::schema::verify),
 //! [`SchemaPreflight::new`](crate::schema::SchemaPreflight::new) or
 //! `run_product_migrations`; every store built from it gets that clock from
-//! [`Verified::into_parts`](crate::schema::Verified::into_parts)) and keeps another for its own
-//! reads. The clock reads only:
+//! [`Verified::into_parts`](crate::schema::Verified::into_parts)) and shares one source with the
+//! Forge APIs that take an `Arc<dyn TimeSource>` (`GcraLimiter::new`, `LoginBackoff::new`) by
+//! calling [`Clock::time_source`] on its handle or on a clone (#988). The clock reads only:
 //!
 //! - [`TxnClock::now`], given a [`Held`] lock witness: a [`Locked`](crate::lock::Locked) row from
 //!   a locking read or an ensure-and-lock ([`ensure_locked`](crate::lock::ensure_locked)), also
@@ -105,6 +106,16 @@
 //! }
 //! ```
 //!
+//! and a function handed only the `&TxnClock` cannot reach the source either:
+//! [`Clock::time_source`] is on the outer handle, not on `TxnClock`:
+//!
+//! ```compile_fail,E0599
+//! use aster_forge_db::clock::TxnClock;
+//! fn inner(clock: &TxnClock) {
+//!     let _ = clock.time_source();
+//! }
+//! ```
+//!
 //! and a [`TxnClock`] is built only by [`Clock::new`]:
 //!
 //! ```compile_fail,E0423
@@ -130,7 +141,8 @@ use crate::lock::Held;
 /// within the range every backend stores, not before the Unix epoch.
 ///
 /// The one inside a [`Clock`], reached as `&TxnClock` through its `Deref`. There is no
-/// constructor, no `Deref` and no accessor for the source inside.
+/// constructor, no `Deref` and no accessor for the source inside; [`Clock::time_source`] is on
+/// the outer handle, which a function that takes a lock is not handed.
 #[derive(Clone)]
 pub struct TxnClock(Arc<dyn TimeSource>);
 
@@ -181,7 +193,8 @@ impl std::fmt::Debug for TxnClock {
 /// its [`TxnClock`]) or with a named [`WaitBound`] (see the [module documentation](self)).
 ///
 /// Cloning shares the source. It derefs to its [`TxnClock`], the handle a function that takes a
-/// lock receives; there is no accessor for the source inside.
+/// lock receives; [`Clock::time_source`] hands the shared source to the Forge APIs that take one,
+/// and a `&TxnClock` cannot reach it.
 #[derive(Clone)]
 pub struct Clock(TxnClock);
 
@@ -193,6 +206,21 @@ impl Clock {
     #[must_use]
     pub fn new(source: Arc<dyn TimeSource>) -> Self {
         Self(TxnClock(source))
+    }
+
+    /// The process's one time source, the `Arc` this clock wraps: for Forge types that take it in
+    /// their constructor (`aster_forge_cache::GcraLimiter::new`, `LoginBackoff::new`), so they
+    /// read the same source as this clock and the stores built from it (one `ManualClock` in
+    /// tests) instead of a product holding a second `Arc` or building a `SystemClock` of its own
+    /// (#443, #988).
+    ///
+    /// This is not a reading: read time through [`Clock`]'s methods, and never call
+    /// [`TimeSource::now`] on the returned handle (the shared clippy contract refuses it outside
+    /// Forge's documented exemptions). A function that takes a lock is handed `&TxnClock`, which
+    /// has no accessor.
+    #[must_use]
+    pub fn time_source(&self) -> Arc<dyn TimeSource> {
+        Arc::clone(&self.0.0)
     }
 
     /// The current time where no lock precedes the reading: a plain read, a cleanup, a fenced

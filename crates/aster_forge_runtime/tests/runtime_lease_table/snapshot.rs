@@ -29,7 +29,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
             .await
             .expect("find")
             .map(|row| StoredLease {
-                owner_id: row.owner.owner_id,
+                owner_id: row.owner.owner_id.to_string(),
                 generation: row.owner.generation,
                 expires_at: row.owner.expires_at,
                 last_renewed_at: row.last_renewed_at,
@@ -42,7 +42,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     let given = utc("2026-06-01T12:00:00.123456Z");
     assert_eq!(
         acquire(&store, "node-a", given, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, given, 30)
     );
     let acquired = stored_lease(&db).await;
     assert_eq!(find().await.as_ref(), Some(&acquired));
@@ -78,7 +78,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     // A takeover updates the row in place: created_at stays, the owner and generation move.
     assert_eq!(
         acquire(&store, "node-b", expired_at, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, expired_at, 30)
     );
     let taken_over = find().await.expect("row");
     assert_eq!(taken_over, stored_lease(&db).await);

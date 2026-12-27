@@ -1042,11 +1042,14 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
 时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，插入会记下过时的时间而少活一段，消费会拿过时的 `now`
 比较并接受等待期间已过期的行。这条规则写在类型里，对 store 和产品一样：
 
-- 产品在启动时用 `Clock::new(time_source.clone())`（`time_source` 是进程唯一的 `Arc<dyn TimeSource>`：生产 `SystemClock`，
+- 产品在启动时用 `Clock::new(time_source)`（`time_source` 是进程唯一的 `Arc<dyn TimeSource>`：生产 `SystemClock`，
   测试 `ManualClock`）建一个句柄，克隆一份传给生成 `ForgeReady` 的那个调用（`run_product_migrations`、`SchemaPreflight::new`
   或 `verify`，#445），另一份留在自己的状态里；store 经 `Verified::into_parts()` 拿到同一个句柄。
-  `Clock` 里包着一个 `TxnClock`（`Deref` 到它）；两者都没有取出内部 `TimeSource` 的方法，`TxnClock` 也没有公开的
-  构造函数（只能是某个 `Clock` 里的那一个）。只能读：
+  `Clock` 里包着一个 `TxnClock`（`Deref` 到它）；两者只能读下面列出的方法，`TxnClock` 没有公开的
+  构造函数（只能是某个 `Clock` 里的那一个）。`Clock::time_source()` 是 `Clock` 上唯一的来源出口（#988）：交给构造时
+  收 `Arc<dyn TimeSource>` 的 Forge 类型（`GcraLimiter::new`、`LoginBackoff::new`、`JwtSigner::new`、`JwtVerifier::new`），
+  让它们与时钟共用一个来源，不是读数的方法（直接调 `TimeSource::now` 仍被 clippy 拒绝）；加锁函数只拿到 `&TxnClock`，
+  拿不到来源。读只能是：
   - `TxnClock::now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读、`ensure_locked`，或 store 用 `Locked::map` 交出的
     自己的类型），即已持有的锁；
   - `Inserted::stamp`：插入行的那次读取；

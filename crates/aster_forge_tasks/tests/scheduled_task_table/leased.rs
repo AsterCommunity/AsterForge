@@ -326,7 +326,7 @@ pub(super) async fn the_leader_runs_its_workers_and_releases_the_lease(backend: 
         .await
         .expect("holder")
         .expect("held");
-    assert_eq!(holder.owner_id, leader.as_str());
+    assert_eq!(holder.owner_id, leader);
     assert_eq!(holder.generation, 1);
     let stops = Arc::clone(&group.stops);
     group.stop().await;
@@ -432,10 +432,10 @@ pub(super) async fn a_leader_taken_over_stops_and_stands_by(backend: Backend) {
 
     clock.set(at(10, 0));
     let successor = owner();
-    let RuntimeLeaseAcquire::Acquired { generation } = acquire(&leases, &successor).await else {
+    let RuntimeLeaseAcquire::Acquired { owner } = acquire(&leases, &successor).await else {
         panic!("the expired lease is taken over");
     };
-    assert_eq!(generation, 2);
+    assert_eq!(owner.generation, 2);
     until("the old leader's task stopped", || {
         group.stops.load(Ordering::SeqCst) == 1
     })
@@ -451,7 +451,7 @@ pub(super) async fn a_leader_taken_over_stops_and_stands_by(backend: Backend) {
         .await
         .expect("holder")
         .expect("held");
-    assert_eq!(holder.owner_id, successor.as_str());
+    assert_eq!(holder.owner_id, successor);
     group.stop().await;
     db.close().await.expect("close");
     database.cleanup().await;

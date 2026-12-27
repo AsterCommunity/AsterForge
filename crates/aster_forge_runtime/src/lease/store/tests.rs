@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseBackend, EntityTrait};
+use std::error::Error as _;
 
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db::transaction::with_transaction;
@@ -141,6 +142,26 @@ fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
     }
 }
 
+/// The `Acquired` result of `owner_id` on [`LEASE_ID`]: acquired at `at` (already the store's
+/// microsecond reading) with `ttl_secs`.
+fn acquired_by(
+    owner_id: &str,
+    generation: i64,
+    at: DateTime<Utc>,
+    ttl_secs: u64,
+) -> RuntimeLeaseAcquire {
+    RuntimeLeaseAcquire::Acquired {
+        owner: RuntimeLeaseOwner {
+            lease_id: LEASE_ID.clone(),
+            owner_id: owner(owner_id),
+            generation,
+            expires_at: at
+                + chrono::Duration::from_std(std::time::Duration::from_secs(ttl_secs))
+                    .expect("a small TTL"),
+        },
+    }
+}
+
 async fn acquire(
     store: &Leases,
     owner_id: &str,
@@ -198,7 +219,7 @@ async fn acquiring_new_lease_inserts_owner_at_generation_one() {
     let store = sqlite_store().await;
     assert_eq!(
         acquire(&store, "node-a", start(), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, start(), 30)
     );
     assert_eq!(stored_generation(&store).await, 1);
 }
@@ -211,11 +232,75 @@ async fn held_unexpired_lease_returns_standby_owner_without_moving_the_generatio
 
     match acquire(&store, "node-b", now, 30).await {
         RuntimeLeaseAcquire::Standby { owner: Some(owner) } => {
-            assert_eq!(owner.owner_id, self::owner("node-a").as_str());
+            assert_eq!(owner.owner_id, self::owner("node-a"));
+            assert_eq!(
+                owner,
+                RuntimeLeaseOwner {
+                    lease_id: LEASE_ID.clone(),
+                    owner_id: self::owner("node-a"),
+                    generation: 1,
+                    expires_at: now + chrono::Duration::seconds(30),
+                }
+            );
+            assert_eq!(owner.fence(), fence("node-a", 1));
         }
         other => panic!("expected standby owner, got {other:?}"),
     }
     assert_eq!(stored_generation(&store).await, 1);
+}
+
+/// A row whose stored `owner_id` is not a runtime id (only a lease copied from the legacy
+/// `runtime_leases` table can carry one): an acquisition still sees the lease as held and stands
+/// by without owner details, `current_holder` names the unreadable owner instead of pretending
+/// the lease is free, and the next takeover stores a typed owner (#988).
+#[tokio::test]
+async fn a_stored_owner_that_is_not_a_runtime_id_is_reported_not_hidden() {
+    let store = sqlite_store().await;
+    let now = start();
+    acquire(&store, "node-a", now, 30).await;
+    store
+        .store
+        .db
+        .execute_sql("UPDATE aster_forge_runtime_leases SET owner_id = 'legacy-owner'")
+        .await
+        .expect("rewrite the owner as legacy text");
+
+    store.clock.set(now);
+    let error = store
+        .store
+        .current_holder(&LEASE_ID)
+        .await
+        .expect_err("a text owner is not a runtime id");
+    assert!(matches!(
+        error,
+        RuntimeLeaseStoreError::StoredOwnerNotRuntimeId(_)
+    ));
+    assert!(
+        error.source().is_some(),
+        "the parse error stays as the source"
+    );
+
+    assert_eq!(
+        acquire(&store, "node-b", now, 30).await,
+        RuntimeLeaseAcquire::Standby { owner: None },
+        "the lease is still held; only its owner details are unavailable"
+    );
+
+    let expiry = now + chrono::Duration::seconds(30);
+    assert_eq!(
+        acquire(&store, "node-b", expiry, 30).await,
+        acquired_by("node-b", 2, expiry, 30)
+    );
+    store.clock.set(expiry);
+    assert_eq!(
+        store.store.current_holder(&LEASE_ID).await.expect("holder"),
+        Some(RuntimeLeaseOwner {
+            lease_id: LEASE_ID.clone(),
+            owner_id: self::owner("node-b"),
+            generation: 2,
+            expires_at: expiry + chrono::Duration::seconds(30),
+        })
+    );
 }
 
 #[tokio::test]
@@ -237,7 +322,7 @@ async fn expiry_is_the_exact_takeover_boundary() {
     ));
     assert_eq!(
         acquire(&store, "node-b", expiry, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, expiry, 30)
     );
 }
 
@@ -247,7 +332,7 @@ async fn every_takeover_increments_the_generation_and_renewal_never_does() {
     let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, 1)
     );
     for second in 0..3 {
         let at = now + chrono::Duration::milliseconds(200 * (second + 1));
@@ -264,17 +349,17 @@ async fn every_takeover_increments_the_generation_and_renewal_never_does() {
     let later = now + chrono::Duration::seconds(5);
     assert_eq!(
         acquire(&store, "node-b", later, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, later, 1)
     );
     let later = later + chrono::Duration::seconds(5);
     assert_eq!(
         acquire(&store, "node-a", later, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 3 }
+        acquired_by("node-a", 3, later, 1)
     );
     // The same owner reacquiring its own live row is a new acquisition too.
     assert_eq!(
         acquire(&store, "node-a", later, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 4 }
+        acquired_by("node-a", 4, later, 30)
     );
 }
 
@@ -315,10 +400,11 @@ async fn reacquisitions_by_the_same_owner_reading_one_generation_have_exactly_on
     assert_eq!(
         outcomes,
         [
-            RuntimeLeaseAcquire::Acquired { generation: 2 },
+            acquired_by("node-a", 2, now, 30),
             RuntimeLeaseAcquire::Standby {
                 owner: Some(RuntimeLeaseOwner {
-                    owner_id: owner("node-a").to_string(),
+                    lease_id: LEASE_ID.clone(),
+                    owner_id: owner("node-a"),
                     generation: 2,
                     expires_at: now + chrono::Duration::seconds(30),
                 }),
@@ -421,7 +507,7 @@ async fn release_requires_matching_fence_and_keeps_the_generation() {
     assert_eq!(stored_generation(&store).await, 1, "release never resets");
     assert_eq!(
         acquire(&store, "node-c", now, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 },
+        acquired_by("node-c", 2, now, 30),
         "a released lease is immediately acquirable at the next generation"
     );
 }
@@ -449,7 +535,7 @@ async fn a_renewal_arriving_after_release_cannot_revive_the_lease() {
     // A claimant whose clock is behind the releaser's still takes over at once.
     assert_eq!(
         acquire(&store, "node-b", now - chrono::Duration::seconds(10), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, now - chrono::Duration::seconds(10), 30)
     );
 }
 
@@ -743,7 +829,17 @@ async fn a_fenced_write_touches_only_its_own_lease() {
         })
         .await
         .expect("acquire the other lease");
-    assert_eq!(other, RuntimeLeaseAcquire::Acquired { generation: 1 });
+    assert_eq!(
+        other,
+        RuntimeLeaseAcquire::Acquired {
+            owner: RuntimeLeaseOwner {
+                lease_id: OTHER_ID.clone(),
+                owner_id: node.clone(),
+                generation: 1,
+                expires_at: now + chrono::Duration::seconds(30),
+            },
+        }
+    );
     let other_row = || async {
         Entity::find_by_id("aster.other".to_string())
             .one(&store.store.db)
