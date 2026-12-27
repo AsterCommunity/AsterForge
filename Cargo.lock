@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_api"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "chrono",
  "serde",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_audit"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_api",
  "aster_forge_config",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cache"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_config",
  "aster_forge_logging",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_config"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_api",
  "aster_forge_config_macros",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_config_macros"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_crypto"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_db"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 dependencies = [
  "actix-rt",
  "aster_forge_api",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_db_migration"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_db",
  "aster_forge_logging",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_events"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_logging",
  "aster_forge_redis",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_mail"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_audit",
  "aster_forge_config",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_metrics"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aster_forge_alloc",
  "aster_forge_cache",
@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_redis"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "aster_forge_tls",
  "aster_forge_utils",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_runtime"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_db",
  "aster_forge_db_migration",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_tasks"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aster_forge_api",
  "aster_forge_config",
@@ -1212,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_validation"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "aster_forge_crypto",
  "icu_casemap",
