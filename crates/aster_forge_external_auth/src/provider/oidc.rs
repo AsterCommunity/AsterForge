@@ -6,19 +6,28 @@
 
 use crate::flow::EmailVerification;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
 use aster_forge_utils::text::FreeText;
 use async_trait::async_trait;
 use openidconnect::core::{
-    CoreAuthenticationFlow, CoreClient, CoreProviderMetadata, CoreTokenResponse,
+    CoreAuthDisplay, CoreAuthPrompt, CoreAuthenticationFlow, CoreErrorResponseType,
+    CoreGenderClaim, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
+    CoreProviderMetadata, CoreRevocableToken, CoreRevocationErrorResponse,
+    CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::{
-    AsyncHttpClient, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
-    HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+    AdditionalClaims, AsyncHttpClient, AuthorizationCode, Client, ClientId, ClientSecret,
+    CsrfToken, EmptyExtraTokenFields, HttpRequest, HttpResponse, IdTokenClaims, IdTokenFields,
+    IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+    StandardErrorResponse, StandardTokenResponse,
 };
 use openidconnect::{EndpointMaybeSet, EndpointNotSet, EndpointSet};
+use serde::{Deserialize, Serialize};
+
+use super::claims::extract_claim_bool;
 
 use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
@@ -115,7 +124,35 @@ impl<'client> AsyncHttpClient<'client> for TokenEndpointClient<'_> {
     }
 }
 
-pub(super) type OidcClient = CoreClient<
+/// Claims beyond the standard set, kept raw so `email_verified_claim` can name any of them.
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(super) struct OidcAdditionalClaims(pub(super) BTreeMap<String, serde_json::Value>);
+
+impl AdditionalClaims for OidcAdditionalClaims {}
+
+pub(super) type OidcIdTokenClaims = IdTokenClaims<OidcAdditionalClaims, CoreGenderClaim>;
+pub(super) type OidcIdTokenFields = IdTokenFields<
+    OidcAdditionalClaims,
+    EmptyExtraTokenFields,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJwsSigningAlgorithm,
+>;
+pub(super) type OidcTokenResponse = StandardTokenResponse<OidcIdTokenFields, CoreTokenType>;
+
+/// The `OpenID` Connect client, keeping non-standard ID token claims for the configured overrides.
+pub(super) type OidcClient = Client<
+    OidcAdditionalClaims,
+    CoreAuthDisplay,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJsonWebKey,
+    CoreAuthPrompt,
+    StandardErrorResponse<CoreErrorResponseType>,
+    OidcTokenResponse,
+    CoreTokenIntrospectionResponse,
+    CoreRevocableToken,
+    CoreRevocationErrorResponse,
     EndpointSet,
     EndpointNotSet,
     EndpointNotSet,
@@ -253,7 +290,7 @@ pub(super) async fn exchange_profile(
         let claims = id_token
             .claims(&verifier, &nonce)
             .map_err(id_token_rejected)?;
-        let profile = profile_from_id_token(claims)?;
+        let profile = profile_from_id_token(provider, claims)?;
         if profile.identity_namespace != provider.require_issuer_url()? {
             return Err(ExternalAuthError::provider(
                 ProviderStep::IdToken,
@@ -316,7 +353,7 @@ pub(super) async fn build_client(
         .filter(|secret| !secret.is_empty())
         .map(ClientSecret::new);
     let redirect_uri = redirect_url(redirect_uri)?;
-    Ok(CoreClient::from_provider_metadata(
+    Ok(OidcClient::from_provider_metadata(
         metadata,
         ClientId::new(provider.client_id.clone()),
         client_secret,
@@ -428,7 +465,7 @@ pub(super) async fn exchange_code(
     pkce_verifier: String,
     redirect_uri: RedirectUrl,
     rules: ReplyRules,
-) -> Result<CoreTokenResponse> {
+) -> Result<OidcTokenResponse> {
     let http_client = TokenEndpointClient {
         http: oidc_http_client(provider)?.client,
         replies: Replies::new(provider, rules),
@@ -497,7 +534,8 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
 }
 
 pub(super) fn profile_from_id_token(
-    claims: &openidconnect::core::CoreIdTokenClaims,
+    provider: &ExternalAuthProviderConfig,
+    claims: &OidcIdTokenClaims,
 ) -> Result<ExternalAuthProfile> {
     let display_name = normalize_optional_snapshot(
         claims
@@ -535,16 +573,38 @@ pub(super) fn profile_from_id_token(
             OIDC_SUBJECT_MAX_LEN,
         )?,
         email,
-        email_verification: if claims.email_verified() == Some(true) {
-            EmailVerification::Verified
-        } else {
-            EmailVerification::Unverified
-        },
+        email_verification: email_verification(provider, claims),
         display_name,
         preferred_username,
         tenant: None,
         domain_owner_verified: false,
     })
+}
+
+/// Whether the ID token vouches for the profile's address: the configured
+/// `email_verified_claim` when it names another claim than the standard one, which is read from
+/// the standard ID token claims; only an explicit `true` is verified.
+fn email_verification(
+    provider: &ExternalAuthProviderConfig,
+    claims: &OidcIdTokenClaims,
+) -> EmailVerification {
+    let claim = provider
+        .email_verified_claim
+        .as_deref()
+        .unwrap_or("email_verified");
+    let verified = if claim.trim() == "email_verified" {
+        claims.email_verified() == Some(true)
+    } else {
+        serde_json::to_value(claims)
+            .ok()
+            .and_then(|value| extract_claim_bool(&value, claim))
+            == Some(true)
+    };
+    if verified {
+        EmailVerification::Verified
+    } else {
+        EmailVerification::Unverified
+    }
 }
 
 #[cfg(test)]

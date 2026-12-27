@@ -702,6 +702,22 @@ pub trait AccountHooks: Send + Sync + 'static {
         flow: MailFlow,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
+    /// Whether `account` has a passkey the product holds, a way to confirm it is you in place
+    /// ([`AccountFlows::reverify_methods`](super::AccountFlows::reverify_methods)): Forge does
+    /// not verify `WebAuthn` assertions and keeps no passkey rows (#529), so only the product
+    /// knows. Read without a lock: the answer is a hint for the confirmation prompt, and the
+    /// passkey assertion the product verifies is the authority
+    /// ([`AccountStore::reverify`](crate::accounts::AccountStore::reverify) and the
+    /// second-factor step check what they are given as always). Return `false` without passkeys.
+    ///
+    /// # Errors
+    ///
+    /// The product's error, when it cannot read its rows.
+    fn has_passkey(
+        &self,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
     /// The outbox row of `mail`: the product's template code and payload (for a link, its URL
     /// from [`LinkMail::url`] and its expiry; for a taken-address notice, "sign in, or
     /// reset the password") and recipient name. Forge inserts it in the delivery's transaction, so
@@ -777,7 +793,8 @@ pub trait AccountHooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<ExpiredRegistration, Self::Error>> + Send;
 
     /// Removes what gives access to `account` without a sign-in, when its credentials go (a
-    /// password reset of an unproven account, the account's deletion, or an administrator's
+    /// password reset of an account whose address is neither proven nor assumed, the account's
+    /// deletion, or an administrator's
     /// temporary password with `OtherWaysIn::Remove`), in that transaction, after every Forge
     /// lock of it (the last
     /// stage of Forge's lock order): sessions of the product's own kinds (Drive: WOPI sessions,
@@ -854,8 +871,9 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// A password reset completed for `account`
     /// ([`AccountFlows::confirm_password_reset`](super::AccountFlows::confirm_password_reset)),
     /// after every Forge lock of it, after Forge cleared what it keeps (every other link
-    /// and code, the pending address) and, for an unproven account, after
-    /// [`Self::remove_credentials_in`] ([`ResetCredentials::Removed`]): clear the product's own pending
+    /// and code, the pending address) and, for an account whose address is neither proven nor
+    /// assumed, after [`Self::remove_credentials_in`] ([`ResetCredentials::Removed`]): clear the
+    /// product's own pending
     /// changes started before the reset (its own email-change rows, say), so nothing an intruder
     /// started survives the owner's reset. Every reset calls it. The lock-order rule of
     /// [`Self::remove_credentials_in`] applies.
@@ -909,9 +927,10 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// earlier changes leave it, and one refusal refuses the batch (each refused change audited).
     /// A creation asks before its name is claimed, an invitation before its address's allowance.
     ///
-    /// An [`AdminChange::TemporaryPassword`] also ends the access review a password reset made
-    /// due: a product that lets only some administrators vouch for an account under review
-    /// refuses it for the others when `target.access_review_due()`.
+    /// An [`AdminChange::TemporaryPassword`] or a required [`AdminChange::PasswordChange`] also
+    /// ends the access review a password reset made due: a product that lets only some
+    /// administrators vouch for an account under review refuses it for the others when
+    /// `target.access_review_due()`.
     fn may_administer_in(
         &self,
         txn: TransactionRef<'_>,

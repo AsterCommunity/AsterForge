@@ -271,16 +271,55 @@ pub(super) async fn an_unproven_reset_removes_credentials(backend: Backend) {
     database.cleanup().await;
 }
 
-/// With feature `external`, an unproven account's reset removes its external identities too,
+/// An assumed account (the provider vouched for its address, or the instance's rules accepted
+/// it without mail): a reset keeps its credentials, as for a proven account. No removal hook,
+/// no `CredentialsRemoved` audit, and the preview says they stay (47, #1013).
+pub(super) async fn an_assumed_reset_keeps_credentials(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 6, "assumed", "active").await;
+    let link = reset_link(&world, "user6@example.com").await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(preview(&flows, &link).await, ResetPreview::KeepsCredentials);
+    let PasswordReset::Reset(done) = confirm_reset(&flows, &link, NEW_PASSWORD).await else {
+        panic!("a live link resets");
+    };
+    assert_eq!(
+        done.credentials(),
+        ResetCredentials::Kept,
+        "an assumed account keeps its credentials"
+    );
+    assert!(
+        world
+            .hooks
+            .0
+            .credentials_removed
+            .lock()
+            .expect("removed")
+            .is_empty(),
+        "the product's removal hook is not called"
+    );
+    assert!(account(&world, 6).await.standing().is_proven());
+    assert_eq!(
+        events_of(&world.audits().await, 6),
+        [AccountEvent::ResetMailed, AccountEvent::PasswordReset],
+        "no CredentialsRemoved audit"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// With feature `external`, an unchecked account's reset removes its external identities too,
 /// Forge's part of its credentials, before the product's hook (O27's reset path; the deletion's
-/// is `external::sign_in::tests::deletion`); another account's identity stays.
+/// is `external::sign_in::tests::deletion`); a proven or assumed account keeps its identity.
 #[cfg(feature = "external")]
 pub(super) async fn an_unproven_reset_removes_the_external_identities(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 2, "unchecked", "active").await;
     seed(&world.db, 3, "proven", "active").await;
-    for (account, subject) in [(2, "s2"), (3, "s3")] {
+    seed(&world.db, 5, "assumed", "active").await;
+    for (account, subject) in [(2, "s2"), (3, "s3"), (5, "s5")] {
         world
             .db
             .execute_sql(&format!(
@@ -317,6 +356,20 @@ pub(super) async fn an_unproven_reset_removes_the_external_identities(backend: B
     );
     assert_eq!(identities(2).await, 0, "its identity is gone");
     assert_eq!(identities(3).await, 1, "another account's stays");
+    let link = reset_link(&world, "user5@example.com").await;
+    let PasswordReset::Reset(done) = confirm_reset(&flows, &link, NEW_PASSWORD).await else {
+        panic!("a live link resets");
+    };
+    assert_eq!(
+        done.credentials(),
+        ResetCredentials::Kept,
+        "an assumed account keeps its provider"
+    );
+    assert_eq!(
+        identities(5).await,
+        1,
+        "the assumed account's identity stays"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -9,7 +9,7 @@ use crate::{AuthConnection, AuthTxn};
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::email::NormalizedEmail;
 
-use super::policy::{AccountCreation, ProviderPolicy};
+use super::policy::{AccountCreation, MailAvailability, ProviderPolicy};
 use super::start::{LoginCallback, random_token};
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
 use crate::cookies::Answered;
@@ -77,8 +77,12 @@ pub enum ExternalRejection {
     LinkedThroughAnotherProvider,
     /// The linked account is deleted, disabled or can't sign in: "account unavailable".
     AccountUnavailable,
-    /// The instance takes no new accounts.
+    /// The instance takes no new accounts: also refuses a sign-in that would need the mail
+    /// step, before a pending flow is stored.
     RegistrationClosed,
+    /// The sign-in would need the mail step (the address is not vouched for, or the account is
+    /// created after mail), but the instance has no mail configured. Nothing is stored or sent.
+    MailUnavailable,
     /// No free username came of the provider's claims: "try again".
     TryAgain,
     /// The provider changed between the decision and its lock: "start again".
@@ -235,12 +239,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ///   provider is authoritative for in **this** sign-in's claims, equal to the account's under
     ///   the lock, is proven. Signed in, as [`SignedInHow::Linked`].
     /// - **New identity:** under the provider's lock, an address it doesn't vouch for (or none)
-    ///   goes to the mail step; one an account has (any standing) asks its owner to sign in and
-    ///   link; a free one creates the account
-    ///   when registration is open and creation immediate (proven if the provider is
-    ///   authoritative for it, else assumed), else goes to the mail step. Creating locks the
-    ///   provider again and re-checks it. Of two first callbacks at once, one creates the account
-    ///   and the other asks to sign in and link.
+    ///   goes to the mail step, refused before a pending flow is stored when registration is
+    ///   closed (`RegistrationClosed`) or the instance has no mail (`MailUnavailable`); one an
+    ///   account has (any standing) asks its owner to sign in and link; a free one creates the
+    ///   account when registration is open and creation immediate (proven if the provider is
+    ///   authoritative for it, else assumed), and otherwise goes to the mail step under the same
+    ///   checks. Creating locks the provider again and re-checks it. Of two first callbacks at
+    ///   once, one creates the account and the other asks to sign in and link.
     ///
     /// The callback is the provider's redirect, which the source check refuses: a
     /// [`ExternalSignIn::SignedIn`] carries the proof the session's cookies take instead
@@ -428,7 +433,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Ok(vouched) => vouched,
             Err(verdict) => {
                 return self
-                    .answer_in(&auth, flow, claims, verdict)
+                    .answer_in(&auth, &policy, flow, claims, verdict)
                     .await
                     .map(Judged::Answer);
             }
@@ -445,6 +450,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return self
                 .answer_in(
                     &auth,
+                    &policy,
                     flow,
                     claims,
                     Verdict::Pending(Pending::Link, evidence),
@@ -462,6 +468,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             AccountCreation::AfterMailConfirmation => self
                 .answer_in(
                     &auth,
+                    &policy,
                     flow,
                     claims,
                     Verdict::Pending(Pending::Verify, evidence),
@@ -471,16 +478,27 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         }
     }
 
-    /// The answer of `verdict`: a refusal, or the pending flow it leaves.
+    /// The answer of `verdict`: a refusal, or the pending flow it leaves. The mail step exists
+    /// only while registration is open and mail is available: a `Pending::Verify` without either
+    /// is refused here, before its pending flow is stored.
     pub(super) async fn answer_in<S: Holder>(
         &self,
         auth: &AuthTxn<'_, Provider, S>,
+        policy: &ProviderPolicy,
         flow: &LoginFlow,
         claims: &Claims<'_>,
         verdict: Verdict,
     ) -> Result<ExternalSignIn, Rollback<H::Error>> {
         match verdict {
             Verdict::Refused(rejection) => Ok(ExternalSignIn::Rejected(rejection)),
+            Verdict::Pending(Pending::Verify, _) if !policy.registration_open => Ok(
+                ExternalSignIn::Rejected(ExternalRejection::RegistrationClosed),
+            ),
+            Verdict::Pending(Pending::Verify, _)
+                if policy.mail == MailAvailability::Unavailable =>
+            {
+                Ok(ExternalSignIn::Rejected(ExternalRejection::MailUnavailable))
+            }
             Verdict::Pending(pending, evidence) => {
                 self.pending_in(auth, flow, claims, pending, evidence).await
             }

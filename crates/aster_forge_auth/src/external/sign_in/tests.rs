@@ -50,7 +50,7 @@ use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
 
 use super::{
     AccountCreation, ExternalFlows, ExternalHooks, ExternalRejection, ExternalSignIn,
-    ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
+    ExternalStores, LoginCallback, MailAvailability, ProviderPolicy, SignedInHow,
 };
 use crate::cookies::CookieHeaders;
 use crate::external::store::ProviderId;
@@ -102,6 +102,7 @@ use deletion::a_deletion_removes_the_accounts_identities;
 use judged::{
     a_linked_identity_of_an_unavailable_account_is_refused, a_new_identity_is_judged,
     a_taken_address_is_judged_again, exhausted_usernames_answer_try_again,
+    mail_unavailable_refuses_before_pending, registration_closed_refuses_the_mail_step_early,
     the_creation_judges_again,
 };
 use link::{
@@ -112,7 +113,8 @@ use link::{
 use mail_step::{
     a_confirmed_mail_creates_the_account, an_address_with_an_account_signs_in_to_link,
     the_ask_at_the_cap_starts_again, the_ask_is_refused_and_limited,
-    the_ask_links_on_the_requests_origin_or_is_refused, the_confirmation_asks_the_provider_again,
+    the_ask_links_on_the_requests_origin_or_is_refused,
+    the_ask_refuses_without_mail_or_registration, the_confirmation_asks_the_provider_again,
     the_confirmation_is_refused,
 };
 #[cfg(feature = "database-container-tests")]
@@ -211,6 +213,11 @@ impl AccountHooks for Product {
     ) -> Result<bool, Failed> {
         held_across_an_await().await;
         Ok(true)
+    }
+
+    async fn has_passkey(&self, _account: &Account) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        Ok(false)
     }
 
     fn flow_mail(
@@ -445,6 +452,7 @@ fn open_policy() -> ProviderPolicy {
         kind: ExternalAuthProviderKind::Oidc,
         account_creation: AccountCreation::Immediate,
         registration_open: true,
+        mail: MailAvailability::Available,
         allowed_domains: None,
         authoritative_domains: vec!["corp.example".to_owned()],
         trusted_tenant: None,
@@ -926,6 +934,8 @@ crate::testing::backend_tests! {
         a_vouched_address_creates_the_account,
         a_provider_account_may_owe_a_first_password,
         a_new_identity_is_judged,
+        mail_unavailable_refuses_before_pending,
+        registration_closed_refuses_the_mail_step_early,
         a_linked_identity_is_judged,
         a_linked_identity_of_an_unavailable_account_is_refused,
         a_callback_is_taken_once_in_its_browser,
@@ -937,6 +947,7 @@ crate::testing::backend_tests! {
         the_ask_links_on_the_requests_origin_or_is_refused,
         an_address_with_an_account_signs_in_to_link,
         the_ask_is_refused_and_limited,
+        the_ask_refuses_without_mail_or_registration,
         the_confirmation_is_refused,
         the_confirmation_asks_the_provider_again,
         the_ask_at_the_cap_starts_again,

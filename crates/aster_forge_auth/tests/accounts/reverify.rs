@@ -218,7 +218,9 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
         .expect("live");
     assert_eq!(
         SessionProof::new(&restricted),
-        Err(SessionProofError::Restricted),
+        Err(SessionProofError::Restricted(
+            Restriction::MustChangePassword
+        )),
         "a session that must change its password can't ask"
     );
     assert_eq!(

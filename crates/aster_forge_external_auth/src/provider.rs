@@ -37,6 +37,8 @@ pub mod oidc;
 pub mod qq;
 
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
+mod claims;
+#[cfg(any(feature = "oauth2", feature = "oidc"))]
 mod endpoint;
 #[cfg(all(test, any(feature = "oauth2", feature = "oidc")))]
 mod test_support;

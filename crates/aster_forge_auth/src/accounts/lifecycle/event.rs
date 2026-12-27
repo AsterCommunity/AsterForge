@@ -180,7 +180,8 @@ pub enum Event<'a> {
     },
     /// The account's owner finishes the access review in a session
     /// (`AccountFlows::finish_access_review`): only the session the password reset opened may.
-    /// The other way a review ends is an administrator's [`AdminChange::TemporaryPassword`].
+    /// The other way a review ends is an administrator's [`AdminChange::TemporaryPassword`] or
+    /// required [`AdminChange::PasswordChange`].
     FinishAccessReview {
         /// How the session it is asked in was opened, as its row says under the account's lock.
         session: SessionOrigin,
@@ -416,7 +417,9 @@ impl<'a> AdminBatch<'a> {
 pub enum AdminChange<'a> {
     /// Whether a password change is due, as the administrator sets it (#720): see
     /// [`PasswordChangeDue`]. When it writes, the account is signed out everywhere (its session
-    /// version moves); a waiver with no change due writes nothing.
+    /// version moves); a waiver with no change due writes nothing. Requiring a change also ends a
+    /// due access review (47, #1013), as a temporary password does, audited as
+    /// `AccountEvent::AccessReviewFinished` with the administrator as the actor.
     PasswordChange(PasswordChangeDue),
     /// A temporary password the administrator chose, hashed outside the lock by the product's
     /// verifier (`CredentialVerifier::hash_new_password`,
@@ -432,9 +435,10 @@ pub enum AdminChange<'a> {
     /// password change (`Restriction::MustChangePassword`), and not to the review. Audited as
     /// `AccountEvent::AccessReviewFinished` too, with the administrator as the actor. A product
     /// that lets only some administrators vouch so refuses the change for the others in
-    /// `AccountHooks::may_administer_in` when the target's `Account::access_review_due()`. Every
-    /// other change that ends the sessions during a review leaves it due, and ends the reset's
-    /// session with the rest: the owner resets the password again.
+    /// `AccountHooks::may_administer_in` when the target's `Account::access_review_due()`. A
+    /// required password change ends it too (47, #1013). Every other change that ends the
+    /// sessions during a review leaves it due, and ends the reset's session with the rest: the
+    /// owner resets the password again.
     TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
     /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
     /// link. Already in that status: nothing to do.
@@ -483,7 +487,8 @@ pub enum AdminChange<'a> {
 pub enum PasswordChangeDue {
     /// Due: the next sessions are restricted to the change (`Restriction::MustChangePassword`;
     /// `PasswordChangeProof` takes them, nothing else does), and a launcher gets no bearer
-    /// session. Already due: written again, the sessions end all the same.
+    /// session. Already due: written again, the sessions end all the same. A due access review
+    /// ends (47, #1013).
     Required,
     /// Not due any more (47, #720: the administrator's call, unconditionally): the password
     /// stays as it is, so after [`AdminChange::TemporaryPassword`] the temporary password signs
@@ -500,7 +505,7 @@ pub enum PasswordChangeDue {
 pub enum OtherWaysIn {
     /// Passkeys, app passwords, linked logins stay.
     Keep,
-    /// Removed, as on the reset of an unproven account
+    /// Removed, as on the reset of an account whose address is neither proven nor assumed
     /// (`AccountHooks::remove_credentials_in`); second factors stay.
     Remove,
 }

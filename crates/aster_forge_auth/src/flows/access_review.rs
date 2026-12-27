@@ -75,9 +75,10 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// - the finish is audited ([`AccountEvent::AccessReviewFinished`]; the owner acted, so no
     ///   administrator is named). No mail.
     ///
-    /// An administrator's temporary password ends a due review too
-    /// (`AdminChange::TemporaryPassword`), ending every session with it: the reset's session
-    /// then answers [`AccessReviewFinish::SignInAgain`].
+    /// An administrator's temporary password or required password change also ends a due review
+    /// (`AdminChange::TemporaryPassword` or
+    /// `AdminChange::PasswordChange(PasswordChangeDue::Required)`), ending every session with
+    /// it: the reset's session then answers [`AccessReviewFinish::SignInAgain`].
     ///
     /// # Errors
     ///

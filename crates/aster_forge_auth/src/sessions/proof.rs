@@ -22,9 +22,11 @@ pub enum Recency {
 /// Why a token is not the proof asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SessionProofError {
-    /// The session's restriction does not allow this.
+    /// The session's restriction does not allow this: the restriction in force
+    /// ([`Restriction::MustChangePassword`] or [`Restriction::ReviewAccess`]), so the product
+    /// maps its answer without reading the request again.
     #[error("the session is restricted")]
-    Restricted,
+    Restricted(Restriction),
 }
 
 /// What every proof of a session holds. Checked again under the account's lock. Not reachable
@@ -40,7 +42,7 @@ impl ProvenSession {
     fn new(live: &LiveRequest, allows: fn(Restriction) -> bool) -> Result<Self, SessionProofError> {
         let (account, session, restriction) = live.parts();
         if !allows(restriction) {
-            return Err(SessionProofError::Restricted);
+            return Err(SessionProofError::Restricted(restriction));
         }
         Ok(Self {
             account: account.id(),

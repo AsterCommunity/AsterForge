@@ -71,7 +71,7 @@ pub(super) async fn session_proofs_take_only_what_they_allow(backend: Backend) {
             let expected = if allowed {
                 Ok(alice.id())
             } else {
-                Err(SessionProofError::Restricted)
+                Err(SessionProofError::Restricted(restriction))
             };
             assert_eq!(made, expected, "{restriction:?}");
         }
@@ -320,7 +320,9 @@ pub(super) async fn restricted_sessions_lock_through_their_own_proof(backend: Ba
     let must_change = live().await;
     assert_eq!(
         SessionProof::new(&must_change),
-        Err(SessionProofError::Restricted)
+        Err(SessionProofError::Restricted(
+            Restriction::MustChangePassword
+        ))
     );
     let change = PasswordChangeProof::new(&must_change).expect("a password change");
     assert_eq!(
@@ -331,7 +333,7 @@ pub(super) async fn restricted_sessions_lock_through_their_own_proof(backend: Ba
     let review = live().await;
     assert_eq!(
         SessionProof::new(&review),
-        Err(SessionProofError::Restricted)
+        Err(SessionProofError::Restricted(Restriction::ReviewAccess))
     );
     let reviewing = AccessReviewProof::new(&review).expect("an access review");
     assert_eq!(

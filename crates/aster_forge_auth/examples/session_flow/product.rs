@@ -80,6 +80,10 @@ impl AccountHooks for Product {
         std::future::ready(Ok(false))
     }
 
+    fn has_passkey(&self, _account: &Account) -> impl Future<Output = Result<bool, NoMail>> + Send {
+        std::future::ready(Ok(false))
+    }
+
     fn flow_mail(
         &self,
         _mail: &FlowMail<'_>,
