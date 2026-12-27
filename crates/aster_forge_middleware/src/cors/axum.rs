@@ -78,7 +78,12 @@ impl RuntimeCorsConfig {
         self.settings.exposed_headers = headers.into_iter().collect();
         self
     }
-    /// Adds origin schemes to parsing; full origins must still match the policy.
+    /// Accepts selected non-HTTP schemes while parsing request origins.
+    ///
+    /// This does not authorize a scheme by itself: a
+    /// [`CorsGrant::List`](crate::cors::CorsGrant::List) must list the parsed full origin,
+    /// [`CorsGrant::Wildcard`](crate::cors::CorsGrant::Wildcard) accepts every parsed origin,
+    /// and [`CorsGrant::Disabled`](crate::cors::CorsGrant::Disabled) checks none.
     #[must_use]
     pub fn additional_origin_schemes(
         mut self,

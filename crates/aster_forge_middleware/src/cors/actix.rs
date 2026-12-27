@@ -96,8 +96,10 @@ impl RuntimeCorsConfig {
 
     /// Accepts selected non-HTTP schemes while parsing request origins.
     ///
-    /// This does not authorize a scheme by itself. The normalized full origin must still match
-    /// the policy's [`CorsGrant::List`](crate::cors::CorsGrant::List) origins.
+    /// This does not authorize a scheme by itself: what the normalized full origin is then
+    /// admitted by is the policy's grant. A [`CorsGrant::List`](crate::cors::CorsGrant::List)
+    /// must list it, [`CorsGrant::Wildcard`](crate::cors::CorsGrant::Wildcard) accepts every
+    /// parsed origin, and [`CorsGrant::Disabled`](crate::cors::CorsGrant::Disabled) checks none.
     #[must_use]
     pub fn additional_origin_schemes(
         mut self,

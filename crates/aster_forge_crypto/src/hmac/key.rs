@@ -87,8 +87,15 @@ impl HmacSha256Key {
     fn padded(secret: &[u8]) -> Self {
         let mut block = Zeroizing::new([0_u8; BLOCK_BYTES]);
         if secret.len() > BLOCK_BYTES {
-            let digest = Sha256::digest(secret);
-            for (slot, byte) in block.iter_mut().zip(digest.iter()) {
+            use zeroize::Zeroize as _;
+
+            let mut digest = Sha256::digest(secret);
+            let mut normalized = Zeroizing::new([0_u8; 32]);
+            for (slot, byte) in normalized.iter_mut().zip(digest.as_slice()) {
+                *slot = *byte;
+            }
+            digest.as_mut_slice().zeroize();
+            for (slot, byte) in block.iter_mut().zip(normalized.iter()) {
                 *slot = *byte;
             }
         } else {

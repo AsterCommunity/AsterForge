@@ -3,8 +3,8 @@ use super::{
     database_error_kind_from_signals,
 };
 
-/// `sea_orm::DbErr::RecordNotFound` is classified as `NotFound`: a rolled-back, non-retryable
-/// operation whose driver text never shows (#979).
+/// `sea_orm::DbErr::RecordNotFound` is classified as `NotFound`: non-retryable, while `kind()`
+/// stays `OutcomeUnknown` because an insert/update readback failure may follow a write (#979).
 #[test]
 fn record_not_found_is_classified_and_not_retried() {
     let secret = "missing-row-secret-123";
@@ -15,7 +15,7 @@ fn record_not_found_is_classified_and_not_retried() {
         error.database_error_kind(),
         Some(DatabaseErrorKind::NotFound)
     );
-    assert_eq!(error.kind(), DbErrorKind::RolledBack);
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown);
     assert!(!error.is_retryable());
     let DbError::Driver(driver) = &error else {
         panic!("a not-found row is a driver-form error");

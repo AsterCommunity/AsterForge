@@ -91,9 +91,11 @@ pub enum DatabaseErrorKind {
     IntegrityConstraint,
     /// A query that must match a row matched none: sea-orm's `DbErr::RecordNotFound` (from
     /// `require_one`, or reading back an inserted or updated model that is gone, #979). The
-    /// database did not refuse a statement; [`DbError::kind`] reports [`DbErrorKind::RolledBack`]
-    /// and [`DbError::is_retryable`] does not retry it. Products map it to their not-found
-    /// response without intercepting `sea_orm::DbErr`.
+    /// database did not refuse a statement; because the same error can follow a readback after
+    /// an insert or update, [`DbError::kind`] stays [`DbErrorKind::OutcomeUnknown`] (a caller
+    /// that knows its operation wrote nothing may treat it as rolled back). It is not
+    /// automatically retried ([`DbError::is_retryable`] is false), and products map it to their
+    /// not-found response without intercepting `sea_orm::DbErr`.
     NotFound,
     /// The connection to the server was lost: the socket closed or broke (`std::io::Error` kinds
     /// `UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`, `BrokenPipe`, `NotConnected`), or
@@ -762,16 +764,15 @@ impl DbError {
 
 /// Whether a failed statement is known to have applied nothing: the server answered it with an
 /// error of its own (a SQLSTATE or `MySQL` code: a constraint, a deadlock, a statement timeout,
-/// `KILL QUERY`), other than one that ends the session, or sea-orm saw it affect no row (or found
-/// no row it required, `DbErr::RecordNotFound`), or refused it for the backend before sending it.
-/// Anything else (an I/O, TLS or protocol failure, a crashed worker, a row that did not decode
-/// after a `RETURNING` write) may have followed an applied write.
+/// `KILL QUERY`), other than one that ends the session, or sea-orm saw it affect no row, or
+/// refused it for the backend before sending it. Anything else (an I/O, TLS or protocol failure,
+/// a crashed worker, a row that did not decode after a `RETURNING` write, or `RecordNotFound`
+/// that can follow an insert/update's readback) may have followed an applied write.
 fn statement_refused(driver: &DriverError) -> bool {
     match driver.driver() {
         // The statement ran and affected no row, or sea-orm refused it before sending it.
         sea_orm::DbErr::RecordNotInserted
         | sea_orm::DbErr::RecordNotUpdated
-        | sea_orm::DbErr::RecordNotFound(_)
         | sea_orm::DbErr::BackendNotSupported { .. } => true,
         #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(error))
