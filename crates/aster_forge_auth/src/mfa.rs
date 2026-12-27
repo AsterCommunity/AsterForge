@@ -19,6 +19,12 @@
 //! events, and which accounts must use MFA. The sign-in's pending step is Forge's
 //! (`sessions::PendingToken`); there is no product flow row.
 //!
+//! With feature `legacy-recovery-codes` (`AsterDrive` only), a product's pre-Forge recovery codes
+//! stay valid beside Forge's own: [`MfaStore::second_factor_in`] falls back to the product's
+//! `LegacyRecoveryCodes` hook for a code Forge's table does not have, and replacing the codes
+//! or removing the factors calls the hook to delete the legacy ones. TODO(1.0): this
+//! compatibility path stays until 1.0; remove when the legacy recovery codes go (#399).
+//!
 //! ```ignore
 //! // Startup.
 //! let forge = ForgeMigrations::new()
@@ -69,6 +75,8 @@
 mod budget;
 #[cfg(feature = "migrations")]
 mod import;
+#[cfg(feature = "legacy-recovery-codes")]
+mod legacy;
 #[cfg(feature = "migrations")]
 mod migrations;
 mod recovery;
@@ -81,6 +89,11 @@ pub use budget::{SecondFactorBudget, SecondFactorBudgetError};
 pub use import::{
     ImportedTotp, TotpImport, TotpImportCheck, TotpImportError, TotpImportOutcome,
     TotpImportProblem, TotpImportReport, TotpImportSecret, TotpRefusal, TotpRefusals,
+};
+#[cfg(feature = "legacy-recovery-codes")]
+pub use legacy::{
+    LegacyRecoveryCodeOutcome, LegacyRecoveryCodes, LegacyRecoveryCodesError,
+    LegacyRecoveryCodesFuture,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;

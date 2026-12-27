@@ -639,6 +639,13 @@ fn reset_invariants(
     );
     assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
     assert_eq!(effects.second_factors, FactorRemoval::Keep, "{}", context());
+    #[cfg(feature = "legacy-recovery-codes")]
+    assert_eq!(
+        effects.legacy_recovery_codes,
+        LegacyRecoveryCodesRemoval::Keep,
+        "a password reset keeps the second factors, legacy codes included: {}",
+        context()
+    );
     assert_eq!(
         effects.allowances,
         Allowances::Clear(Purpose::PasswordReset),

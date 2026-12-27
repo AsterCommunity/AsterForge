@@ -326,6 +326,20 @@ pub enum SecondFactors {
     None(crate::sign_in::NoSecondFactors),
 }
 
+#[cfg(feature = "legacy-recovery-codes")]
+impl SecondFactors {
+    /// Deletes the account's legacy recovery codes in `txn`; nothing without an MFA store.
+    pub(super) async fn delete_legacy_recovery_codes_in(
+        &self,
+        txn: &crate::AuthTxn<'_, crate::stage::Mfa>,
+    ) -> Result<(), crate::mfa::MfaStoreError> {
+        match self {
+            Self::Mfa(store) => store.delete_legacy_recovery_codes_in(txn).await,
+            Self::None(_) => Ok(()),
+        }
+    }
+}
+
 /// The stores the flows write, connected from one `ForgeReady`, so the flows' transactions and
 /// every store are on the one database: the accounts, the links, the allowances, the mail
 /// outbox and the audit log the deliveries write, and the second factors.

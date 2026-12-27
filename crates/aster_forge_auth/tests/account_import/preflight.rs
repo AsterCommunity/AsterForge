@@ -9,7 +9,7 @@ use aster_forge_auth::accounts::import::AccountFix;
 use aster_forge_db_migration::testing::{SchemaCapture, capture_schema};
 use aster_forge_db_migration::{
     ForgeMigrationsError, ForgeMigrationsErrorKind, PendingProductMigrations, PreflightFuture,
-    PreflightRefusal,
+    PreflightRefusal, ProductContext,
 };
 use sea_orm::DatabaseBackend;
 
@@ -46,6 +46,7 @@ impl MigratorTrait for Product {
 fn refusals<'a>(
     db: PreflightConnection<'a>,
     pending: &'a PendingProductMigrations,
+    _context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();

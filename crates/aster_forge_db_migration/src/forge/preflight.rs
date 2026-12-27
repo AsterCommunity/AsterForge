@@ -9,10 +9,12 @@
 //! Every refusal of one upgrade belongs here, reported together, so the operator fixes them all
 //! in one round.
 
+use std::any::Any;
 use std::error::Error;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use sea_orm_migration::SchemaManager;
 use sea_orm_migration::sea_orm::{
@@ -28,13 +30,78 @@ mod tests;
 pub type PreflightFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), PreflightError>> + Send + 'a>>;
 
+/// The product's runtime context for one upgrade run: the values Forge cannot know, such as the
+/// key the product decrypts its legacy rows with, passed explicitly instead of a product-defined
+/// task-local around [`super::run_product_migrations`].
+///
+/// One value travels in a run: a product type holding what its preflight and its migrations need
+/// (its keys and clock, say). [`MigrationLockOptions::with_product_context`](crate::MigrationLockOptions::with_product_context)
+/// sets it; [`ProductPreflight`] receives it as its third argument, and a product migration's
+/// `up` reads it with [`Self::current::<T>`] while the run executes (the migration receives no
+/// arguments from the run). Without a context, or for another type, [`Self::get`] and
+/// [`Self::current`] answer `None`; the product decides whether that is an error.
+///
+/// Its `Debug` never shows the value.
+#[derive(Clone, Default)]
+pub struct ProductContext(Option<Arc<dyn Any + Send + Sync>>);
+
+tokio::task_local! {
+    static PRODUCT_CONTEXT: ProductContext;
+}
+
+impl ProductContext {
+    /// A context holding `value`.
+    #[must_use]
+    pub fn new<T: Send + Sync + 'static>(value: T) -> Self {
+        Self(Some(Arc::new(value)))
+    }
+
+    /// The context value, when it is a `T`.
+    #[must_use]
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.0.as_deref()?.downcast_ref()
+    }
+
+    /// The context value of the upgrade run in progress in this task, when it is a `T`: what a
+    /// product migration's `up` calls, as that body receives no arguments from the run.
+    ///
+    /// `None` outside a run and when the run has no context or a value of another type.
+    #[must_use]
+    pub fn current<T: Send + Sync + 'static>() -> Option<Arc<T>> {
+        PRODUCT_CONTEXT
+            .try_with(|context| {
+                context
+                    .0
+                    .as_ref()
+                    .and_then(|value| Arc::clone(value).downcast::<T>().ok())
+            })
+            .ok()
+            .flatten()
+    }
+}
+
+impl fmt::Debug for ProductContext {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ProductContext(..)")
+    }
+}
+
+/// Runs `future` with `context` as the product context of the upgrade run: the preflight and
+/// the product migrations run inside it.
+pub(crate) async fn scoped<T>(context: ProductContext, future: impl Future<Output = T>) -> T {
+    PRODUCT_CONTEXT.scope(context, future).await
+}
+
 /// A product's upgrade preflight, declared with
 /// [`MigrationLockOptions::with_preflight`](crate::MigrationLockOptions::with_preflight).
 ///
-/// It receives the run's connection, read-only ([`PreflightConnection`]), and the product
-/// migrations this run applies ([`PendingProductMigrations`]): a check runs only while the
-/// migration it guards is pending. It runs every check and collects every refusal in one
-/// [`PreflightRefusal`]; it is not called when the run applies no product migration.
+/// It receives the run's connection, read-only ([`PreflightConnection`]), the product
+/// migrations this run applies ([`PendingProductMigrations`]) and the product's context
+/// ([`ProductContext`], set with
+/// [`MigrationLockOptions::with_product_context`](crate::MigrationLockOptions::with_product_context)):
+/// a check runs only while the migration it guards is pending. It runs every check and collects
+/// every refusal in one [`PreflightRefusal`]; it is not called when the run applies no product
+/// migration.
 ///
 /// ```ignore
 /// pub fn database_migration_lock_options() -> MigrationLockOptions {
@@ -44,6 +111,7 @@ pub type PreflightFuture<'a> =
 /// fn refusals<'a>(
 ///     db: PreflightConnection<'a>,
 ///     pending: &'a PendingProductMigrations,
+///     context: &'a ProductContext,
 /// ) -> PreflightFuture<'a> {
 ///     Box::pin(async move {
 ///         let mut refusal = PreflightRefusal::new();
@@ -58,8 +126,11 @@ pub type PreflightFuture<'a> =
 ///     })
 /// }
 /// ```
-pub type ProductPreflight =
-    for<'a> fn(PreflightConnection<'a>, &'a PendingProductMigrations) -> PreflightFuture<'a>;
+pub type ProductPreflight = for<'a> fn(
+    PreflightConnection<'a>,
+    &'a PendingProductMigrations,
+    &'a ProductContext,
+) -> PreflightFuture<'a>;
 
 /// The connection a check reads through: in a preflight the migration run's own, under its lock;
 /// outside one, the connection [`Self::new`] is given.

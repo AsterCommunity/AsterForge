@@ -4,6 +4,29 @@
 
 ### Added
 
+- **Product context for upgrade runs (`aster_forge_db_migration`, #1000; breaking)** —
+  `ProductContext` carries the product's runtime values a migration run needs and Forge cannot
+  know (such as the key a product decrypts its legacy rows with): `ProductContext::new(value)`,
+  set with `MigrationLockOptions::with_product_context` and scoped by `run_product_migrations`
+  (and `testing::run_product_migrations_until`) around the whole run. `ProductPreflight` gains
+  its third argument `&ProductContext` (`get::<T>()`); a product migration's `up` reads the same
+  value with `ProductContext::current::<T>()` (the migration receives no run arguments). This
+  replaces the documented `tokio::task_local!` a product wrapped around `run_product_migrations`:
+  Forge sets the context itself, and a product migration no longer defines or scopes a task-local
+  (the doc guidance in `aster_forge_auth` for TOTP imports is updated to match). Products
+  updating `ProductPreflight` add the parameter to their preflight function (AsterYggdrasil's
+  `upgrade_preflight::refusals`).
+- **Legacy recovery codes (`aster_forge_auth` feature `legacy-recovery-codes`, #1000)** — a
+  pre-1.0 compatibility path for AsterDrive's Argon2 recovery codes, which cannot be imported
+  into Forge's SHA-256 table: `LegacyRecoveryCodes` (`verify_and_consume_in`, `delete_all_in`),
+  installed with `MfaStore::with_legacy_recovery_codes`. `MfaStore::second_factor_in` asks it
+  only when none of Forge's own recovery codes matched, after the attempt budget and under the
+  account and factor locks; `replace_recovery_codes_in`, `delete_account_in` and an
+  administrator batch's `TemporaryPassword(_, OtherWaysIn::Remove)` delete the account's legacy
+  codes in the same transaction (the lifecycle's `Effects` gains `legacy_recovery_codes`,
+  `LegacyRecoveryCodesRemoval::Delete`, applied by the executor at the `Mfa` stage), and
+  `MfaRemoval` gains `legacy_recovery_codes`. The feature, type and methods carry `TODO(1.0)`
+  markers and go at 1.0.
 - **CAPTCHA challenges (`aster_forge_captcha` L1, `aster_forge_auth` feature `captcha`, #1007)** —
   a new driver crate holds the two provider shapes a captcha kernel drives: the built-in
   `ImageProvider` (`captcha-rs`, JPEG data URI, the existing readable/balanced/hardened render

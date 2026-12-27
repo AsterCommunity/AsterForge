@@ -22,8 +22,8 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, ForgeMigrationsErrorKind, MigrationLockOptions,
     NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyRefusal, NameKeyTable,
-    PendingProductMigrations, PreflightConnection, PreflightFuture, PreflightRefusal, RefusedCheck,
-    ddl, run_product_migrations,
+    PendingProductMigrations, PreflightConnection, PreflightFuture, PreflightRefusal,
+    ProductContext, RefusedCheck, ddl, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
@@ -303,6 +303,7 @@ impl MigratorTrait for Product {
 fn preflight<'a>(
     db: PreflightConnection<'a>,
     pending: &'a PendingProductMigrations,
+    _context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();
@@ -319,6 +320,7 @@ fn preflight<'a>(
 fn misconfigured<'a>(
     db: PreflightConnection<'a>,
     _pending: &'a PendingProductMigrations,
+    _context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();
