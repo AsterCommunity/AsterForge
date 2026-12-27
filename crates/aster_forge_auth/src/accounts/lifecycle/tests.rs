@@ -696,7 +696,14 @@ async fn stay_at_stage_refuses_every_stage_bound_effect() {
     };
     let applied = transition.effects;
     assert!(applied.stay_at_stage());
-    let slipped: Vec<(&str, Slip)> = vec![
+    #[cfg_attr(
+        not(feature = "legacy-recovery-codes"),
+        expect(
+            unused_mut,
+            reason = "the legacy-recovery-codes build pushes its entry"
+        )
+    )]
+    let mut slipped: Vec<(&str, Slip)> = vec![
         ("an insert", |effects| {
             effects.writes.insert(
                 0,
