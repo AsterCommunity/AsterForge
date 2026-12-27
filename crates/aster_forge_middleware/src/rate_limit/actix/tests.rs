@@ -1,4 +1,5 @@
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+mod limits;
 use super::{ClientAddressKeyExtractor, RateLimit, RateLimitKeyExtractor, RateLimiterConfig};
 use crate::client_ip::actix::ClientAddressMiddleware;
 use crate::rate_limit::RateLimitRejection;
@@ -240,7 +241,8 @@ async fn quota_refills_after_the_period_elapses() {
 }
 
 /// The rejection response is the product's: `ClientAddressKeyExtractor::new` requires the
-/// factory, Forge presets only the status and `Retry-After`, and never writes a body.
+/// factories, Forge presets only the status (`429 Too Many Requests` with `Retry-After`, or
+/// `500 Internal Server Error`), and never writes a body.
 #[actix_web::test]
 async fn the_rejection_response_factory_receives_the_preset_builder() {
     use governor::clock::FakeRelativeClock;
@@ -255,11 +257,14 @@ async fn the_rejection_response_factory_receives_the_preset_builder() {
     let config = RateLimiterConfig::with_clock(
         &memory_limiter(),
         quota,
-        ClientAddressKeyExtractor::new(|_rejection, mut response| {
-            // A factory that only finishes the builder: the preset status and Retry-After
-            // stay, and the body is the product's (here, empty).
-            response.finish()
-        }),
+        ClientAddressKeyExtractor::new(
+            |_rejection, mut response| {
+                // A factory that only finishes the builder: the preset status and Retry-After
+                // stay, and the body is the product's (here, empty).
+                response.finish()
+            },
+            |mut response| response.finish(),
+        ),
         FakeRelativeClock::default(),
     );
     let app = actix_test::init_service(
@@ -414,12 +419,15 @@ async fn cloned_configs_consume_the_same_allowance_across_worker_apps() {
 async fn custom_rejection_response_preserves_product_envelope() {
     use governor::clock::FakeRelativeClock;
 
-    let extractor = ClientAddressKeyExtractor::new(|rejection, mut response| {
-        response.json(serde_json::json!({
-            "code": "rate_limited",
-            "retry_after": rejection.retry_after_seconds(),
-        }))
-    });
+    let extractor = ClientAddressKeyExtractor::new(
+        |rejection, mut response| {
+            response.json(serde_json::json!({
+                "code": "rate_limited",
+                "retry_after": rejection.retry_after_seconds(),
+            }))
+        },
+        |mut response| response.finish(),
+    );
     let config = RateLimiterConfig::with_clock(
         &memory_limiter(),
         test_tier(
@@ -478,7 +486,10 @@ async fn the_limiter_keys_by_the_client_behind_a_trusted_proxy() {
             )
             .unwrap(),
         ),
-        ClientAddressKeyExtractor::new(|_rejection, mut response| response.finish()),
+        ClientAddressKeyExtractor::new(
+            |_rejection, mut response| response.finish(),
+            |mut response| response.finish(),
+        ),
     );
     let app = actix_test::init_service(
         App::new()
@@ -547,7 +558,10 @@ fn build_from_config(
         RateLimiterConfig::new(
             &memory_limiter(),
             test_tier(limit),
-            ClientAddressKeyExtractor::new(|_rejection, mut response| response.finish()),
+            ClientAddressKeyExtractor::new(
+                |_rejection, mut response| response.finish(),
+                |mut response| response.finish(),
+            ),
         ),
         config.trusted_proxies,
     ))
@@ -609,10 +623,18 @@ async fn a_valid_trusted_proxy_list_from_config_keys_by_the_forwarded_client() {
 }
 
 /// The key is the request's client address as the middleware stored it; without one the
-/// extraction is a 500, never a fallback to an unresolved address.
-#[test]
-fn the_key_is_the_stored_client_address_and_none_is_a_server_error() {
-    let extractor = ClientAddressKeyExtractor::new(|_rejection, mut response| response.finish());
+/// extraction renders the product's missing-address response, never a fallback to an unresolved
+/// address or a bare Forge body.
+#[actix_web::test]
+async fn the_key_is_the_stored_client_address_and_none_is_the_product_server_error() {
+    let extractor = ClientAddressKeyExtractor::new(
+        |_rejection, mut response| response.finish(),
+        |mut response| {
+            response
+                .insert_header(("x-product-envelope", "missing-address"))
+                .json(serde_json::json!({ "code": "internal_error" }))
+        },
+    );
     let request = actix_test::TestRequest::default().to_srv_request();
     let client = TrustedProxies::default().client_address("203.0.113.7".parse().unwrap(), []);
     request.extensions_mut().insert(client);
@@ -625,6 +647,60 @@ fn the_key_is_the_stored_client_address_and_none_is_a_server_error() {
         .peer_addr("203.0.113.7:1".parse().unwrap())
         .to_srv_request();
     let error = extractor.extract_key(&without).unwrap_err();
+    assert_eq!(
+        error.as_response_error().status_code(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let response = error.as_response_error().error_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the factory received a builder preset to 500"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("x-product-envelope")
+            .and_then(|value| value.to_str().ok()),
+        Some("missing-address")
+    );
+    let body = actix_web::body::to_bytes(response.into_body())
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    assert_eq!(body["code"], "internal_error");
+}
+
+/// A factory that only finishes the builder keeps the preset 500 status, exactly as the
+/// rejection factory keeps the preset 429.
+#[actix_web::test]
+async fn the_missing_address_response_factory_receives_the_preset_builder() {
+    let extractor = ClientAddressKeyExtractor::new(
+        |_rejection, mut response| response.finish(),
+        |mut response| response.finish(),
+    );
+    let without = actix_test::TestRequest::default()
+        .peer_addr("203.0.113.7:1".parse().unwrap())
+        .to_request();
+    let app = actix_test::init_service(
+        App::new()
+            .wrap(RateLimit::new(&RateLimiterConfig::new(
+                &memory_limiter(),
+                test_tier(
+                    aster_forge_cache::GcraLimitConfig::new(
+                        NonZeroU64::new(60).unwrap(),
+                        NonZeroU32::new(1).unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                extractor,
+            )))
+            .route("/", web::get().to(|| async { HttpResponse::Ok().finish() })),
+    )
+    .await;
+    let error = actix_test::try_call_service(&app, without)
+        .await
+        .expect_err("a missing client address refuses the request");
     assert_eq!(
         error.as_response_error().status_code(),
         StatusCode::INTERNAL_SERVER_ERROR

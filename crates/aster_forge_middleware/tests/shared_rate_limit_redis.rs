@@ -206,6 +206,7 @@ async fn actix_instances_share_one_limit_on_redis() {
             ),
             aster_forge_middleware::rate_limit::actix::ClientAddressKeyExtractor::new(
                 |_rejection, mut response| response.finish(),
+                |mut response| response.finish(),
             ),
         );
         apps.push(

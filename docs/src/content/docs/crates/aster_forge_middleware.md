@@ -155,7 +155,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客
 
 - `RateLimitTier::new(id: ReverseDns, limit: GcraLimitConfig, fallback: GcraFallback, metrics: RateLimitMetrics)`：一个限流档位
 - `RateLimitKey`：限流 key 的跨实例身份（`identity()` 字节），已为 `IpAddr` 和 `String` 实现
-- `ClientAddressKeyExtractor::new(rejection_response)`：按请求的 `ClientAddress` 计数；没有时是 500。拒绝响应由产品在构造时提供（与 Axum 的 rejection 闭包同一契约）：builder 预置 429 与 `Retry-After`，正文由实现写，Forge 不再填默认正文
+- `ClientAddressKeyExtractor::new(rejection_response, missing_address_response)`：按请求的 `ClientAddress` 计数。两个响应都由产品在构造时提供：`rejection_response` 与 Axum 的 rejection 闭包同一契约（builder 预置 429 与 `Retry-After`）；`missing_address_response` 在请求没有 `ClientAddress`（没装客户端地址 middleware）时渲染产品的内部错误封套（builder 预置 500），不再是 actix 裸 500 正文。正文由实现写，Forge 不再填默认正文
 - `NormalizedStringRateLimiter::new(enforcement: RateLimitEnforcement::{Enforced, Disabled}, &gcra_limiter, tier)`，`check(key).await`
 - `RateLimitRejection`（`retry_after_seconds()`、`reason()` → `RateLimitRejectionReason`）
 - `RateLimitKeyExtractor`：key 提取与拒绝响应的中性契约（`Key: RateLimitKey`）；实现方写响应正文，builder 只预置 429 状态与 `Retry-After`（可改状态）
@@ -165,7 +165,9 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客
 - `RateLimit::new(&config)`：Actix middleware（`.wrap(...)` / `Condition` 内使用，支持下游 body-transforming middleware）
 - `aster_forge_cache::GcraLimitConfig`：限额参数 `{ seconds_per_request, burst_size }`。从 `aster_forge_cache` 导入，middleware 不重导出（RFC 0004，#615）
 - `rate_limit_quota(limit)`
-- `build_ip_rate_limit_config_with_rejection_response(...)`
+- `RateLimits::new(&gcra_limiter)`：一个产品的多档位集合；`add(tier: RateLimitTier, enforcement: RateLimitEnforcement, extractor)` 返回 `RateLimitTierHandle<K>`，重复 tier id 返回 `DuplicateRateLimitTier`（共享 cache 上同 id 共用 bucket），失败时集合不变
+- `RateLimitTierHandle::middleware()`：该档位的 Actix middleware（`Condition<RateLimit<K>>`）；clone 出的句柄共享配额状态，disabled 档位不提取 key、不限额
+- `build_ip_rate_limit_config(limiter, tier, rejection_response, missing_address_response)`：单档位 IP 配置的便捷构造
 - `retry_after_seconds(not_until)`
 - `RateLimitMetrics` / `RateLimitMetricsRecorder` / `RateLimitEvent`（`RateLimitOutcome`、`RateLimitSource`）：每个档位的决策指标钩子；`RateLimitClientMetrics`（feature `metrics`）
 
@@ -230,47 +232,52 @@ Forge 负责产品无关的 rate-limit 机械行为：
 - 业务 key 的身份层归一化：`NormalizedStringRateLimiter` 只做 trim 和 ASCII 小写折叠，非 ASCII 变体不会合并，产品要用与认证层一致的已规范化身份（如 `NormalizedEmail` / `Username`）作为 key；唯一约束不能合并这些输入对应的限流桶。
 - 审计和安全事件记录；指标 recorder 的选择（`RateLimitClientMetrics` 或自己的实现）。
 
-典型 Actix API 接入：
+典型 Actix API 接入（多档位）：
 
 ```rust
-use aster_forge_cache::{GcraFallback, GcraLimiter};
+use aster_forge_cache::{GcraFallback, GcraLimitConfig};
 use aster_forge_middleware::rate_limit::actix::{
-    RateLimit, build_ip_rate_limit_config_with_rejection_response,
+    ClientAddressKeyExtractor, DuplicateRateLimitTier, RateLimitTierHandle, RateLimits,
 };
-use aster_forge_cache::GcraLimitConfig;
-use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
+use aster_forge_middleware::rate_limit::{RateLimitEnforcement, RateLimitMetrics, RateLimitTier};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 const API_TIER: ReverseDns = ReverseDns::new("com.example.product.rate-limit.api");
 
-fn build_config(
+fn build_api_tier(
     // 启动时建好的那一个 GcraLimiter：`GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?`。
-    limiter: &GcraLimiter,
+    limits: &mut RateLimits,
     // 产品 `[rate_limit]` 里的一个档位，例如 `api = { seconds_per_request = 1, burst_size = 20 }`。
     limit: GcraLimitConfig,
     metrics: RateLimitMetrics,
-) -> aster_forge_middleware::rate_limit::actix::RateLimiterConfig<
-    aster_forge_middleware::rate_limit::actix::ClientAddressKeyExtractor,
-> {
-    build_ip_rate_limit_config_with_rejection_response(
-        limiter,
+    enforcement: RateLimitEnforcement,
+) -> Result<RateLimitTierHandle<ClientAddressKeyExtractor>, DuplicateRateLimitTier> {
+    limits.add(
         // 防滥用档位：Redis 不可用时退回本实例的 bucket。
         RateLimitTier::new(API_TIER, limit, GcraFallback::Local, metrics),
-        // 与 Axum 的 mapper 一样拿到 `RateLimitRejection`：等待秒数和原因（配额用完 / 无法判定）。
-        // builder 已带 429 和 `Retry-After`；正文由这里写，Forge 不填默认正文。
-        |rejection, mut response| {
-            response.json(serde_json::json!({
-                "code": "rate_limited",
-                "retry_after": rejection.retry_after_seconds(),
-            }))
-        },
+        enforcement,
+        ClientAddressKeyExtractor::new(
+            // 与 Axum 的 mapper 一样拿到 `RateLimitRejection`：等待秒数和原因（配额用完 / 无法判定）。
+            // builder 已带 429 和 `Retry-After`；正文由这里写，Forge 不填默认正文。
+            |rejection, mut response| {
+                response.json(serde_json::json!({
+                    "code": "rate_limited",
+                    "retry_after": rejection.retry_after_seconds(),
+                }))
+            },
+            // 没装客户端地址 middleware 时：builder 已带 500，正文写产品的内部错误封套。
+            |mut response| {
+                response.json(serde_json::json!({ "code": "internal_error" }))
+            },
+        ),
     )
 }
 ```
 
-不要为修改 `429` body 再复制一份 `RateLimitKeyExtractor`。产品通过 `ClientAddressKeyExtractor::new` 注入 response factory（构造时必需，Forge 没有默认英文正文）；trusted proxy、
-`X-Forwarded-For` 和 quota 的机械逻辑继续由 Forge 持有。middleware 的安装形状是
-`.wrap(RateLimit::new(&config))`；clone 出的 `RateLimiterConfig` 在所有 worker 间共享同一份配额状态，共享 cache 上所有实例共享同一份。
+`DuplicateRateLimitTier` 是启动配置错误：两个档位同 id 时共享 cache 上共用 bucket；产品把它映射成自己的配置错误。每个路由 scope / worker app 用 `handle.middleware()` 各取一次 middleware（`Condition` 不可 clone），句柄 clone 共享配额状态。
+
+不要为修改 `429` 或缺失地址正文再复制一份 `RateLimitKeyExtractor`。产品通过 `ClientAddressKeyExtractor::new` 注入两个 response factory（构造时必需，Forge 没有默认正文）；trusted proxy、
+`X-Forwarded-For` 和 quota 的机械逻辑继续由 Forge 持有。单档位场景用 `build_ip_rate_limit_config(limiter, tier, rejection_response, missing_address_response)`，再 `.wrap(RateLimit::new(&config))`；clone 出的 `RateLimiterConfig`（或 `RateLimitTierHandle`）在所有 worker 间共享同一份配额状态，共享 cache 上所有实例共享同一份。
 若限流拒绝响应也必须经过 CORS、安全头或 request-id middleware，应让这些 middleware 位于
 RateLimit 外层（Actix 中后添加的 `.wrap(...)` 先执行）；放在 RateLimit 内层的 middleware
 不会看到它短路生成的 429。
