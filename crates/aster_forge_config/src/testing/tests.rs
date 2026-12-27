@@ -90,3 +90,71 @@ fn disabled_for_takes_only_the_namespace() {
     assert_eq!(runtime.namespace(), &namespace);
     assert!(runtime.runtime_id().as_str().starts_with("runtime-"));
 }
+
+#[tokio::test]
+async fn zero_failures_succeeds_and_zero_clears_scripted_failures() {
+    let notifier = ScriptedConfigNotifier::default();
+    notifier.fail_next_publishes(0);
+    notifier
+        .publish_reload(message("site.first"))
+        .await
+        .expect("zero scripted failures accepts publishes");
+    notifier.fail_next_publishes(2);
+    notifier.fail_next_publishes(0);
+    notifier
+        .publish_reload(message("site.second"))
+        .await
+        .expect("zero clears earlier failures");
+    notifier.fail_all_publishes();
+    notifier.fail_next_publishes(0);
+    notifier
+        .publish_reload(message("site.third"))
+        .await
+        .expect("zero clears fail_all_publishes");
+    assert_eq!(notifier.publish_attempts(), 3);
+    assert_eq!(notifier.published().len(), 3);
+}
+
+#[tokio::test]
+async fn concurrent_publishes_consume_scripted_failures_exactly_once() {
+    let notifier = ScriptedConfigNotifier::default();
+    notifier.fail_next_publishes(2);
+    let mut tasks = tokio::task::JoinSet::new();
+    for index in 0..5 {
+        let notifier = notifier.clone();
+        tasks.spawn(async move {
+            notifier
+                .publish_reload(message(&format!("site.k{index}")))
+                .await
+        });
+    }
+    let (mut accepted, mut failed) = (0, 0);
+    while let Some(result) = tasks.join_next().await {
+        match result.expect("publish task") {
+            Ok(()) => accepted += 1,
+            Err(error) => {
+                assert!(matches!(
+                    error,
+                    ConfigCoreError::Notification(ConfigNotificationError::ChannelClosed)
+                ));
+                failed += 1;
+            }
+        }
+    }
+    assert_eq!((accepted, failed), (3, 2));
+    assert_eq!(notifier.publish_attempts(), 5);
+
+    let mut keys: Vec<String> = notifier
+        .published()
+        .into_iter()
+        .flat_map(|message| message.keys)
+        .collect();
+    keys.sort();
+    assert_eq!(keys.len(), 3, "accepted messages are all recorded");
+    keys.dedup();
+    assert_eq!(keys.len(), 3, "no accepted message is recorded twice");
+    assert!(
+        keys.iter()
+            .all(|key| (0..5).any(|i| key == &format!("site.k{i}")))
+    );
+}

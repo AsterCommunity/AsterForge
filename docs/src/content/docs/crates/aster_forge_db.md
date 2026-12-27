@@ -729,16 +729,16 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 ```
 
 ```rust
-let error = transaction::with_transaction_effects(db, effects, async |txn, effects| {
-    asset_repo::delete_on(txn, effects, id).await?;
-    if testing::commit_failure::fail_commit_supported(db.get_database_backend()) {
-        testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)?;
-    }
-    Ok::<_, AppError>(())
-})
-.await
-.unwrap_err();
-// 断言：缓存已失效（may_have_committed），对象未删除（!is_committed）
+// 只在能注入未知提交结果的后端跑这个结局；其他后端跑各自支持的结局。
+if testing::commit_failure::fail_commit_supported(db.get_database_backend()) {
+    let error = transaction::with_transaction_effects(db, effects, async |txn, effects| {
+        asset_repo::delete_on(txn, effects, id).await?;
+        testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
+    })
+    .await
+    .unwrap_err();
+    // 断言：缓存已失效（may_have_committed），对象未删除（!is_committed）
+}
 ```
 
 ### 交错测试（pause points）
