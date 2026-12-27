@@ -8,7 +8,7 @@ use super::error::FlowError;
 use super::execute::{Executed, Reached};
 use super::hooks::{AccountHooks, AdminRequest};
 use super::{AccountFlows, Inner, SecondFactors};
-#[cfg(doc)]
+#[cfg(any(doc, feature = "legacy-recovery-codes"))]
 use crate::accounts::lifecycle::OtherWaysIn;
 use crate::accounts::lifecycle::{
     self, AccountEvent, AddressCheck, AdminAction, AdminBatch, AdminChange, Decision, Effects,
@@ -200,6 +200,22 @@ impl<H: AccountHooks> AccountFlows<H> {
                 } else {
                     planned
                 };
+                // Removing the other ways in deletes the product's legacy recovery codes too: a
+                // user who is left only the password leaves the legacy path for good.
+                #[cfg(feature = "legacy-recovery-codes")]
+                if outcome == AdminOutcome::Done
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            AdminChange::TemporaryPassword(_, OtherWaysIn::Remove)
+                        )
+                    })
+                {
+                    inner
+                        .second_factors
+                        .delete_legacy_recovery_codes_in(mfa.auth())
+                        .await?;
+                }
                 let done = if outcome == AdminOutcome::Done {
                     administered(&transition.effects)
                 } else {
@@ -339,7 +355,13 @@ pub(super) async fn remove_second_factors_in<E>(
         #[cfg(feature = "mfa")]
         SecondFactors::Mfa(store) => {
             let removed = store.delete_account_in(held.auth()).await?;
-            Ok(if removed.totp_factor || removed.recovery_codes > 0 {
+            #[cfg(feature = "legacy-recovery-codes")]
+            let found = removed.totp_factor
+                || removed.recovery_codes > 0
+                || removed.legacy_recovery_codes > 0;
+            #[cfg(not(feature = "legacy-recovery-codes"))]
+            let found = removed.totp_factor || removed.recovery_codes > 0;
+            Ok(if found {
                 SecondFactorsRemoval::Removed
             } else {
                 SecondFactorsRemoval::NoneFound

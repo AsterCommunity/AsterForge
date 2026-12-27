@@ -40,10 +40,10 @@ pub use forge::{
     ForgeForeignKey, ForgeHistory, ForgeIndex, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsErrorKind,
     ForgeMigrationsPending, ForgeTableName, PendingProductMigrations, PreflightConnection,
-    PreflightError, PreflightFuture, PreflightRefusal, ProductHistory, ProductHistoryGap,
-    ProductPreflight, RefusedCheck, UnanchoredProductHistory, UnknownForgeMigrations,
-    UnknownProductMigrations, UpgradeFloor, inspect_forge_history, inspect_product_history,
-    run_product_migrations,
+    PreflightError, PreflightFuture, PreflightRefusal, ProductContext, ProductHistory,
+    ProductHistoryGap, ProductPreflight, RefusedCheck, UnanchoredProductHistory,
+    UnknownForgeMigrations, UnknownProductMigrations, UpgradeFloor, inspect_forge_history,
+    inspect_product_history, run_product_migrations,
 };
 pub use product::byte_exact::{
     ByteExactColumns, ByteExactColumnsError, ByteExactProblem, PreparedByteExact,

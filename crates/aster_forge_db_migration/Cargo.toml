@@ -228,7 +228,7 @@ aster_forge_logging.workspace = true
 # from `aster_forge_db` through the features below.
 sea-orm-migration = { workspace = true, features = ["runtime-tokio"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 # `error::OperatorDetail`, which the startup errors' `operator_detail()` returns.
 aster_forge_utils.workspace = true
 # The name key `NameKeyColumns` fills (feature `name-key`).

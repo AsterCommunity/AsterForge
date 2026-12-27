@@ -19,8 +19,8 @@ use super::MfaStoreError;
 use super::entity::recovery_code;
 use super::error::database;
 use super::{
-    MfaStore, Now, Result, SecondFactorOutcome, admit, ensure_factor, lock_factor, logged_outcome,
-    outcome,
+    LegacyHook, MfaStore, Now, Result, SecondFactorOutcome, admit, ensure_factor, lock_factor,
+    logged_outcome, outcome,
 };
 
 impl MfaStore {
@@ -37,16 +37,20 @@ impl MfaStore {
     /// after the transaction call returned `Ok` (committed), so the user never writes down codes
     /// that were not stored.
     ///
+    /// With feature `legacy-recovery-codes` and a product hook installed
+    /// (`MfaStore::with_legacy_recovery_codes`), the account's legacy recovery codes are deleted
+    /// in the same transaction: replacing the codes leaves the legacy path for good.
+    ///
     /// # Errors
     ///
-    /// [`MfaStoreError::Clock`] and
-    /// [`MfaStoreError::Database`].
+    /// [`MfaStoreError::Clock`], [`MfaStoreError::Database`] and, with the hook, the product's
+    /// error (`MfaStoreError::LegacyRecoveryCodes`).
     pub async fn replace_recovery_codes_in<S: Precedes<Mfa>>(
         &self,
         held: Held<'_, S>,
         count: RecoveryCodeCount,
     ) -> Result<RecoveryCodes> {
-        Self::replace_recovery_code_rows(held, &self.clock, count).await
+        Self::replace_recovery_code_rows(held, &self.clock, &self.legacy, count).await
     }
 
     /// [`Self::replace_recovery_codes_in`] with the store's clock as a [`TxnClock`]: it reads
@@ -54,6 +58,7 @@ impl MfaStore {
     pub(in crate::mfa) async fn replace_recovery_code_rows<S: Precedes<Mfa>>(
         held: Held<'_, S>,
         clock: &TxnClock,
+        legacy: &LegacyHook,
         count: RecoveryCodeCount,
     ) -> Result<RecoveryCodes> {
         let held = held.advance::<Mfa>();
@@ -83,27 +88,32 @@ impl MfaStore {
         .exec(db)
         .await
         .map_err(database)?;
+        legacy.delete_all(txn, account).await?;
         Ok(codes)
     }
 
     /// Consumes one of the account's recovery codes. One attempt of `budget` is taken first.
     /// Whitespace and `-` in the input are ignored and letters are uppercased; anything else
     /// than [`RECOVERY_CODE_CHARS`](crate::mfa::RECOVERY_CODE_CHARS) base32 characters is rejected
-    /// without a query. A code is accepted at most once, even concurrently, and never for another
-    /// account.
+    /// without a query against Forge's table. A code is accepted at most once, even concurrently,
+    /// and never for another account.
+    ///
+    /// With feature `legacy-recovery-codes` and a product hook installed
+    /// (`MfaStore::with_legacy_recovery_codes`), a code that matches none of Forge's is given to
+    /// the hook, which verifies and consumes it in the same transaction; Forge still decides the
+    /// sign-in.
     ///
     /// # Errors
     ///
-    /// [`MfaStoreError::Budget`],
-    /// [`MfaStoreError::Clock`] and
-    /// [`MfaStoreError::Database`].
+    /// [`MfaStoreError::Budget`], [`MfaStoreError::Clock`], [`MfaStoreError::Database`] and, with
+    /// the hook, the product's error (`MfaStoreError::LegacyRecoveryCodes`).
     pub(crate) fn use_recovery_code_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
         budget: &SecondFactorBudget,
         input: &str,
     ) -> impl Future<Output = Result<SecondFactorOutcome>> {
-        Self::use_recovery_code_row(txn, &self.clock, budget, input)
+        Self::use_recovery_code_row(txn, &self.clock, &self.legacy, budget, input)
     }
 
     /// [`Self::use_recovery_code_in`] with the store's clock as a [`TxnClock`]: it reads only
@@ -111,6 +121,7 @@ impl MfaStore {
     pub(in crate::mfa) async fn use_recovery_code_row(
         txn: &AuthTxn<'_, Mfa>,
         clock: &TxnClock,
+        legacy: &LegacyHook,
         budget: &SecondFactorBudget,
         input: &str,
     ) -> Result<SecondFactorOutcome> {
@@ -120,26 +131,31 @@ impl MfaStore {
             if let Some(limited) = admit(budget, account).await? {
                 return Ok(limited);
             }
-            let Some(hash) = RecoveryCodeHash::from_input(input) else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
             let db = &txn.transaction();
             // The `Mfa` stage's lock first, then the code's own row: the reading follows both.
             let (LockedOne::Found(_) | LockedOne::Absent) = lock_factor(db, account).await?;
-            let unused = Condition::all()
-                .add(recovery_code::Column::AccountId.eq(account.get()))
-                .add(recovery_code::Column::CodeHash.eq(hash.as_str()))
-                .add(recovery_code::Column::UsedAt.is_null());
-            let LockedOne::Found(code) = recovery_code::Entity::find()
-                .filter(unused)
-                .one_for_update(db)
-                .await
-                .map_err(database)?
-            else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let now = Now::read(clock, &code)?;
-            Ok(outcome(mark_used(db, code.id, now.at).await?))
+            if let Some(hash) = RecoveryCodeHash::from_input(input) {
+                let unused = Condition::all()
+                    .add(recovery_code::Column::AccountId.eq(account.get()))
+                    .add(recovery_code::Column::CodeHash.eq(hash.as_str()))
+                    .add(recovery_code::Column::UsedAt.is_null());
+                if let LockedOne::Found(code) = recovery_code::Entity::find()
+                    .filter(unused)
+                    .one_for_update(db)
+                    .await
+                    .map_err(database)?
+                {
+                    let now = Now::read(clock, &code)?;
+                    return Ok(outcome(mark_used(db, code.id, now.at).await?));
+                }
+            }
+            // Forge's own codes first: the product's legacy codes are asked only when none of
+            // Forge's matched.
+            Ok(if legacy.consume(txn, account, input).await? {
+                SecondFactorOutcome::Accepted
+            } else {
+                SecondFactorOutcome::Rejected
+            })
         }
         .await;
         logged_outcome("use_recovery_code", account_id, checked)

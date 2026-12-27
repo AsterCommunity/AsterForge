@@ -26,8 +26,8 @@ use aster_forge_db_migration::testing::{
 use aster_forge_db_migration::{
     CreateForgeTable, FORGE_MIGRATION_TABLE, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeTableName, MigrationLockOptions,
-    PendingProductMigrations, PreflightConnection, PreflightFuture, PreflightRefusal,
-    RefusalReport, RefusedCheck, ddl, run_product_migrations,
+    PendingProductMigrations, PreflightConnection, PreflightError, PreflightFuture,
+    PreflightRefusal, ProductContext, RefusalReport, RefusedCheck, ddl, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
@@ -222,6 +222,7 @@ impl RefusedCheck for ItemsCollide {
 fn refuse_collisions<'a>(
     db: PreflightConnection<'a>,
     pending: &'a PendingProductMigrations,
+    _context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();
@@ -248,6 +249,7 @@ fn refuse_collisions<'a>(
 fn refuse_always<'a>(
     _db: PreflightConnection<'a>,
     pending: &'a PendingProductMigrations,
+    _context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();
@@ -260,6 +262,7 @@ fn refuse_always<'a>(
 fn fail_reading<'a>(
     db: PreflightConnection<'a>,
     _pending: &'a PendingProductMigrations,
+    _context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         db.query_all(Statement::from_string(
@@ -269,6 +272,118 @@ fn fail_reading<'a>(
         .await?;
         PreflightRefusal::new().finish()
     })
+}
+
+/// What the product's context carries in the context test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Marker(u32);
+
+/// The product's refusal when the upgrade run has no context of its type.
+#[derive(Debug, thiserror::Error)]
+#[error("the upgrade run has no product context")]
+struct MissingMarker;
+
+/// Refuses unless the run carries `Marker(7)`.
+fn needs_marker<'a>(
+    _db: PreflightConnection<'a>,
+    _pending: &'a PendingProductMigrations,
+    context: &'a ProductContext,
+) -> PreflightFuture<'a> {
+    Box::pin(async move {
+        if context.get::<Marker>() == Some(&Marker(7)) {
+            Ok(())
+        } else {
+            Err(PreflightError::Unfit(Box::new(MissingMarker)))
+        }
+    })
+}
+
+const CONTEXT_STEP: &str = "m20260401_000001_context_check";
+
+/// Runs only when the run carries `Marker(7)`; leaves `context_ran` to observe it.
+struct ContextStep;
+
+impl MigrationName for ContextStep {
+    fn name(&self) -> &str {
+        CONTEXT_STEP
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for ContextStep {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        if ProductContext::current::<Marker>().map(|marker| marker.0) != Some(7) {
+            return Err(DbErr::Custom(
+                "the migration run has no product context".to_owned(),
+            ));
+        }
+        manager
+            .create_table(
+                Table::create()
+                    .table(Alias::new("context_ran"))
+                    .col(id())
+                    .to_owned(),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+struct ContextProduct;
+
+impl MigratorTrait for ContextProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(ContextStep)]
+    }
+}
+
+/// The product's context reaches the preflight (its argument) and the product migration
+/// (`ProductContext::current`); without one, the preflight sees an empty context and refuses,
+/// and nothing runs.
+async fn the_product_context_reaches_the_preflight_and_the_migrations(db: &DatabaseConnection) {
+    let context = ProductContext::new(Marker(7));
+    assert_eq!(format!("{context:?}"), "ProductContext(..)");
+    assert!(context.get::<u32>().is_none(), "another type is none");
+    assert!(
+        ProductContext::current::<Marker>().is_none(),
+        "no run is in progress"
+    );
+
+    let error = run_product_migrations::<ContextProduct>(
+        db,
+        ForgeMigrations::new(),
+        &options().with_preflight(needs_marker),
+        clock(),
+    )
+    .await
+    .expect_err("the preflight refuses without the context");
+    assert!(
+        matches!(&error, ForgeMigrationsError::PreflightUnfit(unfit) if unfit.is::<MissingMarker>()),
+        "{error:?}"
+    );
+    assert!(
+        !tables(db).await.iter().any(|table| table == "context_ran"),
+        "nothing ran"
+    );
+
+    run_product_migrations::<ContextProduct>(
+        db,
+        ForgeMigrations::new(),
+        &options()
+            .with_preflight(needs_marker)
+            .with_product_context(context),
+        clock(),
+    )
+    .await
+    .expect("the context reaches the preflight and the migration");
+    assert!(
+        tables(db).await.iter().any(|table| table == "context_ran"),
+        "the migration saw the context"
+    );
+    assert!(
+        ProductContext::current::<Marker>().is_none(),
+        "the context ends with the run"
+    );
 }
 
 /// The run was refused by `refuse_collisions` alone: two colliding rows, with exactly `pending`
@@ -561,6 +676,15 @@ async fn sqlite_a_failing_statement_is_a_failure() {
     on(
         TestDatabase::sqlite("preflight"),
         a_failing_statement_is_a_failure,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_the_product_context_reaches_the_preflight_and_the_migrations() {
+    on(
+        TestDatabase::sqlite("preflight"),
+        the_product_context_reaches_the_preflight_and_the_migrations,
     )
     .await;
 }

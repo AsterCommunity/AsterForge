@@ -25,6 +25,8 @@
     reason = "the shared support module serves the other store targets too"
 )]
 mod account_support;
+#[cfg(feature = "legacy-recovery-codes")]
+mod legacy_support;
 // Its container connections serve `flows/races.rs`, on `PostgreSQL` and `MySQL` only.
 #[cfg_attr(
     not(feature = "database-container-tests"),
@@ -553,6 +555,10 @@ database_support::backend_tests! {
         #[cfg(feature = "mfa")]
         a_reset_sign_in_waiting_for_its_code_stays_the_resets,
         a_temporary_password_ends_the_review,
+        #[cfg(feature = "legacy-recovery-codes")]
+        removing_the_other_ways_in_deletes_the_legacy_codes,
+        #[cfg(feature = "legacy-recovery-codes")]
+        a_second_factor_reset_deletes_the_legacy_codes,
     ],
     // The races, with row locks a second connection can see.
     servers: [
@@ -621,6 +627,9 @@ mod holds;
 #[cfg(feature = "invitations")]
 #[path = "flows/invitations.rs"]
 mod invitations;
+#[cfg(feature = "legacy-recovery-codes")]
+#[path = "flows/legacy_recovery_codes.rs"]
+mod legacy_recovery_codes;
 #[path = "flows/losses.rs"]
 mod losses;
 #[path = "flows/password.rs"]
@@ -725,6 +734,11 @@ use holds::a_hold_answers_as_an_account_would;
 #[cfg(feature = "database-container-tests")]
 use holds::{
     a_concurrent_create_of_a_held_name_waits, registrations_with_one_taken_address_do_not_deadlock,
+};
+#[cfg(feature = "legacy-recovery-codes")]
+use legacy_recovery_codes::{
+    a_second_factor_reset_deletes_the_legacy_codes,
+    removing_the_other_ways_in_deletes_the_legacy_codes,
 };
 use losses::{
     a_declined_audit_still_mails, a_delivered_mail_wakes_the_outbox_consumer,

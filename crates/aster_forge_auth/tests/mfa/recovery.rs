@@ -239,7 +239,9 @@ pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backen
         in_txn!(store, &db, ALICE, |auth| store.delete_account_in(auth)).expect("delete"),
         MfaRemoval {
             totp_factor: true,
-            recovery_codes: 4
+            recovery_codes: 4,
+            #[cfg(feature = "legacy-recovery-codes")]
+            legacy_recovery_codes: 0,
         }
     );
     assert_eq!(
@@ -257,7 +259,9 @@ pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backen
         in_txn!(store, &db, ALICE, |auth| store.delete_account_in(auth)).expect("delete again"),
         MfaRemoval {
             totp_factor: false,
-            recovery_codes: 0
+            recovery_codes: 0,
+            #[cfg(feature = "legacy-recovery-codes")]
+            legacy_recovery_codes: 0,
         }
     );
     db.close().await.expect("close");

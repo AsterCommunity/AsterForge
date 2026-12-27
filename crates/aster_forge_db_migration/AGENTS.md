@@ -182,6 +182,11 @@ as authoritative for migration coordination and schema helpers.
   `PreflightConnection` is read-only by contract and by type (no `execute`, no
   `ConnectionTrait`); do not add a way to write through it. The hook is not called when the run
   applies no product migration, and `testing::run_product_migrations_until` calls the same hook.
+  The preflight's third argument is the `ProductContext` set with
+  `MigrationLockOptions::with_product_context` (#1000): the product's runtime values Forge
+  cannot know, which the run also scopes for product migrations to read with
+  `ProductContext::current::<T>()` (their `up` receives no run arguments). Products pass it
+  explicitly; they do not wrap `run_product_migrations` in their own `tokio::task_local!`.
 - `NameKeyColumns` (feature `name-key`, #474) is a product migration helper: its `check` runs in
   the preflight; it refuses before anything changes and never renames rows; it writes keys only
   inside its one locked transaction (`fill`).
