@@ -98,6 +98,10 @@ pub struct MfaRemoval {
     pub totp_factor: bool,
     /// Recovery codes removed, used or not.
     pub recovery_codes: u64,
+    /// Legacy recovery codes removed through the product's hook (feature
+    /// `legacy-recovery-codes`).
+    #[cfg(feature = "legacy-recovery-codes")]
+    pub legacy_recovery_codes: u64,
 }
 
 /// The `aster_forge_auth_totp_factors` and `aster_forge_auth_recovery_codes` tables (features
@@ -155,6 +159,7 @@ pub struct MfaStore {
     db: DatabaseConnection,
     clock: Clock,
     keys: MfaSecretKeys,
+    legacy: LegacyHook,
 }
 
 impl std::fmt::Debug for MfaStore {
@@ -176,7 +181,87 @@ impl ForgeStore for MfaStore {
 
     fn assemble(proof: Verified<Self>, keys: MfaSecretKeys) -> Self {
         let (db, clock) = proof.into_parts();
-        Self { db, clock, keys }
+        Self {
+            db,
+            clock,
+            keys,
+            legacy: LegacyHook::default(),
+        }
+    }
+}
+
+/// The product's [`LegacyRecoveryCodes`](super::LegacyRecoveryCodes) hook (feature
+/// `legacy-recovery-codes`), when the product installed one; empty in every other build.
+#[derive(Clone, Default)]
+pub(super) struct LegacyHook {
+    #[cfg(feature = "legacy-recovery-codes")]
+    hook: Option<std::sync::Arc<dyn super::LegacyRecoveryCodes>>,
+}
+
+impl LegacyHook {
+    /// Whether `code` was one of `account`'s legacy recovery codes; the matched row is consumed
+    /// in `txn`. `false` without a hook.
+    pub(super) async fn consume(
+        &self,
+        txn: &AuthTxn<'_, Mfa>,
+        account: AccountId,
+        code: &str,
+    ) -> Result<bool> {
+        #[cfg(feature = "legacy-recovery-codes")]
+        if let Some(hook) = &self.hook {
+            return Ok(hook
+                .verify_and_consume_in(txn.transaction(), account, code)
+                .await?
+                == super::LegacyRecoveryCodeOutcome::Consumed);
+        }
+        #[cfg(not(feature = "legacy-recovery-codes"))]
+        let _ = (txn, account, code);
+        Ok(false)
+    }
+
+    /// Deletes every legacy recovery code of `account` in `txn`, answering how many rows went;
+    /// zero without a hook.
+    pub(super) async fn delete_all(
+        &self,
+        txn: &AuthTxn<'_, Mfa>,
+        account: AccountId,
+    ) -> Result<u64> {
+        #[cfg(feature = "legacy-recovery-codes")]
+        if let Some(hook) = &self.hook {
+            return Ok(hook.delete_all_in(txn.transaction(), account).await?);
+        }
+        #[cfg(not(feature = "legacy-recovery-codes"))]
+        let _ = (txn, account);
+        Ok(0)
+    }
+}
+
+#[cfg(feature = "legacy-recovery-codes")]
+impl MfaStore {
+    /// Installs the product's [`LegacyRecoveryCodes`](super::LegacyRecoveryCodes) hook: its
+    /// pre-Forge recovery codes stay accepted when none of Forge's matches, and replacing the
+    /// codes or removing the factors deletes them.
+    ///
+    /// TODO(1.0): `AsterDrive`'s legacy recovery codes are verified through this hook until 1.0;
+    /// remove when the legacy path goes (#399).
+    #[must_use]
+    pub fn with_legacy_recovery_codes(mut self, legacy: impl super::LegacyRecoveryCodes) -> Self {
+        self.legacy = LegacyHook {
+            hook: Some(std::sync::Arc::new(legacy)),
+        };
+        self
+    }
+
+    /// Deletes the account's legacy recovery codes in `txn`: an administrator's batch removing
+    /// the account's other ways in calls it at the `Mfa` stage.
+    pub(crate) async fn delete_legacy_recovery_codes_in(
+        &self,
+        txn: &AuthTxn<'_, Mfa>,
+    ) -> Result<()> {
+        self.legacy
+            .delete_all(txn, txn.account())
+            .await
+            .map(|_removed| ())
     }
 }
 
@@ -262,7 +347,8 @@ async fn ensure_factor(
 impl MfaStore {
     /// Removes every second factor of the account: its TOTP secret, any staged enrolment and
     /// every recovery code. For account deletion and for an administrator's reset; the product
-    /// decides who may do either.
+    /// decides who may do either. With feature `legacy-recovery-codes` and a product hook
+    /// installed, the account's legacy recovery codes are deleted in the same transaction too.
     ///
     /// It runs several statements in the auth transaction: the factor row's lock, the TOTP row by
     /// its key, then the recovery codes one key at a time (#543). On an error, return it from the
@@ -300,9 +386,15 @@ impl MfaStore {
         .delete(db)
         .await
         .map_err(database)?;
+        #[cfg(feature = "legacy-recovery-codes")]
+        let legacy_recovery_codes = self.legacy.delete_all(txn, account).await?;
+        #[cfg(not(feature = "legacy-recovery-codes"))]
+        self.legacy.delete_all(txn, account).await?;
         Ok(MfaRemoval {
             totp_factor,
             recovery_codes,
+            #[cfg(feature = "legacy-recovery-codes")]
+            legacy_recovery_codes,
         })
     }
 

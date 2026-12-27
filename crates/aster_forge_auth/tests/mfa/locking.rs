@@ -191,7 +191,9 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
         in_txn!(store, &db, ALICE, |auth| store.delete_account_in(auth)).expect("delete"),
         MfaRemoval {
             totp_factor: false,
-            recovery_codes: 2
+            recovery_codes: 2,
+            #[cfg(feature = "legacy-recovery-codes")]
+            legacy_recovery_codes: 0,
         }
     );
     stage(&db, &store, BOB).await;
@@ -199,7 +201,9 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
         in_txn!(store, &db, BOB, |auth| store.delete_account_in(auth)).expect("delete"),
         MfaRemoval {
             totp_factor: true,
-            recovery_codes: 0
+            recovery_codes: 0,
+            #[cfg(feature = "legacy-recovery-codes")]
+            legacy_recovery_codes: 0,
         },
         "a staged enrolment counts"
     );

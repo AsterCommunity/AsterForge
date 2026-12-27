@@ -39,7 +39,7 @@ pub use floor::UpgradeFloor;
 pub use identifier::{ForgeForeignKey, ForgeIndex, ForgeTableName};
 pub use preflight::{
     PendingProductMigrations, PreflightConnection, PreflightError, PreflightFuture,
-    PreflightRefusal, ProductPreflight, RefusedCheck,
+    PreflightRefusal, ProductContext, ProductPreflight, RefusedCheck,
 };
 pub use product_history::{
     ProductHistory, ProductHistoryGap, UnanchoredProductHistory, UnknownProductMigrations,
@@ -613,7 +613,11 @@ where
     } else {
         None
     };
-    let result = run_locked::<M>(db, plan, options, product, policy).await;
+    let result = preflight::scoped(
+        options.product_context().clone(),
+        run_locked::<M>(db, plan, options, product, policy),
+    )
+    .await;
     let tables = match foreign_keys_off {
         Some(off) => off.restore(db, result).await?,
         None => result?,
@@ -641,6 +645,8 @@ where
     let reached = Arc::clone(&step);
     let violations = Arc::new(OnceLock::new());
     let found = Arc::clone(&violations);
+    // Cloned into the callback: the `for<'a>` callback cannot borrow the options.
+    let context = options.product_context().clone();
     let result = with_migration_lock(db, options, move |executor| {
         Box::pin(async move {
             // The connection the run holds must not enforce foreign keys (`SQLite`).
@@ -665,7 +671,7 @@ where
             // The product's refusals, before any change: on `MySQL` the Forge entries' DDL would
             // already be committed. A run that applies no product migration has nothing to refuse.
             if let Err(refused) =
-                run_preflight(policy.preflight, &reached, &executor, applies).await?
+                run_preflight(policy.preflight, &context, &reached, &executor, applies).await?
             {
                 return Ok(Err(refused));
             }
@@ -747,12 +753,13 @@ where
     }
 }
 
-/// Calls the product's preflight, if it declared one, with the migrations the run applies; a run
-/// that applies none has nothing to refuse and does not call it. `Ok(Err(..))` when it refused or
-/// a check does not fit the database (`PreflightError::Unfit`), `Err` when one of its statements
-/// failed.
+/// Calls the product's preflight, if it declared one, with the migrations the run applies and the
+/// product's context; a run that applies none has nothing to refuse and does not call it.
+/// `Ok(Err(..))` when it refused or a check does not fit the database
+/// (`PreflightError::Unfit`), `Err` when one of its statements failed.
 async fn run_preflight(
     preflight: Option<ProductPreflight>,
+    context: &ProductContext,
     reached: &AtomicU8,
     executor: &DatabaseExecutor<'_>,
     applies: &[String],
@@ -765,7 +772,13 @@ async fn run_preflight(
     }
     reached.store(STEP_PREFLIGHT, Ordering::Relaxed);
     let applies = PendingProductMigrations::new(applies.to_vec());
-    match preflight(PreflightConnection::in_run(reborrow(executor)), &applies).await {
+    match preflight(
+        PreflightConnection::in_run(reborrow(executor)),
+        &applies,
+        context,
+    )
+    .await
+    {
         Ok(()) => {
             aster_forge_logging::debug!("product preflight passed");
             Ok(Ok(()))

@@ -1,8 +1,8 @@
 //! `TotpImport::check` in a product's upgrade preflight (#880), before the database has any Forge
 //! table: the accounts are still the legacy users, and a refusal stops the run unchanged. The
 //! product has `AsterDrive`'s shape: one migration imports the accounts, the next its TOTP
-//! factors, decrypted with a key that reaches both the preflight and the migration through a
-//! task-local.
+//! factors, decrypted with a key that reaches both the preflight and the migration through the
+//! run's [`ProductContext`].
 
 use aster_forge_auth::mfa::{
     ImportedTotp, MfaSecretKeys, TotpImport, TotpImportCheck, TotpImportError, TotpImportProblem,
@@ -11,7 +11,7 @@ use aster_forge_auth::mfa::{
 use aster_forge_crypto::MasterKey;
 use aster_forge_db_migration::{
     ForgeMigrationsError, ForgeMigrationsErrorKind, PendingProductMigrations, PreflightError,
-    PreflightFuture, PreflightRefusal, ProductPreflight,
+    PreflightFuture, PreflightRefusal, ProductContext, ProductPreflight,
 };
 
 use super::preflight::{Contents, IMPORT_ACCOUNTS, ImportAccounts, contents};
@@ -30,27 +30,18 @@ const PRODUCT_CONTEXT: &[u8] = b"product:mfa:v1";
 /// What a factor holds, decrypted.
 const CONTENT: [u8; 20] = [7; 20];
 
-/// What the TOTP import needs from the product's configuration.
+/// What the TOTP import needs from the product's configuration, carried in the upgrade run's
+/// [`ProductContext`].
 #[derive(Clone)]
 struct TotpKeys {
     product: &'static [u8],
     import: TotpImport,
 }
 
-tokio::task_local! {
-    static TOTP_KEYS: TotpKeys;
-}
-
-/// The run was started without the product's keys.
+/// The run has no [`TotpKeys`] in its product context.
 #[derive(Debug, thiserror::Error)]
-#[error("the migration run was started without the TOTP keys")]
+#[error("the upgrade run has no TOTP keys in its product context")]
 struct KeysNotSet;
-
-fn totp_keys() -> Result<TotpKeys, KeysNotSet> {
-    TOTP_KEYS
-        .try_with(Clone::clone)
-        .map_err(|_unset| KeysNotSet)
-}
 
 fn configured() -> TotpKeys {
     TotpKeys {
@@ -98,7 +89,8 @@ impl MigrationName for ImportTotp {
 #[sea_orm_migration::async_trait::async_trait]
 impl MigrationTrait for ImportTotp {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let keys = totp_keys().map_err(|error| DbErr::Migration(error.to_string()))?;
+        let keys = ProductContext::current::<TotpKeys>()
+            .ok_or_else(|| DbErr::Migration(KeysNotSet.to_string()))?;
         let records = legacy_factors(&PreflightConnection::new(manager), keys.product).await?;
         keys.import.run(manager, records).await?;
         Ok(())
@@ -118,6 +110,7 @@ impl MigratorTrait for Product {
 fn both_imports<'a>(
     db: PreflightConnection<'a>,
     pending: &'a PendingProductMigrations,
+    context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();
@@ -127,7 +120,7 @@ fn both_imports<'a>(
                 AccountImportCheck::AlreadyMoved | AccountImportCheck::Importable(_) => {}
             }
         }
-        check_totp(&db, pending, &mut refusal).await?;
+        check_totp(&db, pending, context, &mut refusal).await?;
         refusal.finish()
     })
 }
@@ -136,10 +129,11 @@ fn both_imports<'a>(
 fn totp_alone<'a>(
     db: PreflightConnection<'a>,
     pending: &'a PendingProductMigrations,
+    context: &'a ProductContext,
 ) -> PreflightFuture<'a> {
     Box::pin(async move {
         let mut refusal = PreflightRefusal::new();
-        check_totp(&db, pending, &mut refusal).await?;
+        check_totp(&db, pending, context, &mut refusal).await?;
         refusal.finish()
     })
 }
@@ -147,10 +141,13 @@ fn totp_alone<'a>(
 async fn check_totp(
     db: &PreflightConnection<'_>,
     pending: &PendingProductMigrations,
+    context: &ProductContext,
     refusal: &mut PreflightRefusal,
 ) -> Result<(), PreflightError> {
     if pending.contains(IMPORT_TOTP) {
-        let keys = totp_keys().map_err(|error| PreflightError::Unfit(Box::new(error)))?;
+        let keys = context
+            .get::<TotpKeys>()
+            .ok_or_else(|| PreflightError::Unfit(Box::new(KeysNotSet)))?;
         let records = legacy_factors(db, keys.product).await?;
         match keys
             .import
@@ -164,30 +161,42 @@ async fn check_totp(
     Ok(())
 }
 
-/// The upgrade without the product's keys.
-async fn upgrade_without_keys(
+/// The upgrade, with the product's keys in the run's context or without a context at all.
+async fn upgrade_with(
     db: &DatabaseConnection,
     preflight: ProductPreflight,
+    keys: Option<TotpKeys>,
 ) -> Result<(), ForgeMigrationsError> {
+    let options = lock().with_preflight(preflight);
+    let options = match keys {
+        Some(keys) => options.with_product_context(ProductContext::new(keys)),
+        None => options,
+    };
     run_product_migrations::<Product>(
         db,
         ForgeMigrations::new()
             .extend(aster_forge_auth::accounts::migrations())
             .extend(aster_forge_auth::mfa::migrations()),
-        &lock().with_preflight(preflight),
+        &options,
         clock(T0),
     )
     .await
     .map(|_| ())
 }
 
+/// The upgrade without the product's context.
+async fn upgrade_without_keys(
+    db: &DatabaseConnection,
+    preflight: ProductPreflight,
+) -> Result<(), ForgeMigrationsError> {
+    upgrade_with(db, preflight, None).await
+}
+
 async fn upgrade(
     db: &DatabaseConnection,
     preflight: ProductPreflight,
 ) -> Result<(), ForgeMigrationsError> {
-    TOTP_KEYS
-        .scope(configured(), upgrade_without_keys(db, preflight))
-        .await
+    upgrade_with(db, preflight, Some(configured())).await
 }
 
 /// The check as the product's command line calls it, outside any upgrade.

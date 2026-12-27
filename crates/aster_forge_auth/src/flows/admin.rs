@@ -339,7 +339,13 @@ pub(super) async fn remove_second_factors_in<E>(
         #[cfg(feature = "mfa")]
         SecondFactors::Mfa(store) => {
             let removed = store.delete_account_in(held.auth()).await?;
-            Ok(if removed.totp_factor || removed.recovery_codes > 0 {
+            #[cfg(feature = "legacy-recovery-codes")]
+            let found = removed.totp_factor
+                || removed.recovery_codes > 0
+                || removed.legacy_recovery_codes > 0;
+            #[cfg(not(feature = "legacy-recovery-codes"))]
+            let found = removed.totp_factor || removed.recovery_codes > 0;
+            Ok(if found {
                 SecondFactorsRemoval::Removed
             } else {
                 SecondFactorsRemoval::NoneFound

@@ -48,7 +48,7 @@ checks = ["test", "doctest", "clippy", "doc"]
 [[package.metadata.aster-forge.test]]
 name = "mfa"
 no-default-features = true
-features = ["mfa", "invitations", "migrations", "test-support"]
+features = ["mfa", "invitations", "migrations", "test-support", "legacy-recovery-codes"]
 tests = ["lib", "mfa", "cooldown", "decision_events", "account_import", "flows"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
@@ -80,7 +80,8 @@ checks = ["test", "doctest", "clippy", "doc"]
 # and documented (rustdoc with `-D warnings` catches links to items that exist only with another
 # feature or with `migrations`): AsterYggdrasil's `accounts` + `external` + `invitations`,
 # AsterDrive's `accounts` + `mfa` + `invitations` + `external` (`password` is implied by
-# `accounts`). The implicit `feature-tests` set tests each feature alone.
+# `accounts`), with its legacy recovery codes alongside (`legacy-recovery-codes`). The implicit
+# `feature-tests` set tests each feature alone.
 [[package.metadata.aster-forge.test]]
 name = "server-external-invitations"
 no-default-features = true
@@ -91,7 +92,7 @@ checks = ["clippy", "doc"]
 [[package.metadata.aster-forge.test]]
 name = "server-mfa-invitations"
 no-default-features = true
-features = ["mfa", "invitations", "external"]
+features = ["mfa", "invitations", "external", "legacy-recovery-codes"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
@@ -150,7 +151,7 @@ toolchain = "msrv"
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["accounts", "mfa", "external", "invitations", "captcha", "migrations"]
+features = ["accounts", "mfa", "external", "invitations", "captcha", "migrations", "legacy-recovery-codes"]
 
 [features]
 default = []
@@ -205,6 +206,14 @@ accounts = [
 # verification store's codes exist only here), and the second-factor attempt budget. A product
 # without it signs in through `NoSecondFactors`.
 mfa = ["accounts", "aster_forge_crypto/secret-envelope", "dep:percent-encoding"]
+# AsterDrive's pre-Forge recovery codes stay valid beside Forge's own until 1.0 (#1000): the
+# `LegacyRecoveryCodes` hook, its fallback in the second-factor step when none of Forge's codes
+# matched, and its deletion when the codes are replaced, the factors removed or the other ways in
+# removed.
+# TODO(1.0): AsterDrive's Argon2 recovery codes cannot be imported into Forge's SHA-256 table, so
+# this compatibility path stays until 1.0; remove when the legacy path goes, with AsterDrive's
+# `mfa_recovery_codes` table (#399).
+legacy-recovery-codes = ["mfa"]
 # External sign-in (AsterYggdrasil's GitHub, Google, Microsoft and QQ logins, #230): the sign-in
 # kernel over `aster_forge_external_auth`'s provider drivers and its tables (domain
 # `com.astercosm.forge.external_auth`: linked identities, login and pending flows;
@@ -240,7 +249,7 @@ test-support = ["accounts", "aster_forge_db/test-support"]
 login-backoff-redis-tests = ["accounts", "aster_forge_cache/redis"]
 # Test-only: the account, MFA, verification token and cooldown tables, the flows, external
 # sign-in and the account import on PostgreSQL and MySQL containers (needs Docker).
-database-container-tests = ["mfa", "external", "invitations", "migrations", "test-support"]
+database-container-tests = ["mfa", "external", "invitations", "migrations", "test-support", "legacy-recovery-codes"]
 
 [dependencies]
 # `SortOrder` of the account list (`accounts`).

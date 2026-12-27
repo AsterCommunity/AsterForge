@@ -24,6 +24,8 @@ use aster_forge_db::ExecuteSql as _;
 mod account_support;
 mod cookie_support;
 mod database_support;
+#[cfg(feature = "legacy-recovery-codes")]
+mod legacy_support;
 mod no_email_codes_support;
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -760,6 +762,16 @@ database_support::backend_tests! {
         no_second_factors_is_refused_with_the_mfa_tables,
         reverify_takes_the_code_on_a_totp_account,
         reverify_without_totp_takes_a_first_factor,
+        #[cfg(feature = "legacy-recovery-codes")]
+        a_legacy_code_completes_once_and_not_twice,
+        #[cfg(feature = "legacy-recovery-codes")]
+        a_wrong_legacy_code_takes_budget,
+        #[cfg(feature = "legacy-recovery-codes")]
+        forge_codes_come_first_and_regenerating_deletes_the_legacy_codes,
+        #[cfg(feature = "legacy-recovery-codes")]
+        a_second_factor_reset_deletes_the_legacy_codes,
+        #[cfg(feature = "legacy-recovery-codes")]
+        a_failing_hook_rolls_back,
     ],
     // D1, the clock read after the lock wait, and the locks a second connection can see: on
     // `SQLite` the order is structural.
@@ -775,6 +787,9 @@ database_support::backend_tests! {
 mod adoption;
 #[path = "mfa/budget.rs"]
 mod budget;
+#[cfg(feature = "legacy-recovery-codes")]
+#[path = "mfa/legacy_recovery_codes.rs"]
+mod legacy_recovery_codes;
 #[path = "mfa/locking.rs"]
 mod locking;
 #[path = "mfa/pending.rs"]
@@ -797,6 +812,12 @@ use adoption::{
 use budget::{
     a_failed_write_rolls_back_its_earlier_writes, a_full_budget_map_is_not_admitted,
     an_exhausted_budget_never_touches_the_store, each_budget_fallback_applies_while_redis_is_down,
+};
+#[cfg(feature = "legacy-recovery-codes")]
+use legacy_recovery_codes::{
+    a_failing_hook_rolls_back, a_legacy_code_completes_once_and_not_twice,
+    a_second_factor_reset_deletes_the_legacy_codes, a_wrong_legacy_code_takes_budget,
+    forge_codes_come_first_and_regenerating_deletes_the_legacy_codes,
 };
 #[cfg(feature = "database-container-tests")]
 use locking::{

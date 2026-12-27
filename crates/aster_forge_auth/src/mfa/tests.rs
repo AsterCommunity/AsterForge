@@ -15,6 +15,8 @@ use crate::accounts::Held;
 use crate::stage::Mfa;
 use crate::{AuthTxn, Precedes};
 
+use super::store::LegacyHook;
+
 /// Pins the clock of the store's lock-taking work to [`TxnClock`] (#852): each call fails to
 /// compile if its function goes back to `&Clock` or `&self`, where `now_unlocked` compiles.
 #[expect(dead_code, reason = "a compile-time pin; it never runs")]
@@ -24,10 +26,11 @@ fn lock_taking_work_reads_a_txn_clock<'a, S: Precedes<Mfa> + 'a>(
     keys: &'a MfaSecretKeys,
     clock: &'a TxnClock,
     budget: &'a SecondFactorBudget,
+    legacy: &'a LegacyHook,
 ) -> impl Sized + 'a {
     (
-        MfaStore::replace_recovery_code_rows(replaced, clock, DEFAULT_RECOVERY_CODES),
-        MfaStore::use_recovery_code_row(txn, clock, budget, ""),
+        MfaStore::replace_recovery_code_rows(replaced, clock, legacy, DEFAULT_RECOVERY_CODES),
+        MfaStore::use_recovery_code_row(txn, clock, legacy, budget, ""),
         MfaStore::stage_totp_row(staged, keys, clock, "", ""),
         MfaStore::confirm_totp_row(confirmed, keys, clock, budget, ""),
         MfaStore::verify_totp_row(txn, keys, clock, budget, ""),

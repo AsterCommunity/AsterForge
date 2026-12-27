@@ -10,7 +10,7 @@ use sea_orm_migration::sea_orm::{
     DbErr, SqliteTransactionMode, TransactionOptions, TransactionTrait,
 };
 
-use crate::forge::{ProductPreflight, UpgradeFloor};
+use crate::forge::{ProductContext, ProductPreflight, UpgradeFloor};
 
 // The network backends' lock sessions need their drivers (#293); a backend this build does not
 // compile is refused below like an unsupported one.
@@ -177,6 +177,7 @@ pub struct MigrationLockOptions {
     upgrade_floor: Option<UpgradeFloor>,
     existing_install_markers: &'static [&'static str],
     preflight: Option<ProductPreflight>,
+    product_context: ProductContext,
 }
 
 impl MigrationLockOptions {
@@ -194,6 +195,7 @@ impl MigrationLockOptions {
             upgrade_floor: None,
             existing_install_markers: &[],
             preflight: None,
+            product_context: ProductContext::default(),
         }
     }
 
@@ -267,6 +269,22 @@ impl MigrationLockOptions {
     /// The product's upgrade preflight, if it declared one.
     pub(crate) const fn preflight(&self) -> Option<ProductPreflight> {
         self.preflight
+    }
+
+    /// Sets the product's runtime context for the upgrade run ([`ProductContext`], usually the
+    /// key a product migration decrypts its legacy rows with): [`ProductPreflight`] receives it,
+    /// and a product migration's `up` reads it with [`ProductContext::current`].
+    /// [`crate::run_product_migrations`] (and `testing::run_product_migrations_until`) scopes it
+    /// around the whole run; [`with_migration_lock`] alone does not read it.
+    #[must_use]
+    pub fn with_product_context(mut self, context: ProductContext) -> Self {
+        self.product_context = context;
+        self
+    }
+
+    /// The product's runtime context.
+    pub(crate) const fn product_context(&self) -> &ProductContext {
+        &self.product_context
     }
 
     /// The tables that prove an existing installation; empty when the product declared none.

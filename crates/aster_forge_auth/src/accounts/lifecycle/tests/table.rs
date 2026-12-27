@@ -696,6 +696,13 @@ fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
                     parts.push("second factors removed (as asked)".to_owned());
                 }
             }
+            #[cfg(feature = "legacy-recovery-codes")]
+            match effects.legacy_recovery_codes {
+                LegacyRecoveryCodesRemoval::Keep => {}
+                LegacyRecoveryCodesRemoval::Delete => {
+                    parts.push("legacy recovery codes removed".to_owned());
+                }
+            }
             match effects.allowances {
                 Allowances::Keep => {}
                 Allowances::Delete => parts.push("allowances cleared".to_owned()),

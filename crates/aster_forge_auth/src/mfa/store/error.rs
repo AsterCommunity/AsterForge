@@ -83,6 +83,12 @@ pub enum MfaStoreError {
     /// [`Self::Database`] and [`Self::Clock`]): a store refused the account's subject or its row.
     #[error("the email code could not be checked")]
     EmailCode(#[source] EmailCodeError),
+    /// The product's [`LegacyRecoveryCodes`](crate::mfa::LegacyRecoveryCodes) hook failed
+    /// (feature `legacy-recovery-codes`). The source is the product's own error; the transaction
+    /// rolls back when it is returned from the callback.
+    #[cfg(feature = "legacy-recovery-codes")]
+    #[error("the product's legacy recovery codes failed")]
+    LegacyRecoveryCodes(#[from] crate::mfa::LegacyRecoveryCodesError),
 }
 
 /// Why checking an email code failed, for [`MfaStoreError::EmailCode`].
