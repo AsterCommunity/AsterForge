@@ -5,7 +5,7 @@ use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
-use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::id::{RuntimeId, RuntimeIdError};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
@@ -44,6 +44,13 @@ pub enum RuntimeLeaseStoreError {
     /// (a `Clock` reading). Nothing was written.
     #[error("the runtime lease store's clock reads an unstorable time")]
     Clock(#[source] TimestampProblem),
+    /// The stored lease row's `owner_id` is not a runtime id. Only a row copied from the
+    /// legacy `runtime_leases` table by `legacy::import().run()` can carry any other text;
+    /// an acquisition still sees that lease as held and stands by without owner details, while
+    /// [`RuntimeLeaseDbStore::current_holder`] reports this error until the row expires or is
+    /// taken over.
+    #[error("the stored runtime lease owner is not a runtime id")]
+    StoredOwnerNotRuntimeId(#[source] RuntimeIdError),
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the runtime lease database operation failed")]
@@ -214,7 +221,7 @@ impl RuntimeLeaseDbStore {
     ///   standby. An expired lease that nobody has taken over
     ///   is not held, even though its owner's fence still passes
     ///   [`check_fence_in`](Self::check_fence_in) until a takeover.
-    /// - Otherwise the stored owner, generation and expiry.
+    /// - Otherwise the stored holder ([`RuntimeLeaseOwner`]: lease, owner, generation and expiry).
     ///
     /// This is a plain read on the store's pool: it takes no lock, does not
     /// wait for a guarded transaction that holds the lease row, and is not a
@@ -226,7 +233,9 @@ impl RuntimeLeaseDbStore {
     ///
     /// # Errors
     ///
-    /// Returns [`RuntimeLeaseStoreError::Clock`] for an unstorable reading and
+    /// Returns [`RuntimeLeaseStoreError::Clock`] for an unstorable reading,
+    /// [`RuntimeLeaseStoreError::StoredOwnerNotRuntimeId`] for an unexpired row whose stored
+    /// `owner_id` is not a runtime id (a legacy-imported text owner), and
     /// [`RuntimeLeaseStoreError::Database`] when the row cannot be read.
     pub async fn current_holder(
         &self,
@@ -240,7 +249,9 @@ impl RuntimeLeaseDbStore {
             .one(&self.db)
             .await
             .map_err(DbError::from)?;
-        Ok(row.filter(|row| row.expires_at > now).map(owner_from_model))
+        row.filter(|row| row.expires_at > now)
+            .map(|row| owner_from_model(lease_id, &row))
+            .transpose()
     }
 }
 
@@ -267,9 +278,10 @@ impl RuntimeLeaseDbStore {
     /// claim.ttl)`. A zero `ttl` stores `now`, so the acquired lease is already expired and
     /// another owner can take it over at the same reading: direct callers pass a positive TTL
     /// (the supervisor substitutes [`DEFAULT_RUNTIME_LEASE_TTL`](crate::DEFAULT_RUNTIME_LEASE_TTL)
-    /// for a zero TTL). Every successful acquisition stores and returns a generation strictly
-    /// greater than the previous one for this lease, including when the same owner reacquires,
-    /// and generations survive release.
+    /// for a zero TTL). Every successful acquisition stores and returns its
+    /// [`RuntimeLeaseOwner`] (this lease, the claiming owner, a generation strictly greater than
+    /// the previous one for this lease, and the stored expiry), including when the same owner
+    /// reacquires, and generations survive release.
     ///
     /// # Errors
     ///
@@ -365,7 +377,15 @@ async fn acquire_lease(
 ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
     let expires_at = runtime_lease_expires_at(now, claim.ttl);
     if let Some(existing) = find_lease(db, claim.lease_id.as_str()).await? {
-        return acquire_existing_lease(db, existing, claim.owner_id, now, expires_at).await;
+        return acquire_existing_lease(
+            db,
+            existing,
+            claim.lease_id,
+            claim.owner_id,
+            now,
+            expires_at,
+        )
+        .await;
     }
     // Test hook: no row was read, and the insert has not run.
     aster_forge_db::pause_point!("runtime_lease_acquire.before_insert");
@@ -393,7 +413,12 @@ async fn acquire_lease(
                 "runtime lease row inserted"
             );
             Ok(RuntimeLeaseAcquire::Acquired {
-                generation: FIRST_GENERATION,
+                owner: RuntimeLeaseOwner {
+                    lease_id: claim.lease_id.clone(),
+                    owner_id: claim.owner_id.clone(),
+                    generation: FIRST_GENERATION,
+                    expires_at,
+                },
             })
         }
         Err(error) if error.database_error_kind() == Some(DatabaseErrorKind::UniqueConstraint) => {
@@ -401,7 +426,15 @@ async fn acquire_lease(
             // the table was changed outside the store: report the insert's error.
             match find_lease(db, claim.lease_id.as_str()).await? {
                 Some(existing) => {
-                    acquire_existing_lease(db, existing, claim.owner_id, now, expires_at).await
+                    acquire_existing_lease(
+                        db,
+                        existing,
+                        claim.lease_id,
+                        claim.owner_id,
+                        now,
+                        expires_at,
+                    )
+                    .await
                 }
                 None => Err(error.into()),
             }
@@ -425,6 +458,7 @@ async fn find_lease(
 async fn acquire_existing_lease(
     db: &DatabaseConnection,
     existing: Model,
+    lease_id: &ReverseDns,
     owner_id: &RuntimeId,
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
@@ -439,7 +473,7 @@ async fn acquire_existing_lease(
             generation = existing.generation,
             "runtime lease row held by another owner"
         );
-        return Ok(standby_from_model(existing));
+        return Ok(standby_from_model(lease_id, &existing));
     }
 
     // Compare-and-set on the generation that was read: a concurrent acquirer
@@ -475,7 +509,14 @@ async fn acquire_existing_lease(
             generation,
             "runtime lease row updated"
         );
-        return Ok(RuntimeLeaseAcquire::Acquired { generation });
+        return Ok(RuntimeLeaseAcquire::Acquired {
+            owner: RuntimeLeaseOwner {
+                lease_id: lease_id.clone(),
+                owner_id: owner_id.clone(),
+                generation,
+                expires_at,
+            },
+        });
     }
     aster_forge_logging::trace!(
         outcome = "lost_race",
@@ -483,10 +524,11 @@ async fn acquire_existing_lease(
         "runtime lease row moved before the update"
     );
 
-    Ok(find_lease(db, &existing.lease_id).await?.map_or(
-        RuntimeLeaseAcquire::Standby { owner: None },
-        standby_from_model,
-    ))
+    Ok(find_lease(db, &existing.lease_id)
+        .await?
+        .map_or(RuntimeLeaseAcquire::Standby { owner: None }, |model| {
+            standby_from_model(lease_id, &model)
+        }))
 }
 
 async fn renew_lease(
@@ -603,18 +645,23 @@ impl RuntimeLeaseFenceError {
     }
 }
 
-fn standby_from_model(model: Model) -> RuntimeLeaseAcquire {
+fn standby_from_model(lease_id: &ReverseDns, model: &Model) -> RuntimeLeaseAcquire {
     RuntimeLeaseAcquire::Standby {
-        owner: Some(owner_from_model(model)),
+        owner: owner_from_model(lease_id, model).ok(),
     }
 }
 
-fn owner_from_model(model: Model) -> RuntimeLeaseOwner {
-    RuntimeLeaseOwner {
-        owner_id: model.owner_id,
+fn owner_from_model(
+    lease_id: &ReverseDns,
+    model: &Model,
+) -> Result<RuntimeLeaseOwner, RuntimeLeaseStoreError> {
+    Ok(RuntimeLeaseOwner {
+        lease_id: lease_id.clone(),
+        owner_id: RuntimeId::parse(&model.owner_id)
+            .map_err(RuntimeLeaseStoreError::StoredOwnerNotRuntimeId)?,
         generation: model.generation,
         expires_at: model.expires_at,
-    }
+    })
 }
 
 #[cfg(all(test, feature = "migrations"))]

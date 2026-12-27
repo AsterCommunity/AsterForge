@@ -139,7 +139,8 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
             {
                 Ok(RuntimeLeaseAcquire::Standby {
                     owner: Some(RuntimeLeaseOwner {
-                        owner_id: row.owner_id.to_string(),
+                        lease_id: claim.lease_id.clone(),
+                        owner_id: row.owner_id.clone(),
                         generation: row.generation,
                         expires_at: row.expires_at,
                     }),
@@ -147,16 +148,24 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
             }
             previous => {
                 let generation = previous.map_or(1, |row| row.generation + 1);
+                let expires_at = runtime_lease_expires_at(now, claim.ttl);
                 rows.insert(
                     claim.lease_id.to_string(),
                     TestLeaseRow {
                         owner_id: claim.owner_id.clone(),
-                        expires_at: runtime_lease_expires_at(now, claim.ttl),
+                        expires_at,
                         generation,
                         released: false,
                     },
                 );
-                Ok(RuntimeLeaseAcquire::Acquired { generation })
+                Ok(RuntimeLeaseAcquire::Acquired {
+                    owner: RuntimeLeaseOwner {
+                        lease_id: claim.lease_id.clone(),
+                        owner_id: claim.owner_id.clone(),
+                        generation,
+                        expires_at,
+                    },
+                })
             }
         }
     }
@@ -791,7 +800,17 @@ async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
     let store = Arc::new(TestLeaseStore::default());
     let (node_a, node_b) = (node('a'), node('b'));
     let acquired = store.try_acquire(claim(&node_a)).await.expect("acquire");
-    assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
+    assert_eq!(
+        acquired,
+        RuntimeLeaseAcquire::Acquired {
+            owner: RuntimeLeaseOwner {
+                lease_id: TEST_LEASE.clone(),
+                owner_id: node_a.clone(),
+                generation: 1,
+                expires_at: store.now() + chrono::Duration::seconds(30),
+            },
+        }
+    );
     let fence_a = RuntimeLeaseFence {
         lease_id: TEST_LEASE.clone(),
         owner_id: node_a.clone(),
@@ -802,7 +821,14 @@ async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
     store.clock.advance(chrono::Duration::seconds(-1));
     assert_eq!(
         store.try_acquire(claim(&node_b)).await.expect("acquire"),
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        RuntimeLeaseAcquire::Acquired {
+            owner: RuntimeLeaseOwner {
+                lease_id: TEST_LEASE.clone(),
+                owner_id: node_b.clone(),
+                generation: 2,
+                expires_at: store.now() + chrono::Duration::seconds(30),
+            },
+        }
     );
     assert_eq!(
         store

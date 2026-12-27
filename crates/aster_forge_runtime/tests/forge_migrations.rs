@@ -256,9 +256,11 @@ async fn fresh_database(db: &DatabaseConnection) {
             pending: Vec::new()
         }
     );
-    assert_eq!(
-        acquire(db).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 },
+    assert!(
+        matches!(
+            acquire(db).await,
+            RuntimeLeaseAcquire::Acquired { owner } if owner.generation == 1
+        ),
         "the lease table has its final shape"
     );
     let again = migrate(db, forge()).await;

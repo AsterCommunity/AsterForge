@@ -78,7 +78,7 @@ aster_forge_runtime::run_runtime_lease_supervisor(
 
 `RuntimeLeaseConfig` 的字段是私有的，只能用 `new(lease_id, owner_id)` 加链式 setter 配置（#640）；`safety_margin` 不设时取 TTL 的 1/5，不再用零值表示默认。`run_runtime_lease_supervisor` 只接受 `RuntimeLeaseDbStore`（feature `store`，见下文“Runtime lease 表”），它从启动时校验过的 `ForgeReady` 构造，缺表缺列在启动时失败，不会降级运行。存储 trait 是 crate 私有的（只给本 crate 测试替身用）：没有产品实现它，需要别的协调后端时再加。`RuntimeLeaseHealth` 是监督者更新、调用方只读的句柄：一次到达 store 的获取（拿到或备用）和保住租约的续约是 available；获取失败、续约失败或丢失、在本地 deadline 被放弃的续约是 unavailable，直到下一次到达 store 的获取或成功续约（续约失败后在 deadline 前重试成功会重新置为 available）。`RuntimeLeaseDbStore` 的获取、续约、释放是它自己的方法（产品自己持有租约时直接调用，比如远程隧道的 owner），语义：
 
-- `try_acquire` 每次成功都返回并持久化严格递增的 `generation`（`RuntimeLeaseAcquire::Acquired { generation }`），包括同一 owner 重新获得；generation 在 release 后保留，不能因删除 row 归零。
+- `try_acquire` 每次成功都持久化严格递增的 `generation` 并返回本次获得的 `RuntimeLeaseOwner`（`RuntimeLeaseAcquire::Acquired { owner }`：lease id、owner id、generation、存储的 expiry；#988），包括同一 owner 重新获得；`owner.fence()` 给出本次获得的 `RuntimeLeaseFence`。generation 在 release 后保留，不能因删除 row 归零。
 - `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation；返回 `FencedWrite::Applied`（仍持有）或 `FencedWrite::Fenced`（已失去，#687）。
 - `release(&fence, now)` 同样按 fence 匹配，让 lease 不依赖获取方时钟立即可被获取，但保留 generation。对同一 fence 的 release 成功之后，任何 `renew`（包括释放前已发出、释放后才到达 store 的）都返回 `Ok(FencedWrite::Fenced)`。
 - 直连 store 时 TTL 由调用方负责：`try_acquire` 和 `renew` 收到零 TTL 会把 `expires_at` 存成 store 读到的 `now`（`runtime_lease_expires_at(now, 0) == now`），租约立刻可被其他 owner 在同一读数上接管；`renew` 当时仍返回 `FencedWrite::Applied`。supervisor 把配置里的零 TTL 归一为 `DEFAULT_RUNTIME_LEASE_TTL`（30 秒），直连调用要传正的 TTL。
@@ -106,7 +106,7 @@ lease **不**保证：任意时刻至多一个进程在执行代码；未经 fen
 
 `RuntimeLeaseDbStore` 是 runtime lease 的数据库 store，用来协调多实例服务里的 process-level singleton worker group。表、crate 私有 entity、store（包括 fence 检查 `check_fence_in` 和 `current_holder`）、migration 条目和旧表导入都在这个 crate；它只管理 `aster_forge_runtime_leases` 表，不管理产品任务表。两个 feature 都不选数据库 TLS 后端；只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 
-产品测试用 feature `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`RuntimeLeaseDbStore::find(lease_id)` 返回 `RuntimeLeaseSnapshot`——按存储原样的 `owner`（`RuntimeLeaseOwner`：owner id、generation、到期时间）、`last_renewed_at`、`created_at`、`updated_at`。它不读时钟，过期或已释放（到期时间为 Unix epoch，`is_released()` 读的就是这个标记）的租约照样返回，这一点和只给出未过期持有者的 `current_holder` 不同；过期接管原地更新这一行，`created_at` 不变，测试据此确认接管。它同时启用 `aster_forge_db/test-support`，release profile 构建会被拒绝。
+产品测试用 feature `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`RuntimeLeaseDbStore::find(lease_id)` 返回 `RuntimeLeaseSnapshot`——按存储原样的 `owner`（`RuntimeLeaseOwner`：租约 id、typed owner id、generation、到期时间）、`last_renewed_at`、`created_at`、`updated_at`。它不读时钟，过期或已释放（到期时间为 Unix epoch，`is_released()` 读的就是这个标记）的租约照样返回，这一点和只给出未过期持有者的 `current_holder` 不同；过期接管原地更新这一行，`created_at` 不变，测试据此确认接管。它同时启用 `aster_forge_db/test-support`，release profile 构建会被拒绝。
 
 表结构：
 
@@ -145,9 +145,9 @@ acquire 先用一条普通 `SELECT` 读 row（#449），备节点每次重试只
 
 - 没有 row：一条 `INSERT` 获得 lease，`generation = 1`。插入之后不再读回 row，所以插入已经提交之后不会再有失败把它变成错误或跳过 generation（#211）；只有主键冲突（另一个实例在读和插入之间抢先插入）才再读一次、走下面的接管路径，其他插入错误原样返回（响应丢失时结果未知，同一 owner 下一次尝试会以更大的 generation 拿回自己的 row）。
 - row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
-- row 属于其他未过期 owner：返回 standby owner（`RuntimeLeaseOwner`：owner、它的 generation、expiry），generation 不变。
+- row 属于其他未过期 owner：返回 standby owner（`RuntimeLeaseOwner`：lease id、owner id、它的 generation、expiry）；`owner` 仅在这行的 `owner_id` 不是 runtime id 时为 `None`，即只有 `legacy::import().run()` 从旧表复制来的文本 owner 行
 
-lease id 是 `aster_forge_utils::reverse_dns::ReverseDns`：`RuntimeLeaseConfig::new` 只收它，`RuntimeLeaseClaim.lease_id`、`RuntimeLeaseFence.lease_id` 和 `current_holder(&lease_id)` 都是这个类型，取产品命名空间下的名字（`com.astercosm.drive.background-tasks`）。改名会让新旧版本的实例争用不同的行，各自都可能成为 leader，所以所有实例必须跑同一个版本（包括产品运行时拼出来的 lease，例如 AsterDrive 每个 follower 的 remote-tunnel owner lease）；lease 行很短命，旧名字的行不需要迁移。owner id 是 `aster_forge_utils::id::RuntimeId`（`RuntimeLeaseConfig`、`RuntimeLeaseClaim`、`RuntimeLeaseFence` 都只收它），由进程启动时 `RuntimeId::generate()` 生成一次；`RuntimeLeaseOwner::owner_id` 报告表里存的原文（从旧表导入的行可能是别的格式），所以仍是 `String`。`lease_id` 和 `owner_id` 都按字节比较（MySQL 上是 `utf8mb4_0900_bin`），只差大小写的两个 owner id 是两个 owner。
+lease id 是 `aster_forge_utils::reverse_dns::ReverseDns`：`RuntimeLeaseConfig::new` 只收它，`RuntimeLeaseClaim.lease_id`、`RuntimeLeaseFence.lease_id` 和 `current_holder(&lease_id)` 都是这个类型，取产品命名空间下的名字（`com.astercosm.drive.background-tasks`）。改名会让新旧版本的实例争用不同的行，各自都可能成为 leader，所以所有实例必须跑同一个版本（包括产品运行时拼出来的 lease，例如 AsterDrive 每个 follower 的 remote-tunnel owner lease）；lease 行很短命，旧名字的行不需要迁移。owner id 是 `aster_forge_utils::id::RuntimeId`（`RuntimeLeaseConfig`、`RuntimeLeaseClaim`、`RuntimeLeaseFence` 和 `RuntimeLeaseOwner::owner_id` 都是它），由进程启动时 `RuntimeId::generate()` 生成一次。表里存的 `owner_id` 仍是文本列，读回时按 `RuntimeId` 解析：不是 runtime id 的 owner 只可能来自 `legacy::import().run()` 复制的旧表行，这时 acquire 仍视该行为持有并返回 `Standby { owner: None }`，`current_holder`/`find` 返回 `RuntimeLeaseStoreError::StoredOwnerNotRuntimeId`，下一次接管写入 typed owner（#988）。`lease_id` 和 `owner_id` 都按字节比较（MySQL 上是 `utf8mb4_0900_bin`），只差大小写的两个 owner id 是两个 owner。
 
 **时间**（#273）：调用方不传时间。`RuntimeLeaseClaim { lease_id, owner_id, ttl }`、`renew(&fence, ttl)`、`release(&fence)`；store 在每次调用的那条写语句之前读一次自己的时钟（`ForgeReady` 带来的 `Clock`，`now_unlocked(WaitBound::RowLocksOf(..))`：写入是一条自动提交语句，之前不持锁，可能等的只有 `check_fence_in` 的受保护事务持有的行锁），用这个 `now` 判断接管（`expires_at <= now`），并写 `last_renewed_at`/`updated_at` 与 `expires_at = runtime_lease_expires_at(now, ttl)`（`now + ttl`，TTL 向上取整到微秒，正的 TTL 不会在读数当刻就过期；零 TTL 存下读数本身、立刻过期，直连调用应传正的 TTL；超过 `LATEST_STORABLE` 时停在它上面，荒谬的 TTL 不会 panic，也不会写出存不下的时间）。读数被等待拖旧只会偏保守：接管把持有者的 lease 看得更久，获得和续约存下的 expiry 更早；读数仍在请求发出之后，所以不会早于 supervisor 按单调时钟算的本地 deadline 所假设的时间。读数不可存（早于 Unix epoch、超出可存范围）时任何方法都返回 `RuntimeLeaseStoreError::Clock`，什么都没写。supervisor 本身不读墙钟。
 
@@ -186,12 +186,13 @@ with_transaction(&writer_db, async |txn| {
 
 #### 查询当前持有者
 
-`lease_store.current_holder(lease_id)` 按 store 的时钟（构造时从 `ForgeReady` 得到的 `Clock`，#286；不加锁读，`WaitBound::NoLock`，读数不可存时返回 `RuntimeLeaseStoreError::Clock`）返回 `Option<RuntimeLeaseOwner>`，`RuntimeLeaseOwner { owner_id, generation, expires_at }` 与 standby 返回的是同一个类型：
+`lease_store.current_holder(lease_id)` 按 store 的时钟（构造时从 `ForgeReady` 得到的 `Clock`，#286；不加锁读，`WaitBound::NoLock`，读数不可存时返回 `RuntimeLeaseStoreError::Clock`）返回 `Option<RuntimeLeaseOwner>`，`RuntimeLeaseOwner { lease_id, owner_id, generation, expires_at }` 与 acquire 返回的是同一个类型：
 
 | 存储状态 | 返回 |
 | --- | --- |
 | 没有 row（从未获得过） | `None` |
-| `expires_at > now` | `Some`：持有者、它这次获得的 generation、存储的 expiry |
+| `expires_at > now`，存的 owner 是 runtime id | `Some`：持有者、它这次获得的 generation、存储的 expiry |
+| `expires_at > now`，存的 owner 不是 runtime id（旧表导入的文本 owner） | `Err(RuntimeLeaseStoreError::StoredOwnerNotRuntimeId)`，不把仍被持有的 lease 报成 `None` |
 | `expires_at <= now`（自然过期但尚未被接管，或已释放） | `None` |
 
 - 过期边界与 acquire 的接管边界相同：`expires_at == now` 已经没有持有者，另一个 owner 在同一个 `now` 可以接管。所以 `current_holder` 返回 `Some` 当且仅当另一个 owner 在 `now` 的 acquire 会 standby；`now` 先截断到微秒再比较，与 store 的其他时间一致。

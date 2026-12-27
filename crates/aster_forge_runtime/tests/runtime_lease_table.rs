@@ -79,6 +79,41 @@ fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
     }
 }
 
+/// The `Acquired` result on `lease_id` for test owner `owner_id`, at `generation`, expiring at
+/// `expires_at` (#988).
+fn acquired_at_expiry(
+    lease_id: &ReverseDns,
+    owner_id: &str,
+    generation: i64,
+    expires_at: DateTime<Utc>,
+) -> RuntimeLeaseAcquire {
+    RuntimeLeaseAcquire::Acquired {
+        owner: RuntimeLeaseOwner {
+            lease_id: lease_id.clone(),
+            owner_id: owner(owner_id),
+            generation,
+            expires_at,
+        },
+    }
+}
+
+/// The `Acquired` result on [`LEASE_ID`] for test owner `owner_id`, acquired at the store's
+/// microsecond reading `at` with `ttl_secs`.
+fn acquired_by(
+    owner_id: &str,
+    generation: i64,
+    at: DateTime<Utc>,
+    ttl_secs: u64,
+) -> RuntimeLeaseAcquire {
+    acquired_at_expiry(
+        &LEASE_ID,
+        owner_id,
+        generation,
+        at + chrono::Duration::from_std(std::time::Duration::from_secs(ttl_secs))
+            .expect("a small TTL"),
+    )
+}
+
 /// The wall-clock time the tests start at.
 fn start() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
@@ -276,7 +311,7 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
     let store = Leases::connect(&ready, clock);
     assert_eq!(
         acquire(&store, "node-a", start(), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, start(), 30)
     );
     let preflight = SchemaPreflight::new(
         &db,
@@ -476,7 +511,7 @@ async fn a_guarded_write_reads_the_clock_with_the_fence_witness(backend: Backend
     let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, 30)
     );
     let written = now + chrono::Duration::seconds(7);
     store.clock.set(written);
@@ -514,7 +549,7 @@ async fn acquire_fence_takeover_release(backend: Backend) {
     let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, 1)
     );
     guarded_write(&store, &db, &fence("node-a", 1), 1)
         .await
@@ -522,7 +557,7 @@ async fn acquire_fence_takeover_release(backend: Backend) {
     let later = now + chrono::Duration::seconds(5);
     assert_eq!(
         acquire(&store, "node-b", later, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, later, 30)
     );
     assert!(matches!(
         guarded_write(&store, &db, &fence("node-a", 1), 2)
@@ -542,7 +577,7 @@ async fn acquire_fence_takeover_release(backend: Backend) {
         .expect("release");
     assert_eq!(
         acquire(&store, "node-c", later, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 3 }
+        acquired_by("node-c", 3, later, 30)
     );
     assert_eq!(guarded_rows(&db).await, vec![1, 3], "write 2 rolled back");
     db.close().await.expect("close");
@@ -566,11 +601,12 @@ async fn current_holder_follows_expiry_takeover_and_release(backend: Backend) {
 
     assert_eq!(
         acquire(&store, "node-a", given, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, stored, 30)
     );
     let expiry = stored + chrono::Duration::seconds(30);
     let node_a = RuntimeLeaseOwner {
-        owner_id: owner("node-a").to_string(),
+        lease_id: LEASE_ID,
+        owner_id: owner("node-a"),
         generation: 1,
         expires_at: expiry,
     };
@@ -594,10 +630,11 @@ async fn current_holder_follows_expiry_takeover_and_release(backend: Backend) {
     // At the expiry the lease is free: another owner takes it over, and is the holder.
     assert_eq!(
         acquire(&store, "node-b", expiry, 60).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, expiry, 60)
     );
     let node_b = RuntimeLeaseOwner {
-        owner_id: owner("node-b").to_string(),
+        lease_id: LEASE_ID,
+        owner_id: owner("node-b"),
         generation: 2,
         expires_at: expiry + chrono::Duration::seconds(60),
     };

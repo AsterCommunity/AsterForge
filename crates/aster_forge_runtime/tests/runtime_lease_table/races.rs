@@ -43,7 +43,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
     let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, 1)
     );
     let at = now + chrono::Duration::milliseconds(500);
     assert_eq!(
@@ -60,7 +60,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
     let later = now + chrono::Duration::seconds(5);
     assert_eq!(
         acquire(&store, "node-b", later, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, later, 30)
     );
     let stale = guarded_write(&store, db, &fence("node-a", 1), 2)
         .await
@@ -105,7 +105,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
     );
     assert_eq!(
         acquire(&store, "node-c", later - chrono::Duration::seconds(10), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 3 }
+        acquired_by("node-c", 3, later - chrono::Duration::seconds(10), 30)
     );
     guarded_write(&store, db, &fence("node-c", 3), 4)
         .await
@@ -137,7 +137,7 @@ pub(super) async fn assert_contenders_queued_behind_a_row_lock_have_one_winner(
     let store = races_store(db).await;
     assert_eq!(
         acquire(&store, holder, acquired_at, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by(holder, 1, acquired_at, 1)
     );
     let now = start();
     let scenario = Scenario::new();
@@ -196,7 +196,13 @@ pub(super) async fn assert_contenders_queued_behind_a_row_lock_have_one_winner(
 
     let winner = outcomes
         .iter()
-        .position(|outcome| *outcome == RuntimeLeaseAcquire::Acquired { generation: 2 })
+        .position(|outcome| {
+            matches!(
+                outcome,
+                RuntimeLeaseAcquire::Acquired { owner }
+                    if owner.generation == 2 && owner.expires_at == claimed_until(now)
+            )
+        })
         .unwrap_or_else(|| panic!("one contender lands on generation 2: {outcomes:?}"));
     assert_eq!(
         outcomes[1 - winner],
@@ -291,7 +297,7 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
     .expect("coordinated takeover should finish");
 
     holder.expect("the guarded write commits before the takeover");
-    assert_eq!(takeover, RuntimeLeaseAcquire::Acquired { generation: 2 });
+    assert_eq!(takeover, acquired_by("node-b", 2, start(), 30));
     assert_eq!(guarded_rows(db).await, vec![1]);
     assert!(
         guarded_write(&store, db, &leader_a, 2)
@@ -322,7 +328,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
     let start = utc("2026-06-01T12:00:00Z");
     assert_eq!(
         acquire(&store, "node-a", start, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, start, 1)
     );
     let later = start + chrono::Duration::seconds(5);
     let leader_a = fence("node-a", 1);
@@ -376,7 +382,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
             .await
             .expect("takeover task")
             .expect("takeover joins"),
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, later, 30)
     );
     assert_eq!(guarded_rows(db).await, vec![1]);
     assert!(matches!(
@@ -391,7 +397,8 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
     assert_eq!(
         holder_at(db, &LEASE_ID, later).await,
         Some(RuntimeLeaseOwner {
-            owner_id: owner("node-b").to_string(),
+            lease_id: LEASE_ID,
+            owner_id: owner("node-b"),
             generation: 2,
             expires_at: later + chrono::Duration::seconds(30),
         })
@@ -411,7 +418,7 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
     let reading = store_reading(db, start).await;
     assert_eq!(
         acquire(&store, "node-a", start, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, start, 30)
     );
     let locked = Notify::new();
     let release_holder = Notify::new();
@@ -438,7 +445,8 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
         read.expect("current_holder does not wait for the fence's row lock")
             .expect("current_holder reads"),
         Some(RuntimeLeaseOwner {
-            owner_id: owner("node-a").to_string(),
+            lease_id: LEASE_ID,
+            owner_id: owner("node-a"),
             generation: 1,
             expires_at: start + chrono::Duration::seconds(30),
         })
@@ -454,7 +462,7 @@ pub(super) async fn assert_a_standby_does_not_wait_for_the_fence_lock(db: &Datab
     let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, TTL_SECS).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, TTL_SECS)
     );
     let attempt = with_transaction(db, async |txn| {
         let _fenced = store.store.check_fence_in(txn, &fence("node-a", 1)).await?;

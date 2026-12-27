@@ -74,7 +74,8 @@ pub(super) fn standby(
 ) -> RuntimeLeaseAcquire {
     RuntimeLeaseAcquire::Standby {
         owner: Some(RuntimeLeaseOwner {
-            owner_id: owner(holder).to_string(),
+            lease_id: LEASE_ID,
+            owner_id: owner(holder),
             generation,
             expires_at,
         }),
@@ -107,7 +108,7 @@ async fn clear_leases(db: &DatabaseConnection) {
 async fn expired_lease(store: &Leases, holder: &str) {
     assert_eq!(
         acquire(store, holder, start() - chrono::Duration::seconds(60), 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by(holder, 1, start() - chrono::Duration::seconds(60), 1)
     );
 }
 
@@ -132,7 +133,7 @@ pub(super) async fn first_acquisitions_racing_have_one_winner(backend: Backend) 
     // Not a scenario task, so the armed point does not stop it.
     assert_eq!(
         acquire(&store, "node-b", now, TTL_SECS).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-b", 1, now, TTL_SECS)
     );
     paused.release();
     assert_eq!(
@@ -172,7 +173,7 @@ pub(super) async fn takeover_contenders_reading_one_generation_have_one_winner(b
                 .take()
                 .expect("each claimant is released once");
             let expected = if position == 0 {
-                RuntimeLeaseAcquire::Acquired { generation: 2 }
+                acquired_by(winner, 2, now, TTL_SECS)
             } else {
                 standby(winner, 2, claimed_until(now))
             };
@@ -202,7 +203,7 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
     let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, 30)
     );
     let scenario = Scenario::new();
     let after_read = scenario.arm(AFTER_READ).expect("arm");
@@ -210,7 +211,7 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
     let second = Claimant::read(&scenario, &after_read, &store, "second", "node-a", now).await;
     assert_eq!(
         first.finish().await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-a", 2, now, TTL_SECS)
     );
     let later = now + chrono::Duration::seconds(1);
     let third = Claimant::read(&scenario, &after_read, &store, "third", "node-a", later).await;
@@ -221,7 +222,7 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
     );
     assert_eq!(
         third.finish().await,
-        RuntimeLeaseAcquire::Acquired { generation: 3 },
+        acquired_by("node-a", 3, later, TTL_SECS),
         "the third read generation 2"
     );
     assert_eq!(held(&db).await, holding("node-a", 3, claimed_until(later)));
@@ -307,7 +308,7 @@ pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend
     .await;
     assert_eq!(
         takeover.finish().await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, now, TTL_SECS)
     );
     assert_eq!(
         store
@@ -346,7 +347,7 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
         .expect("release");
     assert_eq!(
         takeover.finish().await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 },
+        acquired_by("node-b", 2, now, TTL_SECS),
         "a release between the read and the write keeps the generation the takeover read"
     );
     assert_eq!(held(&db).await, holding("node-b", 2, claimed_until(now)));
@@ -363,7 +364,7 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
     clear_leases(&db).await;
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, now, 30)
     );
     let claimant = Claimant::read(&scenario, &after_read, &store, "claimant", "node-b", now).await;
     store
@@ -382,7 +383,7 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
     );
     assert_eq!(
         acquire(&store, "node-b", now, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, now, 30)
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -408,7 +409,7 @@ pub(super) async fn a_guarded_write_between_a_takeovers_read_and_write_commits_f
         .expect("the expired, untaken lease still fences the old holder's write");
     assert_eq!(
         takeover.finish().await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, now, TTL_SECS)
     );
     assert!(matches!(
         guarded_write(&store, &db, &fence("node-a", 1), 2)
@@ -535,7 +536,7 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
     let acquired = acquired.unwrap_or_else(|error| {
         panic!("the held lease was reported as failed: {error:?}");
     });
-    assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
+    assert_eq!(acquired, acquired_by("node-a", 1, now, 30));
     assert_eq!(count_rows(&db, TABLE).await, 1, "exactly one row");
     let row = stored_lease(&db).await;
     assert_eq!(
@@ -563,7 +564,7 @@ pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Ba
     let start = utc("2026-06-01T12:00:00Z");
     assert_eq!(
         acquire(&store, "node-a", start, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, start, 1)
     );
     let holder = owner("node-a").as_str().to_uppercase();
     update_lease(&db, "owner_id", sea_orm::Value::from(holder.clone())).await;
@@ -586,14 +587,9 @@ pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Ba
     paused.release();
     assert_eq!(
         takeover.join().await.expect("takeover task"),
-        RuntimeLeaseAcquire::Standby {
-            owner: Some(RuntimeLeaseOwner {
-                owner_id: holder.clone(),
-                generation: 1,
-                expires_at: later + chrono::Duration::seconds(30),
-            }),
-        },
-        "a renewed lease is not taken over by an owner id differing only in case"
+        RuntimeLeaseAcquire::Standby { owner: None },
+        "a renewed lease is not taken over by an owner id differing only in case; the \
+         upper-case stored owner is not a runtime id, so it has no typed details"
     );
 
     assert_eq!(

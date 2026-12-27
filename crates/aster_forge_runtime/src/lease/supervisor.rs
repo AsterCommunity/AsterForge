@@ -253,23 +253,35 @@ pub struct RuntimeLeaseFence {
     pub generation: i64,
 }
 
-/// The holder of a lease as stored: who holds it, under which acquisition, until when.
+/// The holder of a lease: which lease, who holds it, under which acquisition, until when.
 ///
-/// Reported by a standby acquisition (the process that holds the lease instead of the caller)
-/// and by `RuntimeLeaseDbStore::current_holder` (feature `store`).
+/// Returned by a successful acquisition ([`RuntimeLeaseAcquire::Acquired`]), reported by a
+/// standby acquisition (the process that holds the lease instead of the caller) and by
+/// `RuntimeLeaseDbStore::current_holder` (feature `store`). [`Self::fence`] gives the fence of
+/// the same acquisition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeLeaseOwner {
-    /// The owner id the active process stored, as stored: a runtime id when a process of this
-    /// version stored it, any text a row imported from the legacy table carried.
-    ///
-    /// TODO(1.0): free text only because leases imported from the legacy `runtime_leases` table
-    /// carry any owner text; remove when no legacy-imported lease can exist any more (every product
-    /// has squashed its migration history), and make it the typed runtime id (#399).
-    pub owner_id: String,
+    /// Stable lease key shared by all service instances ([`RuntimeLeaseConfig::lease_id`]).
+    pub lease_id: ReverseDns,
+    /// The runtime id of the process that holds the lease.
+    pub owner_id: RuntimeId,
     /// Generation of that owner's acquisition (its fence's generation).
     pub generation: i64,
     /// Current expiry timestamp for that owner.
     pub expires_at: DateTime<Utc>,
+}
+
+impl RuntimeLeaseOwner {
+    /// The fence of this acquisition: the lease id, owner id and generation that
+    /// `RuntimeLeaseDbStore::renew`, `release` and `check_fence_in` match (#988).
+    #[must_use]
+    pub fn fence(&self) -> RuntimeLeaseFence {
+        RuntimeLeaseFence {
+            lease_id: self.lease_id.clone(),
+            owner_id: self.owner_id.clone(),
+            generation: self.generation,
+        }
+    }
 }
 
 /// Whether a fenced write (one matched by lease id, owner id and generation) applied, or found
@@ -288,13 +300,16 @@ pub enum FencedWrite {
 pub enum RuntimeLeaseAcquire {
     /// The caller owns the lease and may start the singleton worker group.
     Acquired {
-        /// Generation assigned to this acquisition; strictly greater than any
-        /// generation previously assigned for the same lease.
-        generation: i64,
+        /// The ownership the store recorded: the lease, the claiming runtime id, the generation
+        /// assigned (strictly greater than any generation previously assigned for the same
+        /// lease) and the stored expiry (`runtime_lease_expires_at` of the store's reading and
+        /// the TTL). [`RuntimeLeaseOwner::fence`] gives the fence of this acquisition (#988).
+        owner: RuntimeLeaseOwner,
     },
     /// Another owner still holds the lease.
     Standby {
-        /// Current owner details when available.
+        /// Current owner details when available: `None` only for a row copied from the legacy
+        /// `runtime_leases` table by `legacy::import` whose `owner_id` is not a runtime id.
         owner: Option<RuntimeLeaseOwner>,
     },
 }
@@ -322,9 +337,10 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
     ///
     /// Another owner's lease is taken over only once it has expired at the store's reading
     /// `now` (`expires_at <= now`); an acquisition stores
-    /// [`runtime_lease_expires_at`]`(now, claim.ttl)`. Every successful acquisition must store and return a generation
-    /// strictly greater than the previous one for this lease, including when
-    /// the same owner reacquires. Generations must survive release.
+    /// [`runtime_lease_expires_at`]`(now, claim.ttl)`. Every successful acquisition must store and
+    /// return its [`RuntimeLeaseOwner`]: this lease, the claiming owner, a generation strictly
+    /// greater than the previous one for this lease (including when the same owner reacquires),
+    /// and that stored expiry. Generations must survive release.
     async fn try_acquire(
         &self,
         claim: RuntimeLeaseClaim<'_>,
@@ -647,14 +663,11 @@ async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
             }
         };
         match acquire {
-            RuntimeLeaseAcquire::Acquired { generation } => {
+            RuntimeLeaseAcquire::Acquired { owner } => {
+                let generation = owner.generation;
                 aster_forge_logging::record!(span, generation = generation);
                 aster_forge_logging::info!("runtime lease acquired");
-                let fence = RuntimeLeaseFence {
-                    lease_id: config.lease_id.clone(),
-                    owner_id: config.owner_id.clone(),
-                    generation,
-                };
+                let fence = owner.fence();
                 if shutdown_token.is_cancelled() {
                     // Shutdown arrived while the acquisition was in flight.
                     release_on_shutdown(&store, &fence).await;

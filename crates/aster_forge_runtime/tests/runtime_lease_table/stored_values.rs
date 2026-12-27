@@ -40,7 +40,7 @@ pub(super) async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
         // The first acquisition.
         assert_eq!(
             acquire(&store, "node-a", given, 30).await,
-            RuntimeLeaseAcquire::Acquired { generation: 1 },
+            acquired_by("node-a", 1, stored, 30),
             "{given}"
         );
         assert_eq!(
@@ -60,7 +60,8 @@ pub(super) async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
             acquire(&contender, "node-b", given, 30).await,
             RuntimeLeaseAcquire::Standby {
                 owner: Some(RuntimeLeaseOwner {
-                    owner_id: owner("node-a").to_string(),
+                    lease_id: LEASE_ID,
+                    owner_id: owner("node-a"),
                     generation: 1,
                     expires_at: stored + ttl,
                 }),
@@ -134,7 +135,7 @@ async fn assert_later_steps(
     // the creation time.
     assert_eq!(
         acquire(contender, "node-b", step(3), 60).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, stored_step(3), 60)
     );
     assert_eq!(
         stored_lease(reader).await,
@@ -177,14 +178,14 @@ pub(super) async fn acquisitions_run_the_fewest_statements(backend: Backend) {
             "the first acquisition",
             "node-a",
             start(),
-            RuntimeLeaseAcquire::Acquired { generation: 1 },
+            acquired_by("node-a", 1, start(), TTL_SECS),
             [Succeeded(Select), Succeeded(Insert)].as_slice(),
         ),
         (
             "a takeover",
             "node-b",
             later,
-            RuntimeLeaseAcquire::Acquired { generation: 2 },
+            acquired_by("node-b", 2, later, TTL_SECS),
             &[Succeeded(Select), Succeeded(Update)],
         ),
         (
@@ -228,13 +229,13 @@ pub(super) async fn zero_ttl_is_immediately_takeoverable(backend: Backend) {
             })
             .await
             .expect("acquire"),
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
+        acquired_by("node-a", 1, start(), 0)
     );
     assert_eq!(stored_lease(&db).await.expires_at, start());
     // `expires_at <= now`: another owner takes over at the same reading.
     assert_eq!(
         acquire(&contender, "node-b", start(), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
+        acquired_by("node-b", 2, start(), 30)
     );
 
     // A zero-TTL renewal is applied, stores the reading, and leaves the lease immediately
@@ -251,7 +252,7 @@ pub(super) async fn zero_ttl_is_immediately_takeoverable(backend: Backend) {
     assert_eq!(stored_lease(&db).await.expires_at, start());
     assert_eq!(
         acquire(&store, "node-a", start(), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 3 }
+        acquired_by("node-a", 3, start(), 30)
     );
 
     contender_db.close().await.expect("close");
