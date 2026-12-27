@@ -265,7 +265,7 @@ aster_forge_config::define_config_group! {
     group Mail: ConfigGroup<MailSettings>;
     const SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     const PORT: crate::SmtpPort = ("mail_smtp_port", || crate::DEFAULT_MAIL_SMTP_PORT);
-    const SECURITY: aster_forge_utils::setting::Switch = ("mail_security", || aster_forge_utils::setting::Switch::from(crate::DEFAULT_MAIL_SECURITY));
+    const SECURITY: aster_forge_utils::setting::Switch = ("mail_security", || aster_forge_utils::setting::Switch::from(crate::DEFAULT_MAIL_SECURITY.encrypts()));
     const FROM: MailFromAddress = ("mail_from_address", MailFromAddress::default);
     const NAME: MailFromName = ("mail_from_name", MailFromName::default);
     const SUBJECT: MailTemplateSubject = ("mail_subject", || "Reset your password".parse().unwrap());

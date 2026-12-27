@@ -42,6 +42,7 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | `sha256` | SHA-256 digest（`sha256_hex`）和增量 hasher `Sha256Hasher` |
 | `hmac` | HMAC-SHA-1/256/384/512 的统一类型化 API（`HmacAlgorithm`、`hmac_sign`、`hmac_verify`）和带密钥存储摘要 `HmacSha256Key`（同时开 `master-key` 时可用 `HmacSha256Key::derive`），同时启用 `sha256` |
 | `master-key` | 校验型 `MasterKey`、生成与 HKDF-SHA256 子密钥（`derive_subkey`）；同时启用 `sha256`，不引入 AEAD |
+| `serde` | `MasterKey` 的 `Serialize`/`Deserialize`（隐含 `master-key`）；序列化会写出 key，只用于配置存储，不能记录或返回（#999） |
 | `secret-envelope-format` | 只检查 envelope 文本格式的 `SecretEnvelope`（不需要 key、不解密）；只引入 base64 |
 | `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与绑定用途的 `SecretSealer`；同时启用 `master-key` 和 `secret-envelope-format` |
 
@@ -147,12 +148,14 @@ let digest: [u8; 32] = hasher.finalize();
 use aster_forge_crypto::HmacSha256Key;
 
 // 由 master key 按固定、带版本的标签派生（同时需要 `master-key`），或用 `HmacSha256Key::new`
-// 传入 32 到 64 字节的独立 secret（长度不对返回 `None`）。
+// 传入任意非空的独立 secret（空 key 返回 `None`；超过一个 SHA-256 分组的 key 按 RFC 2104 先
+// 做 SHA-256，较短者零填充）。
 let key = HmacSha256Key::derive(&master_key, "com.example.product/code-hash/v1");
 let stored = key.mac_hex(&[b"code\n", purpose.as_bytes(), b"\n", code.as_bytes()]);
+assert!(key.verify(&[b"code\n", purpose.as_bytes(), b"\n", code.as_bytes()], &key.mac(&[b"code\n", purpose.as_bytes(), b"\n", code.as_bytes()])[..]).is_ok());
 ```
 
-`mac_hex` 对各部分的拼接计算 HMAC-SHA-256，返回 64 位小写 hex，不会失败；各部分不分帧，调用方用固定分隔符把它们隔开。key 以零填充到 SHA-256 分组的形式保存（等价于 HMAC 使用原 key），clone 共享同一份内存，最后一份释放时清零，`Debug` 不显示 key。`aster_forge_auth` 的验证码哈希（`CodeHashKey`）和冷却摘要（`CooldownKey`）就是它。
+`mac_hex` 对各部分的拼接计算 HMAC-SHA-256，返回 64 位小写 hex，不会失败；`mac` 返回 32 字节 tag（`Zeroizing<[u8; 32]>`）。`verify(parts, tag)` 以常数时间校验 tag，错误或截断/加长的 tag 返回 `CryptoError::MacMismatch`（没有可忽略的 `Ok(false)`）；三者的各部分都不分帧，调用方用固定分隔符把它们隔开。key 以 HMAC 实际使用的单个 SHA-256 分组保存（不超过分组的 key 零填充，更长的 key 先取 SHA-256；`MIN_BYTES` 是 1，没有上限），clone 共享同一份内存，最后一份释放时清零，`Debug` 不显示 key。`aster_forge_auth` 的验证码哈希（`CodeHashKey`）和冷却摘要（`CooldownKey`）就是它。
 
 原始 tag 用一个类型化 API：`hmac_sign(HmacAlgorithm::Sha1 | Sha256 | Sha384 | Sha512, key, data)` 返回 `HmacTag`（`as_bytes()` 取字节），`hmac_verify(algorithm, key, data, tag)` 以常数时间校验完整 tag，不匹配（包括被截断或长度不对的 tag）返回 `CryptoError::MacMismatch`，所以 `?` 直接拒绝，没有 `Ok(false)` 这种可以被忽略的结果。`HmacAlgorithm::Sha1` 只用于协议规定 SHA-1 的场景（TOTP/HOTP，RFC 6238、RFC 4226，认证器 App 按 SHA-1 实现）；HMAC-SHA-1 作为 MAC 仍然安全，新设计用 SHA-256。
 
@@ -233,6 +236,9 @@ if opened.sealed_with() == SealedWith::Previous { /* 用当前 key 重新 seal �
   空白（不会被 trim，key 字节原样使用，已有 envelope 保持可读），至少 8 个不同字符（拒绝重复字符
   或短模式）。失败返回 `MasterKeyProblem`（先报首尾空白，再报长度），`Display` 说明问题和修法、
   不含 key。产品在启动时校验，任何 `MasterKeyProblem` 都拒绝启动；没有"警告后继续"模式。
+  `MasterKey` 实现 `FromStr<Err = MasterKeyProblem>`（同一套校验）；`Display` 保持脱敏，因此它不能作为
+  `SettingValue` 存进 system config。feature `serde` 下还实现 `Serialize`/`Deserialize`，供配置字段直接使用
+  （`Deserialize` 校验失败只报问题、不回显 key；`Serialize` 输出 key 本身，只用于配置存储，#999）。
   `CryptoError` 不随 feature 增减变体。`MIN_MASTER_KEY_DISTINCT_BYTES = 8` 只是启发式，不是熵
   度量（A08-6）：64 位 hex 只用 8 个不同字符循环也能通过，别把通过校验当强度保证；key 必须来自
   `MasterKey::generate()` 或同等随机源。
@@ -244,7 +250,8 @@ if opened.sealed_with() == SealedWith::Previous { /* 用当前 key 重新 seal �
 - `SecretSealer` 绑定一个 `SecretContext`（HKDF info）：一种用途的 sealer 打不开另一种用途的
   envelope，previous key 回退也一样。`with_previous` 只用于解密回退，`OpenedSecret::sealed_with()`
   报告由哪把 key 打开（`SealedWith::{Current, Previous}`）；非认证类错误（格式错误、未知版本）不会回退重试。明文在 `OpenedSecret`
-  drop 时清零。
+  drop 时清零。早于 `MasterKey` 校验的 legacy 原始 key 不是 sealer：旧 envelope 用 `decrypt_secret`
+  直接以原始 key 字节打开并一次性重封，之后用校验型 `MasterKey` 构造的 sealer 写入（#999）。
 - **轮换义务与时限（A08-3）**：`SealedWith::Previous` 只表示"这把 key 还能开，请用当前 key 重封
   并写回，以完成轮换"。在全部重封完成之前，previous key 必须继续配置并常驻进程内存，每次用当前
   key 认证失败的 `open` 都会多付一次 HKDF + AES-GCM 尝试；如果在重封完成前撤掉 previous key，

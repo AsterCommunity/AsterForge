@@ -139,7 +139,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **Template catalog validate-only entry point (`aster_forge_mail`, #986)** — `MailTemplateCatalog::validate_registrars(&[MailTemplateRegistrar])` applies the build-time rules without keeping a catalog, for a product that builds the catalog lazily (`OnceLock`); it agrees with `from_registrars` (`validate_registrars(r) == from_registrars(r).map(|_| ())`).
 - **Stable `MailConfigError::code()` (`aster_forge_mail`, #986)** — a `&'static str` label composing the refused setting and the rule (`<field>.<problem>`, such as `from_address.invalid_email`), never the value, for metrics and log labels; products branch on `field`/`problem` and label with `code()`. `MailTemplateCode` documents its `Cow<'static, str>` (so `Clone`, not `Copy`), and `MailSender::send_timeout` documents that it is required by design.
 - **`aster_forge_cache::cache_backend_forward!` (`test-support`) and group ergonomics (#989)** — the test-support feature (enable it in `[dev-dependencies]`, never in production builds) adds the forwarding macro for a `CacheBackend` test double: inside a `#[async_trait::async_trait]` `impl` block it writes every method forwarding to an inner backend and leaves `except` methods to the caller, so a double cannot silently skip a required method. Production wrappers write forwarding by hand (the trait deliberately has no default implementations and production builds do not compile the macro). `GroupFill` is `Clone` (a clone is the same guard; only the first fill lands), and `CacheBackend::delete_one_in_group` deletes one leaf (the default calls `delete_in_group` with that one leaf). Product adoption: AsterDrive's forwarding test doubles open the feature in `[dev-dependencies]` and drop their hand-written forwarding, and its single-leaf `delete_in_group(..., &[leaf])` calls use `delete_one_in_group`.
-- **`RuntimeCorsPolicy::default()` and `PublicSiteOrigins::try_from(Vec<String>)` (#976)** — `RuntimeCorsPolicy::default()` is the disabled policy (no origins, credentials refused, no preflight cache or public origin), for a product literal that only overrides a few fields. `PublicSiteOrigins::try_from(Vec<String>)` normalizes and de-duplicates a list the way `FromStr` does (blank entries dropped; an empty list is valid), so products stop round-tripping a list through JSON text.
+- **`RuntimeCorsPolicy::default()` and `PublicSiteOrigins::try_from(Vec<String>)` (#976)** — `RuntimeCorsPolicy::default()` is the disabled policy (`CorsGrant::Disabled`, no preflight cache or public origin), for a product literal that only overrides a few fields. `PublicSiteOrigins::try_from(Vec<String>)` normalizes and de-duplicates a list the way `FromStr` does (blank entries dropped; an empty list is valid), so products stop round-tripping a list through JSON text.
+- **`SystemConfigStore::ensure_system_value_if_missing_in` (`aster_forge_config`, #1012)** — the in-transaction form of `ensure_system_value_if_missing`: it takes `txn: &impl InTransaction`, checks the value with the store's registry in `txn` (a dependency validator reads the rows of `txn`, uncommitted writes included), inserts with `insert_locked` and stamps from the store's clock, so the insert commits or rolls back with the caller's transaction. `ensure_system_value_if_missing` opens its own transaction and calls it. Product adoption: AsterDrive `src/db/repository/system_initialization_repo.rs` calls it inside the storage-topology write transaction instead of the workaround (`find_in` + `upsert_in`); no other product call site exists.
+- **`Arc<SyncRuntimeConfig<R>>` is a `ConfigValueLookup<R>` and a `CheckedCache` (`aster_forge_config`, #975)** — products keep the runtime cache behind an `Arc` (`RuntimeConfig::values() -> &Arc<SyncRuntimeConfig<Product>>`), so `ConfigKey::read` and `ConfigCheck { cache }` accept it directly without `.as_ref()` or `&**`. Product adoption: AsterDrive and AsterYggdrasil drop those dereferences at their config read sites; the single-value behavior is unchanged.
+- **`DatabaseErrorKind::NotFound` for `sea_orm::DbErr::RecordNotFound` (breaking, `aster_forge_db`, #979)** — `database_error_kind`, `DriverError::kind` and `DbError::database_error_kind` classify `DbErr::RecordNotFound` (a query that required a row matching none, from `require_one` or reading back an inserted or updated model) as `DatabaseErrorKind::NotFound` (`as_str()` `not_found`, `Display` `not found`); `is_retryable()` is false and `DbError::kind()` stays `OutcomeUnknown`, because the same error can follow a write whose readback found no row (a caller that knows it wrote nothing may treat it as rolled back). Breaking: `DatabaseErrorKind` gains a variant, so exhaustive matches add an arm. Product adoption: AsterDrive `src/errors.rs` and AsterYggdrasil `src/errors.rs` map `DatabaseErrorKind::NotFound` to their not-found response and can stop intercepting `sea_orm::DbErr::RecordNotFound` before converting to `DbError`.
+- **`ConfigNotificationError::is_unavailable` (`aster_forge_config`, #998)** — the typed check for a retryable notification outage: true when a Redis publish or subscribe failed with a `RedisDriverError::is_unavailable()` driver error, false for a closed or lagged in-memory channel, a refused endpoint (`Open`), a negative database selection or an ended stream. Products map true to a retryable 503 and the rest to an internal error without downcasting the source. Product adoption: AsterDrive `src/errors.rs` and AsterYggdrasil `src/errors/convert.rs` branch on it when mapping `ConfigCoreError::Notification`.
+- **`MasterKey` `FromStr` and serde, with the legacy raw-key contract documented (`aster_forge_crypto`, #999)** — `MasterKey` implements `FromStr<Err = MasterKeyProblem>` with `MasterKey::new`'s rules, and a new `serde` feature (implies `master-key`) adds `Serialize`/`Deserialize` for configuration fields: deserialization validates and never echoes the key, while serialization writes the key itself for configuration storage only. `Display` stays redacted, so `MasterKey` is not a `SettingValue`/`ConfigKey` type. `SecretSealer` and the crate docs state that keys predating `MasterKey` validation are not sealers: open and reseal legacy envelopes with `decrypt_secret` directly, then use a sealer under a validated `MasterKey`. Product adoption: AsterYggdrasil `src/config/secrets.rs` drops `serialize_master_key`/`deserialize_master_key` and uses the derived serde impls; AsterDrive can type `mfa_secret_key` and `storage_credential_secret_key` as `MasterKey` when it builds its sealers once.
 
 - **`aster_forge_mail::MailOutboxDispatchConfigError` and `MailOutboxDispatchConfig::mark_sent_retry_delays_ms(delays)`** — dispatch configuration is validated at construction; retry delays go through a setter capped at 300,000 ms total (#506).
 - **`aster_forge_storage_core::S3BucketProblem` and `S3ConfigError::InvalidBucket`** — S3 bucket names are validated against the S3 rules (3–63 chars, `[a-z0-9.-]`, alphanumeric ends, no adjacent dots) (#506).
@@ -8888,6 +8893,42 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `0.1.0-alpha.6` to `0.1.0-alpha.7` for automatic rate-limit bucket cleanup
   and the scrape Basic auth feature; no other in-workspace crate depends on it
   at runtime.
+- **Mail security and runtime CORS policy take enums, not bools (breaking, `aster_forge_mail`,
+  `aster_forge_middleware`, #956)** — the field-level bools left from #687 are gone:
+  - `aster_forge_mail`: `MailRuntimeSettings::encryption_enabled: bool` is `security: MailSecurity`
+    (`Plaintext` or `Auto`: implicit TLS on port 465, required STARTTLS on every other port), and
+    `DEFAULT_MAIL_SECURITY` is `MailSecurity::Auto`; `MailSecurity::encrypts()` answers whether the
+    policy encrypts. The product's `mail_security` toggle stays a boolean in configuration
+    (`Switch`); map it once where runtime settings are built. `MailDeliveryError::Tls`'s
+    `TlsNotCompiled::what` now names the `mail_security` setting.
+  - `aster_forge_middleware`: `RuntimeCorsPolicy`'s `enabled`, `allowed_origins` and
+    `allow_credentials` fields are one `grant: CorsGrant` (`Disabled`, `Wildcard`, or
+    `List { origins, credentials: CorsCredentials }`), so a wildcard cannot carry credentials.
+    `RuntimeCorsPolicy::validate` and `sends_wildcard_origin` are gone, and `CorsAllowedOrigins`
+    is only the product's parsed origins value. Build the grant where configuration is parsed
+    with `CorsGrant::new(origins, credentials)`, which refuses `CorsAllowedOrigins::Any` with
+    `CorsCredentials::Allowed` (the `InvalidPolicy` error and text are unchanged) and maps
+    `CorsAllowedOrigins::None` to `CorsGrant::Disabled`. `CorsMiddlewareErrorKind::InvalidPolicy`
+    is now returned only by `CorsGrant::new`; a middleware `map_error` only sees `InvalidRequest`
+    and `InvalidResponse`. `RuntimeCorsPolicy::default()` remains the disabled policy.
+    Product adoption: AsterDrive `src/config/mail.rs` and `src/config/definitions.rs` map the
+    `mail_security` boolean to `MailSecurity` (default from `DEFAULT_MAIL_SECURITY.encrypts()`);
+    its `src/config/cors.rs`, `src/api/middleware/cors/mod.rs` tests and `src/config/cors.rs`
+    tests build `CorsGrant::new` / `CorsGrant` literals instead of the removed policy fields.
+    AsterYggdrasil `src/config/mail.rs` maps `MAIL_SECURITY.get()` to `MailSecurity`;
+    `src/config/cors.rs` builds `CorsGrant::new` in `build_cors_policy` and the write checks, and
+    its tests assert `policy.grant`. AsterGate `src/services/system_settings/mail.rs` maps
+    `SmtpSecurity::LoopbackPlaintext` to `MailSecurity::Plaintext` and the TLS variants to
+    `MailSecurity::Auto`.
+- **`HmacSha256Key` accepts any non-empty key length and verifies tags (breaking,
+  `aster_forge_crypto`, #977)** — the length cap is gone: `HmacSha256Key::new` accepts any
+  non-empty secret (any key longer than SHA-256's 64-byte block is hashed with SHA-256 first,
+  shorter keys are zero-padded, per RFC 2104 §2; empty is still refused), and
+  `HmacSha256Key::verify(parts, tag)` checks a tag in constant time, returning
+  `CryptoError::MacMismatch` for a wrong, truncated or extended tag. `MIN_BYTES` is 1 and the
+  `MAX_BYTES` constant is removed. Product adoption: AsterDrive #850 can use `HmacSha256Key::new`
+  with its configured secrets of any length and `verify` at its sign/verify sites; existing
+  Forge callers only used `derive`, which is unchanged.
 
 ### Fixed
 

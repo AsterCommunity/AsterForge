@@ -723,11 +723,12 @@ impl SystemConfigStore {
     }
 
     /// Inserts the system row of `key` with `value` (storage form) when none exists, in its own
-    /// transaction, and dates it from the store's clock after the insert (like every inserted
-    /// row, #286). Unlike [`Self::ensure_defaults`] the value is not the registry's default but
-    /// one the product chose (from its static configuration). The store checks it with its
-    /// registry in the same transaction (#613), reading the stored rows only when the setting has
-    /// a dependency validator: a single seed needs no read of the whole table first.
+    /// transaction through [`Self::ensure_system_value_if_missing_in`], and dates it from the
+    /// store's clock after the insert (like every inserted row, #286). Unlike
+    /// [`Self::ensure_defaults`] the value is not the registry's default but one the product
+    /// chose (from its static configuration). The store checks it with its registry in the same
+    /// transaction (#613), reading the stored rows only when the setting has a dependency
+    /// validator: a single seed needs no read of the whole table first (#1012).
     ///
     /// # Errors
     ///
@@ -739,30 +740,59 @@ impl SystemConfigStore {
     /// inserted row could not be dated (the transaction rolled back, nothing was written), and
     /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn ensure_system_value_if_missing(&self, key: &str, value: &str) -> Result<Seeded> {
+        transaction::with_transaction(&self.db, async |txn| {
+            self.ensure_system_value_if_missing_in(txn, key, value)
+                .await
+        })
+        .await
+    }
+
+    /// [`Self::ensure_system_value_if_missing`] inside the caller's transaction `txn` instead of
+    /// a transaction of its own. Use it when the ensured system row must commit or roll back
+    /// with the product's write; a pool-reading call would wait for the connection the
+    /// transaction holds on `SQLite`'s one-connection writer pool (#1012).
+    ///
+    /// The value is checked with the store's registry in `txn` (#613), and the rows of `txn`,
+    /// its own uncommitted writes included, are the ones a dependency validator sees. A refusal
+    /// before the insert writes nothing; the row is inserted with the epoch as `updated_at`
+    /// and stamped after the insert, and an [`SystemConfigStoreError::AfterInsert`] leaves the
+    /// inserted row undated in `txn`, so the caller must roll the transaction back (as with
+    /// [`Self::upsert_in`]). The caller owns `txn`: it commits or rolls back after this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the store's registry does not
+    /// declare `key` (before any statement), [`SystemConfigStoreError::RefusedValue`] when it
+    /// refuses `value` against the rows of `txn`, [`SystemConfigStoreError::ValueTooLarge`] when
+    /// the stored form of `value` is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`], and
+    /// [`SystemConfigStoreError::AfterInsert`] when the inserted row could not be dated;
+    /// [`SystemConfigStoreError::Database`] when a statement fails.
+    pub async fn ensure_system_value_if_missing_in(
+        &self,
+        txn: &impl InTransaction,
+        key: &str,
+        value: &str,
+    ) -> Result<Seeded> {
         let registry = self.config.registry;
         let Some(definition) = registry.get(key) else {
             return Err(SystemConfigStoreError::UnregisteredSystemKey {
                 key: key.to_owned(),
             });
         };
-        let clock = &self.clock;
-        transaction::with_transaction(&self.db, async |txn| {
-            if registry.has_dependency_validator(key) {
-                lock_dependency_validators(txn).await?;
+        if registry.has_dependency_validator(key) {
+            lock_dependency_validators(txn).await?;
+        }
+        let value = check_in(txn, registry, key, value).await?.into_stored();
+        check_value_size(key, &value)?;
+        // A placeholder: an inserted row gets its time from `stamp`, after the insert.
+        let row = system_row(definition, value, DateTime::UNIX_EPOCH, None);
+        match lock::insert_locked(txn, row).await.map_err(database)? {
+            Some(inserted) => {
+                stamp(&self.clock, inserted).await?;
+                Ok(Seeded::Inserted)
             }
-            let value = check_in(txn, registry, key, value).await?.into_stored();
-            check_value_size(key, &value)?;
-            // A placeholder: an inserted row gets its time from `stamp`, after the insert.
-            let row = system_row(definition, value, DateTime::UNIX_EPOCH, None);
-            match lock::insert_locked(txn, row).await.map_err(database)? {
-                Some(inserted) => {
-                    stamp(clock, inserted).await?;
-                    Ok(Seeded::Inserted)
-                }
-                None => Ok(Seeded::AlreadyPresent),
-            }
-        })
-        .await
+            None => Ok(Seeded::AlreadyPresent),
+        }
     }
 }
 

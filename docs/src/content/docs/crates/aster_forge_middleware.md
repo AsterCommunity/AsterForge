@@ -91,9 +91,9 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - `from_fn_with_state(config, handler)` 的 `State` 是该中间件的配置，独立于产品 Router 的 `State<AppState>`。resolver 可以捕获 `Arc<AppState>`，按请求读取最新 snapshot。
 - Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → client address → request ID → security headers → CORS → IP limit → handler。短路响应仍经过外层 request ID、安全头和 metrics。
 - 需要从 extensions 读取产品状态或 recorder 时，把 `Extension(...)` 放在相应 middleware 外层。metrics 从 `SharedMetricsRecorder` extension 读取 recorder；缺失或 disabled 时透传。使用 `Router::layer` 可以同时统计 fallback 请求；matched pattern 优先，未知路径使用低基数标签。
-- `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` 只能与 `allow_credentials = false` 组合（发送 `*`）：`Any` + credentials 是无效策略，`RuntimeCorsPolicy::validate` 在解析配置时以 `InvalidPolicy` 拒绝它，引擎在请求路径上也不再发放任何 CORS 头（错误交给 `map_error`，5xx），任何 Origin 都不会被反射携带 credentials。
+- `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。策略状态是显式的 `CorsGrant`：`Disabled` 在解析 Origin 前透传；`Wildcard` 发送 `Access-Control-Allow-Origin: *` 且不带 credentials；`List { origins, credentials }` 逐个反射列表内的来源，`origins` 为空是显式空白名单，拒绝跨源请求。产品在配置解析处用 `CorsGrant::new(CorsAllowedOrigins, CorsCredentials)` 构造 grant：`None` 或 `cors_enabled = false` 是 `Disabled`；`Any` 只能配 `CorsCredentials::Refused`（`Wildcard`），`Any` + `Allowed` 被 `CorsGrant::new` 以 `InvalidPolicy` 拒绝——策略类型里不存在这种状态，所以引擎在请求路径上不需要也不会有第二个校验。
 - 同源放行只看策略的 `public_origins`（产品配置的公开地址，`PublicSiteOrigins::contains`，默认端口等于不写）：从不和请求自己的 `Host` 或 `RequestOrigin` 比较（DNS rebinding 的页面能让 `Origin` 和 `Host` 一致），没配置公开地址时没有同源放行，由策略决定。命中 `public_origins` 的放行响应不发放 CORS 头，但带 `Vary: Origin`，避免共享缓存把无头响应服务给其他来源。
-- CORS policy 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CORS 校验错误交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
+- CORS policy 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CORS 校验错误交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx；`InvalidPolicy` 只会由 `CorsGrant::new` 在配置解析处产生，中间件的 `map_error` 见不到它。
 - `client_ip::axum::client_address` 从 `ConnectInfo<SocketAddr>` 读 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。IP 限流按它存下的 `ClientAddress` 计数（见下文 Client address），没装这个中间件时 IP 限流回 500。
 - `IpRateLimitConfig::new(enforcement: RateLimitEnforcement, &gcra_limiter, tier: RateLimitTier, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也不读地址或 key。
 - 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读传给 `GcraLimiter::new` 的时间来源。
@@ -469,15 +469,17 @@ let identifier = ExactIdentifier::new(WEBDAV_NAMESPACE, credentials.username())?
 
 - `RuntimeCors`
 - `RuntimeCorsConfig`
-- `RuntimeCorsPolicy`（`Default` 是禁用策略：无来源、不允许 credentials、无 preflight 缓存、无公开源站；#976）
-- `CorsAllowedOrigins`
+- `RuntimeCorsPolicy`（`grant` 就是策略状态；`Default` 是 `CorsGrant::Disabled`、无 preflight 缓存、无公开源站；#976）
+- `CorsGrant`
+- `CorsCredentials`
+- `CorsAllowedOrigins`（产品配置值里的 origin 列表，交给 `CorsGrant::new` 构造 grant）
 - `CorsMiddlewareError`
 - `CorsMiddlewareErrorKind`
 
 Forge 负责产品无关的 Actix CORS 机械行为：
 
 - 读取 `Origin`。
-- 策略未启用或没有有效允许来源时，在解析 `Origin` 前原样透传请求。
+- 策略 grant 为 `CorsGrant::Disabled` 时，在解析 `Origin` 前原样透传请求。
 - 放行产品配置的公开地址（same-origin），判断 preflight 和普通跨源请求。
 - 校验 `Access-Control-Request-Method` 与 `Access-Control-Request-Headers`；header 名匹配不区分大小写（配置里的 `Content-Type` 能匹配 preflight 请求的 `content-type`）。
 - 应用 `Access-Control-Allow-Origin`、`Access-Control-Allow-Credentials`、`Access-Control-Allow-Methods`、`Access-Control-Allow-Headers`、`Access-Control-Max-Age`、`Access-Control-Expose-Headers`。
@@ -496,7 +498,7 @@ Forge 负责产品无关的 Actix CORS 机械行为：
 
 - `InvalidRequest`：客户端传入了非法 `Origin` 或 preflight header，通常映射为产品的 `400` validation error。
 - `InvalidResponse`：下游响应或 middleware 生成的 header 无法序列化，通常映射为产品的 `500` internal error。
-- `InvalidPolicy`：运行时 CORS 策略本身无效（`Any` + `allow_credentials = true`）。请求不会带任何 CORS grant 头，错误照 `InvalidResponse` 映射为 `500`：这是配置问题，不是客户端错误。产品应在解析配置时调用 `RuntimeCorsPolicy::validate` 提前拒绝同一组合。
+- `InvalidPolicy`：运行时 CORS 策略设置本身无效（`*` + credentials），由 `CorsGrant::new` 在配置解析处返回；策略根本没有被构建，中间件的 `map_error` 不会收到它。这是配置问题，不是客户端错误；产品在 `DerivedConfig` 构建函数里用 `ConfigReadError::refused` 拒绝这一组合。
 
 这样产品可以保留稳定错误码，而不需要根据错误字符串猜测来源。
 
@@ -675,4 +677,4 @@ cargo clippy -p aster_forge_middleware --all-targets --all-features -- -D warnin
 
 Actix/Axum adapter 按线缆顺序合并所有 `X-Forwarded-For` 字段，再从右向左寻找可信代理确认的第一个非可信地址。读到非法字段值或空字段时回退 direct peer；direct peer 不可信时不会采用代理字段。代理仍应清理或正确追加客户端传入的头。
 
-启用的 CORS policy 明确禁止 credentials 时，移除下游遗留的所有 `Access-Control-Allow-Credentials` 值，避免与本层新增的 allow-origin 组合后越过策略。未启用或 exempt 的请求继续透传。
+`CorsGrant::List { credentials: CorsCredentials::Refused, .. }` 时，移除下游遗留的所有 `Access-Control-Allow-Credentials` 值，避免与本层新增的 allow-origin 组合后越过策略。`Disabled` 或 exempt 的请求继续透传。

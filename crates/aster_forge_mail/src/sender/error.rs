@@ -44,8 +44,8 @@ pub enum MailDeliveryError {
         /// The timeout that ran out.
         timeout: MailSendTimeout,
     },
-    /// The settings require TLS (`encryption_enabled`), but this crate was built without an SMTP
-    /// TLS backend; the source names the feature to enable. Nothing was sent.
+    /// The settings require TLS ([`crate::MailSecurity::Auto`]), but this crate was built
+    /// without an SMTP TLS backend; the source names the feature to enable. Nothing was sent.
     #[error("the SMTP settings require TLS, which this build lacks")]
     Tls(#[source] TlsNotCompiled),
     /// An outbox delivery was sent after the dispatcher ended its claim (its `deliver` had

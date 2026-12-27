@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{
-    RwLock as StdRwLock, RwLockReadGuard as StdRwLockReadGuard,
+    Arc, RwLock as StdRwLock, RwLockReadGuard as StdRwLockReadGuard,
     RwLockWriteGuard as StdRwLockWriteGuard,
 };
 
@@ -421,9 +421,9 @@ fn diff_sync_snapshots<R>(
 }
 
 /// A cache a [`ConfigCheck`](crate::system::ConfigCheck) compares with the stored rows: a
-/// [`SyncRuntimeConfig`] of any registry, as the check reads no setting. Public in this private
-/// module, so it can be the check's field type, but no code outside this crate can name it or
-/// implement it.
+/// [`SyncRuntimeConfig`] of any registry (or an `Arc` of one), as the check reads no setting.
+/// Public in this private module, so it can be the check's field type, but no code outside this
+/// crate can name it or implement it.
 pub trait CheckedCache: Sync {
     /// The keys [`SyncRuntimeConfig::replace`] with `configs` would report, sorted. Changes
     /// nothing.
@@ -446,9 +446,26 @@ impl<R> CheckedCache for SyncRuntimeConfig<R> {
     }
 }
 
+/// A product's runtime cache is kept behind an `Arc` (`RuntimeConfig::values() ->
+/// &Arc<SyncRuntimeConfig<R>>`), so `&Arc<SyncRuntimeConfig<R>>` is itself a
+/// [`CheckedCache`] for [`ConfigCheck::cache`](crate::system::ConfigCheck).
+impl<R> CheckedCache for Arc<SyncRuntimeConfig<R>> {
+    fn changed_keys(&self, configs: Vec<SystemConfigEntry>) -> Vec<String> {
+        (**self).changed_keys(configs)
+    }
+}
+
 impl<R> ConfigValueLookup<R> for SyncRuntimeConfig<R> {
     fn stored_value(&self, key: &str, _: Seal) -> Option<String> {
         self.read_snapshot().get(key).map(ToOwned::to_owned)
+    }
+}
+
+/// The product's cache is held as `&Arc<SyncRuntimeConfig<R>>`, so a typed read takes that lookup
+/// directly without `.as_ref()` (#975).
+impl<R> ConfigValueLookup<R> for Arc<SyncRuntimeConfig<R>> {
+    fn stored_value(&self, key: &str, seal: Seal) -> Option<String> {
+        (**self).stored_value(key, seal)
     }
 }
 

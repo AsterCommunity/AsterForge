@@ -335,6 +335,90 @@ pub(super) async fn transactional_writes(backend: Backend) {
     database.cleanup().await;
 }
 
+/// `ensure_system_value_if_missing_in` commits or rolls back with the caller's transaction on
+/// every backend: the row is visible inside `txn`, rolled back with it, and a second ensure in
+/// the same transaction changes nothing.
+pub(super) async fn ensure_system_value_if_missing_in(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
+    store.ensure_defaults().await.expect("seed");
+    store
+        .delete_any("site_secret")
+        .await
+        .expect("remove target");
+    let snapshot = store.list_all().await.expect("list");
+
+    let txn = transaction::begin_write(&db).await.expect("begin");
+    assert_eq!(
+        store
+            .ensure_system_value_if_missing_in(&txn, "site_secret", "ensured")
+            .await
+            .expect("insert"),
+        Seeded::Inserted
+    );
+    assert_eq!(
+        store
+            .find_in(&txn, "site_secret")
+            .await
+            .expect("find")
+            .map(|row| row.value),
+        Some("ensured".to_owned()),
+        "the caller's transaction sees the ensured row"
+    );
+    assert_eq!(
+        store
+            .ensure_system_value_if_missing_in(&txn, "site_secret", "other")
+            .await
+            .expect("present"),
+        Seeded::AlreadyPresent
+    );
+    assert_eq!(
+        store
+            .find_in(&txn, "site_secret")
+            .await
+            .expect("find")
+            .map(|row| row.value),
+        Some("ensured".to_owned()),
+        "a second ensure changes nothing"
+    );
+    transaction::rollback(txn).await.expect("rollback");
+    assert_eq!(store.list_all().await.expect("list"), snapshot);
+    assert!(store.find("site_secret").await.expect("find").is_none());
+
+    let committed = with_transaction(&db, async |txn| {
+        store
+            .ensure_system_value_if_missing_in(txn, "site_secret", "ensured")
+            .await
+    })
+    .await
+    .expect("commit");
+    assert_eq!(committed, Seeded::Inserted);
+    assert_eq!(
+        store
+            .find("site_secret")
+            .await
+            .expect("find")
+            .map(|row| row.value),
+        Some("ensured".to_owned())
+    );
+
+    // An unknown key writes nothing in the caller's transaction.
+    let error = with_transaction(&db, async |txn| {
+        store
+            .ensure_system_value_if_missing_in(txn, "unknown_config_key", "value")
+            .await
+    })
+    .await
+    .expect_err("unregistered key");
+    assert!(
+        matches!(&error, SystemConfigStoreError::UnregisteredSystemKey { key } if key == "unknown_config_key"),
+        "{error:?}"
+    );
+    assert_eq!(store.list_all().await.expect("list").len(), 2);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// Keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`): keys that differ
 /// only in case or accent are distinct rows, each written, seeded, locked, rewritten and deleted
 /// on its own.

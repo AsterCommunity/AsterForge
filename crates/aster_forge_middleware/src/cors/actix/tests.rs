@@ -10,17 +10,16 @@ use actix_web::{
 };
 
 use super::{CorsMiddlewareErrorKind, RuntimeCors, RuntimeCorsConfig, RuntimeCorsPolicy};
-use crate::cors::CorsAllowedOrigins;
+use crate::cors::{CorsCredentials, CorsGrant};
 
 fn test_config() -> RuntimeCorsConfig {
     RuntimeCorsConfig::new(
         |_req| {
             Ok(Arc::new(RuntimeCorsPolicy {
-                enabled: true,
-                allowed_origins: CorsAllowedOrigins::List(vec![
-                    "https://panel.example.com".to_string(),
-                ]),
-                allow_credentials: true,
+                grant: CorsGrant::List {
+                    origins: vec!["https://panel.example.com".to_string()],
+                    credentials: CorsCredentials::Allowed,
+                },
                 max_age_secs: 600,
                 public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
@@ -118,11 +117,10 @@ async fn cors_middleware_matches_configured_allowed_headers_case_insensitively()
     let config = RuntimeCorsConfig::new(
         |_req| {
             Ok(Arc::new(RuntimeCorsPolicy {
-                enabled: true,
-                allowed_origins: CorsAllowedOrigins::List(vec![
-                    "https://panel.example.com".to_string(),
-                ]),
-                allow_credentials: true,
+                grant: CorsGrant::List {
+                    origins: vec!["https://panel.example.com".to_string()],
+                    credentials: CorsCredentials::Allowed,
+                },
                 max_age_secs: 600,
                 public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
@@ -178,9 +176,7 @@ async fn cors_middleware_does_not_parse_origins_when_policy_is_inactive() {
     let config = RuntimeCorsConfig::new(
         |_req| {
             Ok(Arc::new(RuntimeCorsPolicy {
-                enabled: false,
-                allowed_origins: CorsAllowedOrigins::None,
-                allow_credentials: false,
+                grant: CorsGrant::Disabled,
                 max_age_secs: 60,
                 public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
@@ -218,11 +214,10 @@ async fn cors_middleware_adds_vary_origin_to_public_origin_pass() {
     let config = RuntimeCorsConfig::new(
         |_req| {
             Ok(Arc::new(RuntimeCorsPolicy {
-                enabled: true,
-                allowed_origins: CorsAllowedOrigins::List(vec![
-                    "https://panel.example.com".to_string(),
-                ]),
-                allow_credentials: true,
+                grant: CorsGrant::List {
+                    origins: vec!["https://panel.example.com".to_string()],
+                    credentials: CorsCredentials::Allowed,
+                },
                 max_age_secs: 60,
                 public_origins: r#"["http://api.example.com"]"#.parse().expect("origins"),
             }))
@@ -267,9 +262,10 @@ async fn cors_middleware_accepts_configured_additional_origin_scheme() {
     let config = RuntimeCorsConfig::new(
         |_req| {
             Ok(Arc::new(RuntimeCorsPolicy {
-                enabled: true,
-                allowed_origins: CorsAllowedOrigins::List(vec![EXTENSION_ORIGIN.to_string()]),
-                allow_credentials: true,
+                grant: CorsGrant::List {
+                    origins: vec![EXTENSION_ORIGIN.to_string()],
+                    credentials: CorsCredentials::Allowed,
+                },
                 max_age_secs: 60,
                 public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
@@ -311,11 +307,10 @@ async fn cors_middleware_uses_runtime_policy_resolver() {
             let origins = Arc::clone(&origins);
             move |_req| {
                 Ok(Arc::new(RuntimeCorsPolicy {
-                    enabled: true,
-                    allowed_origins: CorsAllowedOrigins::List(
-                        origins.lock().expect("origins lock").clone(),
-                    ),
-                    allow_credentials: false,
+                    grant: CorsGrant::List {
+                        origins: origins.lock().expect("origins lock").clone(),
+                        credentials: CorsCredentials::Refused,
+                    },
                     max_age_secs: 60,
                     public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
                 }))
@@ -355,9 +350,7 @@ async fn cors_middleware_classifies_invalid_request_headers() {
     let config = RuntimeCorsConfig::new(
         |_req| {
             Ok(Arc::new(RuntimeCorsPolicy {
-                enabled: true,
-                allowed_origins: CorsAllowedOrigins::Any,
-                allow_credentials: false,
+                grant: CorsGrant::Wildcard,
                 max_age_secs: 60,
                 public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
@@ -403,9 +396,7 @@ async fn cors_middleware_classifies_invalid_response_headers() {
     let config = RuntimeCorsConfig::new(
         |_req| {
             Ok(Arc::new(RuntimeCorsPolicy {
-                enabled: true,
-                allowed_origins: CorsAllowedOrigins::Any,
-                allow_credentials: false,
+                grant: CorsGrant::Wildcard,
                 max_age_secs: 60,
                 public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))

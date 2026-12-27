@@ -418,6 +418,31 @@ impl From<ConfigNotificationError> for ConfigCoreError {
     }
 }
 
+impl ConfigNotificationError {
+    /// Whether the failure is a transport outage: currently a Redis driver failure in a publish
+    /// or subscribe that reports Redis unreachable (`aster_forge_redis::RedisDriverError::
+    /// is_unavailable`). A closed or lagged in-memory channel, a refused endpoint (`Open`), a
+    /// negative database selection and an ended stream are not unavailable Redis. Products map
+    /// `true` to a retryable 503 and the rest to an internal error without downcasting the source
+    /// (#998).
+    #[must_use]
+    pub fn is_unavailable(&self) -> bool {
+        match self {
+            Self::ChannelClosed | Self::ChannelLagged { .. } => false,
+            #[cfg(feature = "redis-pubsub")]
+            Self::Redis(error) => match error {
+                aster_forge_events::RedisEventBusError::Publish(driver)
+                | aster_forge_events::RedisEventBusError::Subscribe(driver) => {
+                    driver.is_unavailable()
+                }
+                aster_forge_events::RedisEventBusError::Open(_)
+                | aster_forge_events::RedisEventBusError::NegativeDatabase
+                | aster_forge_events::RedisEventBusError::StreamEnded => false,
+            },
+        }
+    }
+}
+
 impl<T: ValidatableConfig> ValidatableConfig for Option<T> {
     fn validate(&self) -> Result<()> {
         if let Some(value) = self {

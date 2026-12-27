@@ -44,9 +44,46 @@ fn keys_and_errors_are_redacted() {
         format!("{key}"),
         format!("{:?}", MasterKey::new(format!(" {KEY}")).unwrap_err()),
         MasterKey::new(format!(" {KEY}")).unwrap_err().to_string(),
+        format!("{:?}", "bad".parse::<MasterKey>().unwrap_err()),
+        "bad".parse::<MasterKey>().unwrap_err().to_string(),
     ] {
         assert!(!text.contains(KEY), "{text}");
     }
+}
+
+/// `FromStr` applies `MasterKey::new`'s rules and refuses with the typed problem.
+#[test]
+fn master_key_parses_from_str_with_the_same_rules() {
+    assert_eq!(KEY.parse::<MasterKey>().expect("valid key"), key(KEY));
+    let error = format!(" {KEY} ").parse::<MasterKey>().expect_err("padded");
+    assert_eq!(error, MasterKeyProblem::SurroundingWhitespace);
+    assert!(!error.to_string().contains(KEY));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn serde_round_trips_and_validates_without_echoing_the_key() {
+    let master = key(KEY);
+    let json = serde_json::to_string(&master).expect("serialize");
+    assert_eq!(
+        json,
+        format!("\"{KEY}\""),
+        "config serialization stores the key"
+    );
+    let round_trip: MasterKey = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(round_trip, master);
+
+    let error =
+        serde_json::from_str::<MasterKey>(&format!("\" {KEY} \"")).expect_err("padded key refused");
+    let text = error.to_string();
+    assert!(text.contains("starts or ends with whitespace"), "{text}");
+    assert!(!text.contains(KEY), "{text}");
+    let error = serde_json::from_str::<MasterKey>("123").expect_err("not a string");
+    assert!(
+        error.to_string().contains("expected a master key string"),
+        "{error}"
+    );
+    assert!(!error.to_string().contains(KEY), "{error}");
 }
 
 #[test]

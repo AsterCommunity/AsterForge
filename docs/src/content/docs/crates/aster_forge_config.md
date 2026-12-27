@@ -409,10 +409,10 @@ registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `Co
 
 `normalize_value(lookup, key, value)` 是完整校验，按顺序执行：查找定义、输入结构校验、解析成设置类型并存它的 `Display`（拒绝时是 `ConfigCoreError::InvalidTypedValue`）、输出结构校验、dependency validator。boolean 类型的定义先去掉首尾空白再解析。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新；validator 用 `ConfigKey::read(lookup)` 读其他设置。
 
-**写入只收 registry 造的值**（#522）：`normalize_value` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`storage_value` 和 `value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。`upsert` / `upsert_in` 只收 `StorageValue`（`SystemConfigUpsert.value` 持有它，测试 helper 可以直接返回一个 upsert）。`ensure_system_value_if_missing(key, value)` 和 `rewrite_value_in` 的闭包给的是存储字符串，但由 store 用自己的 registry 在自己的事务里检查（#613），拒绝时返回 `SystemConfigStoreError::RefusedValue`，什么都不写。请求值的大小限制与 registry 默认值的错误分类见下文“值的上限”。
+**写入只收 registry 造的值**（#522）：`normalize_value` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`storage_value` 和 `value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。`upsert` / `upsert_in` 只收 `StorageValue`（`SystemConfigUpsert.value` 持有它，测试 helper 可以直接返回一个 upsert）。`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 和 `rewrite_value_in` 的闭包给的是存储字符串，但由 store 用自己的 registry 在事务里检查（#613），拒绝时返回 `SystemConfigStoreError::RefusedValue`，什么都不写。请求值的大小限制与 registry 默认值的错误分类见下文“值的上限”。
 
 - **秘密**：以密封形式存的设置用 `SealedSecret` 类型（`SettingValue::SEALED`）：要么未设置（空文本），要么是格式正确的 secret envelope（`aster_forge_crypto::SecretEnvelope`），明文会被写入检查拒绝（`InvalidTypedValue`）。这样的定义自动是 sensitive，请求路径（`value_to_storage_for_key`）直接拒绝它（`ConfigCoreError::SealedSetting`）。产品先按自己的规则检查明文、密封（`SecretSealer::seal`），再把信封交给 `normalize_value`。
-- **lookup**：请求路径上的 `normalize_value` 只是基于调用方快照的预检。带依赖校验器的 `upsert` / `upsert_in` 先取共享依赖锁，再锁定或插入目标行，按写事务中的值重验目标键。`ensure_system_value_if_missing` 和 `rewrite_value_in` 也在事务里检查候选值，只有带依赖校验器的键才为此读取已存行。先修复被依赖的旧格式，再修依赖它的设置。
+- **lookup**：请求路径上的 `normalize_value` 只是基于调用方快照的预检。带依赖校验器的 `upsert` / `upsert_in` 先取共享依赖锁，再锁定或插入目标行，按写事务中的值重验目标键。`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 和 `rewrite_value_in` 也在事务里检查候选值，只有带依赖校验器的键才为此读取已存行。先修复被依赖的旧格式，再修依赖它的设置。
 
 **跨键保证的范围**：所有写入方必须使用同一 registry，并在每一个可能破坏组合的键上声明对应规则。例如 A 与 B 不能同时开启，A 和 B 都要校验对方。store 只运行目标键的校验器，不会反向查找依赖它的键。没有校验器的普通键不参与串行化；未注册的 custom 键没有可供校验器读取的 `ConfigKey`，它的 upsert 和删除都只锁目标行。单独加锁不能验证删除后的组合。
 
@@ -543,19 +543,20 @@ system_config_store.ensure_defaults().await?;
 | `delete_custom_in(txn, key)` | 产品事务 | 只删除当前 registry 未声明的 custom 行；已注册的键即使尚未从 custom 接管为 system 也拒绝删除 |
 | `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 看锁住的行，返回新的存储字符串才写，store 用自己的 registry 在事务里检查，拒绝是 `RefusedValue`（#613）；返回 `ValueRewrite::{Rewritten, AlreadyStored, Declined, NoRow}`；`updated_at`、`updated_by` 不变 |
 | `ensure_defaults()` | store 的连接，自带事务 | 删除 deprecated key、插入缺失默认值、修复 system 行元数据，返回 `SeedReport` |
-| `ensure_system_value_if_missing(key, value)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}`；值由 store 在事务里检查，有 dependency validator 才读已存行（#613） |
+| `ensure_system_value_if_missing(key, value)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}`；值由 store 在事务里检查，有 dependency validator 才读已存行（#613）；自带事务就是调用下面的 `_in` |
+| `ensure_system_value_if_missing_in(txn, key, value)` | 产品事务 | 同上的事务内形式（#1012）：插入随调用方事务提交或回滚，dependency validator 读的是 `txn` 里的行（含本事务未提交写入）；插入后补时间失败返回 `AfterInsert`，调用方必须回滚 `txn` |
 
 store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出来的 store 读 reader。需要和产品数据一起提交的写入只有 `_in` 形式，类型上要求事务。
 
 **事务内读取**。不在事务里时用 `find` / `list_all`。持有事务时用 `find_in` / `list_all_in`：连接池读取会另取一个连接，看不到事务自己未提交的写入；SQLite 的写连接池只有一个连接，事务占着它，池读取会一直等这个连接，事务不结束就无法执行，直到连接池的获取超时让它失败。`_in` 读取不加锁：PostgreSQL / MySQL 上别的事务可以在本事务提交前改这一行；要按某个值决策再写，用 `lock_key_in`（SQLite 的写事务从 `BEGIN` 起持有写锁，期间没有别的写者）。例如 CLI 的 `config set` / `config import` 在写入事务里用 `list_all_in(txn)` 读当前配置，而不是在事务之前读。
 
-**时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`Clock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）。
+**时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`Clock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）；`ensure_system_value_if_missing_in` 在调用方事务里走同一段逻辑，`AfterInsert` 时由调用方回滚 `txn`。
 
-**值的上限**。三个后端上 config 值都最多 65 535 字节（`SYSTEM_CONFIG_VALUE_MAX_BYTES`，MySQL `TEXT` 的容量；PostgreSQL、SQLite 能存更多，但按同一上限拒绝）。`upsert` / `upsert_in`、`rewrite_value_in`、`ensure_system_value_if_missing` 遇到更长的值返回 `SystemConfigStoreError::ValueTooLarge { key, max_bytes }`，什么都不写；产品把它映射成校验错误。唯一的例外：已存的超长值（PostgreSQL、SQLite 上的旧行）被 `rewrite_value_in` 原样保留时不算写入，也不报错，启动规范化不会因此失败。registry 的默认值超长是 registry 的错误，`ensure_defaults` 在事务之前返回 `InvalidRegistry`（来源是 `ConfigValueProblem::TooLarge`），不是 `ValueTooLarge`。
+**值的上限**。三个后端上 config 值都最多 65 535 字节（`SYSTEM_CONFIG_VALUE_MAX_BYTES`，MySQL `TEXT` 的容量；PostgreSQL、SQLite 能存更多，但按同一上限拒绝）。`upsert` / `upsert_in`、`rewrite_value_in`、`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 遇到更长的值返回 `SystemConfigStoreError::ValueTooLarge { key, max_bytes }`，什么都不写；产品把它映射成校验错误。唯一的例外：已存的超长值（PostgreSQL、SQLite 上的旧行）被 `rewrite_value_in` 原样保留时不算写入，也不报错，启动规范化不会因此失败。registry 的默认值超长是 registry 的错误，`ensure_defaults` 在事务之前返回 `InvalidRegistry`（来源是 `ConfigValueProblem::TooLarge`），不是 `ValueTooLarge`。
 
 **写入**。`SystemConfigUpsert { value, visibility, sensitivity, updated_by }`，`value: StorageValue` 带着 key：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
 
-**锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。所有 `_in` 方法（`list_all_in`、`find_in`、`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
+**锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。所有 `_in` 方法（`list_all_in`、`find_in`、`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`、`ensure_system_value_if_missing_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
 
 **跨域锁序**。涉及依赖校验的写入优先使用独立短事务。必须与审计等操作原子提交时，顺序是 **共享依赖锁 → 配置行 → 其他领域的锁**（各领域内部仍按自己的锁序）。第一步对带校验器的键调用 `lock_key_in`、`upsert_in` 或 `rewrite_value_in`，它们会在目标行之前隐式锁住 `aster_forge_system_config_lock` 的单行，首次使用时建行。不要先锁普通键、custom 行或账号等产品行再进入这一步。
 
@@ -573,12 +574,12 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | --- | --- |
 | `KeyNotFound { key }` | `lock_key_in`、`delete_custom_in`、`delete_any`（`test-support`）；`upsert` 冲突后两次都找不到行 |
 | `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 找到 system 行或当前 registry 已声明的键（包括旧 custom 行） |
-| `UnregisteredSystemKey { key }` | `rewrite_value_in` / `ensure_system_value_if_missing` 的 key 不在 store 的 registry 里（什么都没写） |
+| `UnregisteredSystemKey { key }` | `rewrite_value_in` / `ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 的 key 不在 store 的 registry 里（什么都没写） |
 | `ForeignCheckedValue { key }` | `upsert*` 收到的 `CheckedValue` 不是 store 的 registry 造的（它带的 `RegistryId` 不同，包括同名 key 的另一个定义；什么都没写） |
 | `RefusedValue(ConfigCoreError)` | 单值播种、改写、upsert 或新默认值与存量值的组合被拒绝。自带事务会回滚；`_in` 调用方必须回滚整个事务，不能在插入后忽略拒绝继续提交 |
 | `RegisteredKeyAsCustom { key }` | `upsert*` 收到 store 的 registry 声明的 key 的 `CustomValue`（什么都没写） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
-| `ValueTooLarge { key, max_bytes }` | `upsert*`、`rewrite_value_in`（只在改写改变了值时）、`ensure_system_value_if_missing` 的值超过 `SYSTEM_CONFIG_VALUE_MAX_BYTES`（三个后端相同；什么都没写）。产品映射成校验错误 |
+| `ValueTooLarge { key, max_bytes }` | `upsert*`、`rewrite_value_in`（只在改写改变了值时）、`ensure_system_value_if_missing` / `ensure_system_value_if_missing_in` 的值超过 `SYSTEM_CONFIG_VALUE_MAX_BYTES`（三个后端相同；什么都没写）。产品映射成校验错误 |
 | `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过设置类型的写入检查或依赖校验，或超过 `SYSTEM_CONFIG_VALUE_MAX_BYTES`（来源是 `ConfigValueProblem::TooLarge`） |
 | `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类。依赖锁行连续两次插入冲突时归为可重试的 `SerializationFailure`，应重试整个事务，不是配置键缺失；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 
@@ -881,14 +882,14 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 - 同时遇到变更的读者等同一次构建，所以拒绝每次变更只记一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
 - 运行中构建被拒时，保留上一个有效值，并记在新 revision 之下，下次变更前不再构建。每个被拒的存储值（key 加存储的文本）记一次 WARN，只带 `key`，从不带值；同一个被拒的值遇到别的变更不再 WARN，换成另一个非法值会再 WARN。被拒期间的每次其他变更（构建可能读、也可能不读它）记一条 INFO `runtime config changed while a refused value keeps the last good one in use`，带被拒的 key。每个 `DerivedConfig` 各自报告：两个派生值都读同一个非法 key 时各记一次。错误链（类型的解析错误可能是产品的）用 `EscapedChain` 记在 DEBUG。之后第一次构建成功记一次 INFO `runtime config accepted again`。构建在第一个被拒的值处停止，所以第二个非法值要在第一个修好之后才报告。
 - 构建函数里 panic 会传到执行它的那次调用，什么都不存；下一次 `get()` 重新构建。非法值要返回 `ConfigReadError`，不要 panic。
-- 跨键的组合拒绝（各键单独合法、放在一起非法，比如 CORS 的 wildcard + credentials，交给策略自己的 `validate`）用公开的 `ConfigReadError::refused(key, source)`（#933）：`key` 写运维改哪个设置能解除拒绝，`source` 带可操作的规则文本。它和 `ConfigKey::read` 的错误遵循同一份契约——`Display` 只写 key（`the stored value of <key> is invalid`），从不带存储的文本，规则在 `source()` 里。
+- 跨键的组合拒绝（各键单独合法、放在一起非法，比如 CORS 的 wildcard + credentials，交给内核的 `CorsGrant::new`）用公开的 `ConfigReadError::refused(key, source)`（#933）：`key` 写运维改哪个设置能解除拒绝，`source` 带可操作的规则文本。它和 `ConfigKey::read` 的错误遵循同一份契约——`Display` 只写 key（`the stored value of <key> is invalid`），从不带存储的文本，规则在 `source()` 里。
 - 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。
 
 `replace` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
-一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey<T, R>::read` 接收同一个 registry 的 `ConfigValueLookup<R>`：`SyncRuntimeConfig<R>`、`SyncConfigSnapshot<R>`；测试数据（`HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包）要经 `REGISTRY.lookup(data)` 包一层，这样测试里也照样检查 registry。跨字段校验（`ConfigDependencyValidator<R>`）拿到的是 `&dyn ConfigValueLookup<R>`，读兄弟设置同样用 `ConfigKey::read`。
+一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey<T, R>::read` 接收同一个 registry 的 `ConfigValueLookup<R>`：`SyncRuntimeConfig<R>`、`Arc<SyncRuntimeConfig<R>>`（产品的缓存通常包在 `Arc` 里，直接传 `runtime_config.values()`，不需要 `.as_ref()` 或 `&**`，#975）、`SyncConfigSnapshot<R>`；测试数据（`HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包）要经 `REGISTRY.lookup(data)` 包一层，这样测试里也照样检查 registry。跨字段校验（`ConfigDependencyValidator<R>`）拿到的是 `&dyn ConfigValueLookup<R>`，读兄弟设置同样用 `ConfigKey::read`。
 
-`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（`compile_fail,E0603` doctest 证明 `Seal` 在 crate 外叫不出来）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig<Product>`；“上一个有效值”用 `DerivedConfig`，不要自己写。
+`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（`compile_fail,E0603` doctest 证明 `Seal` 在 crate 外叫不出来）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig<Product>` 或它的 `Arc`；“上一个有效值”用 `DerivedConfig`，不要自己写。
 
 产品侧仍然保留：
 
@@ -935,7 +936,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE, runtime_id)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()` 和 `ConfigReloadMessage.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。`runtime_id` 是进程启动时生成一次的 `RuntimeId`（与 runtime lease 的 owner、mail outbox 的 `claimed_by` 同一个值），消息里的 `origin_runtime_id` 也是 `RuntimeId`，解码时校验。
 2. 本地配置写入成功后调用 `runtime.publish_reload(keys).await`。
-3. 后台任务中运行唯一的订阅入口 `runtime.reload_subscription(check, reconcile, reload)`，可选 `.reload_observer(..)` / `.connection_observer(..)`，最后 `.run(shutdown).await`。三个参数都是必填的，所以没有不带定期检查和自愈的订阅：`check` 是 `ConfigCheck { store, cache }`，供下面的定期检查使用，`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig`；`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload` 处理真实 pub/sub 通知和检查发现的变化，并可以按 `replace` 返回的变更做精细缓存失效。
+3. 后台任务中运行唯一的订阅入口 `runtime.reload_subscription(check, reconcile, reload)`，可选 `.reload_observer(..)` / `.connection_observer(..)`，最后 `.run(shutdown).await`。三个参数都是必填的，所以没有不带定期检查和自愈的订阅：`check` 是 `ConfigCheck { store, cache }`，供下面的定期检查使用，`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig` 或它的 `Arc`（`&Arc<SyncRuntimeConfig<R>>` 直接强转为 `&dyn CheckedCache`，#975）；`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload` 处理真实 pub/sub 通知和检查发现的变化，并可以按 `replace` 返回的变更做精细缓存失效。
 4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `aster_forge_events::EventConnectionObservation` 映射到产品 recorder。
 
 `[config_sync].backend` 是 `ConfigSyncBackend`：只接受 `"disabled"`（默认）和 `"redis"`。其他任何值（包括原来被当成关闭的 `""` 和 `"none"`、大小写或空格不同的写法）读取配置时就拒绝启动，错误是 `config_sync.backend must be "disabled" or "redis"`，不含配置里的值（#613）。产品构造静态配置或测试数据时用 `ConfigSyncBackend::Disabled` / `ConfigSyncBackend::Redis`。
@@ -1032,7 +1033,7 @@ runtime
     .reload_subscription(
         ConfigCheck {
             store: &system_config_store, // 连接 writer
-            cache: &*runtime_values,     // 回调写入的 SyncRuntimeConfig<Product>（Arc 要解引用）
+            cache: runtime_values,       // 回调写入的 Arc<SyncRuntimeConfig<Product>>，直接传（#975）
         },
         move || {
             let state = state.clone();
@@ -1066,7 +1067,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - `UnknownKey { key }` 可以映射为 404 或 400，取决于产品 API 语义；key 来自请求，只在字段里，不进 `Display`。
 - `InvalidDefinition { key, problem }`：registry 定义本身有问题（空 key、重复 key、未允许的 category），是产品接线错误。
 - `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbConfigProblem`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
-- `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是传输层自己的 typed 错误（#307）：`ChannelClosed`（内存 notifier 的 broadcast 通道关闭）与 `ChannelLagged { skipped }`（订阅者落后、丢了 `skipped` 条通知）各有固定文本，或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::ChannelClosed.into()`。
+- `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是传输层自己的 typed 错误（#307）：`ChannelClosed`（内存 notifier 的 broadcast 通道关闭）与 `ChannelLagged { skipped }`（订阅者落后、丢了 `skipped` 条通知）各有固定文本，或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。`ConfigNotificationError::is_unavailable()`（#998）把这件事收在一个方法里：publish/subscribe 的 `RedisDriverError::is_unavailable()` 为真时为真，通道关闭/落后、`Open`、负数据库选择和流结束都为假；产品据此把 true 映射为可重试 503，其余映射为内部错误，不用 downcast。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::ChannelClosed.into()`。
 - `Json(JsonCodecError)` 通常是 validation error，除非发生在内部序列化路径。serde_json 的原文可能引用输入，所以 source 是脱敏的 `aster_forge_utils::json::JsonCodecError`：只显示方向、类别和行列号，原文只能经 `serde_error()` 取，不要记日志。
 - `ReloadMessageTooLarge { max_bytes }`：reload payload 超过 `MAX_RELOAD_MESSAGE_BYTES`（1 MiB），解析前就拒绝；`Display` 只含上限，不含 payload。Redis 订阅按普通解码失败处理并跳过。
 

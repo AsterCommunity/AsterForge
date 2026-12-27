@@ -85,7 +85,7 @@ pub(crate) fn settings(port: u16) -> MailRuntimeSettings {
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),
         from_name: String::new(),
-        encryption_enabled: false,
+        security: crate::MailSecurity::Plaintext,
     }
 }
 

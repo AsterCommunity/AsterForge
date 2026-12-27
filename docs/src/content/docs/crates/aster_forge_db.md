@@ -370,7 +370,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 
 | `DbError` 变体 | 含义 | `kind()` | `is_retryable()` |
 | --- | --- | --- | --- |
-| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段只有确知什么也没应用时才是 `RolledBack`（服务器自己返回的数据库错误，例如约束、死锁、`statement_timeout`、`KILL QUERY`，但不含结束会话的那几个码；sea-orm 报零行；sea-orm 在发送前拒绝），其余（IO、TLS、协议错误、驱动 worker 崩溃、`RETURNING` 写入后行解码失败、会话被结束）都是 `OutcomeUnknown`；`BEGIN`/`ROLLBACK`/已知没发出的 `COMMIT` 失败是 `RolledBack`；关池失败是 `OutcomeUnknown`（它对之前的工作不提供任何证据） | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
+| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段只有确知什么也没应用时才是 `RolledBack`（服务器自己返回的数据库错误，例如约束、死锁、`statement_timeout`、`KILL QUERY`，但不含结束会话的那几个码；sea-orm 报零行；sea-orm 在发送前拒绝），其余（IO、TLS、协议错误、驱动 worker 崩溃、`RETURNING` 写入后行解码失败、会话被结束、`DbErr::RecordNotFound` 回读失败）都是 `OutcomeUnknown`；`BEGIN`/`ROLLBACK`/已知没发出的 `COMMIT` 失败是 `RolledBack`；关池失败是 `OutcomeUnknown`（它对之前的工作不提供任何证据） | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
 | `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | `OutcomeUnknown` | 否 |
 | `PastDeadline { deadline, cut }` | 事务超过 `RetryConfig::within` 的截止时间 | `cut: DeadlineCut::Commit` 时 `OutcomeUnknown`，`DeadlineCut::Statement` 时 `RolledBack` | 否 |
 | `Inferred { kind, what }` | store 推断出的冲突（例如 MySQL 上 `ensure_locked` 的占位行撞了别的唯一键） | `RolledBack` | `kind` 是瞬时锁冲突时为真 |
@@ -382,6 +382,8 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 `DbErr::Conn` / `DbErr::ConnectionAcquire`（`sqlx_conn_acquire_err`），`DriverError::new` 记为 `Connect` 阶段，这是能确定
 "没发出"的唯一信号；语句执行中的 IO 错误不区分发送前后，所以按安全的一边归为 `OutcomeUnknown`。`kind() == OutcomeUnknown` 取代了原来的
 `commit_outcome_is_unknown()`。
+
+`sea_orm::DbErr::RecordNotFound`（`require_one` 找不到行，或 insert/update 后回读不到行，#979）在 `database_error_kind` 里单独分类为 `DatabaseErrorKind::NotFound`（`as_str()` 是 `not_found`）：`DbError::kind()` 保持 `OutcomeUnknown`（同一种错误可能出现在 insert/update 已写入、随后回读不到行时，不能宣称回滚；知道自己没写入的调用方可以自行按回滚处理）、`is_retryable()` 为假，驱动文本不进 `Display`/`Debug`。产品按它映射 404，不再自己截获 `sea_orm::DbErr`。
 
 | `DbOpenError` 变体 | 含义 | `kind()` |
 | --- | --- | --- |

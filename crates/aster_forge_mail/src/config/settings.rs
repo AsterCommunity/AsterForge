@@ -3,7 +3,8 @@
 //!
 //! Each type's `FromStr` is the rule, and its `Display` is the stored form, the same text the
 //! normalizers these types replace stored: an existing row parses as it is and is never rewritten.
-//! The on/off encryption setting is an `aster_forge_utils::setting::Switch`.
+//! The on/off encryption setting is an `aster_forge_utils::setting::Switch`; products map its
+//! value to [`crate::MailSecurity`] once where runtime settings are built.
 
 use std::borrow::Cow;
 use std::fmt;

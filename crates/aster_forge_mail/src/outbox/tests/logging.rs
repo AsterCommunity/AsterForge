@@ -85,7 +85,7 @@ fn settings() -> MailRuntimeSettings {
         smtp_password: String::new(),
         from_address: "noreply@example.com".to_owned(),
         from_name: "Example".to_owned(),
-        encryption_enabled: false,
+        security: crate::MailSecurity::Plaintext,
     }
 }
 

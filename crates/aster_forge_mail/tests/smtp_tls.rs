@@ -13,8 +13,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use aster_forge_mail::{
-    MailDeliveryError, MailMessage, MailRecipient, MailRuntimeSettings, MailSendTimeout,
-    MailSender, SmtpMailSender,
+    MailDeliveryError, MailMessage, MailRecipient, MailRuntimeSettings, MailSecurity,
+    MailSendTimeout, MailSender, SmtpMailSender,
 };
 
 /// STARTTLS settings for a relay on `port`.
@@ -26,7 +26,7 @@ fn settings(port: u16) -> MailRuntimeSettings {
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),
         from_name: String::new(),
-        encryption_enabled: true,
+        security: MailSecurity::Auto,
     }
 }
 
@@ -149,7 +149,7 @@ async fn plaintext_settings_deliver_in_every_build() {
     let (port, transcript) = peer(OnStartTls::Close).await;
     SmtpMailSender::new(
         move || MailRuntimeSettings {
-            encryption_enabled: false,
+            security: MailSecurity::Plaintext,
             ..settings(port)
         },
         MailSendTimeout::DEFAULT,
@@ -190,7 +190,7 @@ async fn settings_requiring_tls_fail_before_connecting_without_a_backend() {
                 error,
                 MailDeliveryError::Tls(aster_forge_tls::TlsNotCompiled {
                     krate: "aster_forge_mail",
-                    what: "SMTP encryption (`encryption_enabled`)",
+                    what: "SMTP encryption (`mail_security`)",
                 })
             ),
             "{error:?}"

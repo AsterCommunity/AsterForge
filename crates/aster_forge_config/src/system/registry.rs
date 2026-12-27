@@ -39,7 +39,8 @@ fn request_storage(definition: &ConfigDefinition, value: &ConfigValue) -> Result
 
 /// The stored values of one registry `R` that a typed read
 /// ([`ConfigKey::read`](crate::system::ConfigKey::read)) and a cross-field check
-/// ([`ConfigDependencyValidator`]) read from: [`SyncRuntimeConfig<R>`], [`SyncConfigSnapshot<R>`],
+/// ([`ConfigDependencyValidator`]) read from: [`SyncRuntimeConfig<R>`], an
+/// `Arc<SyncRuntimeConfig<R>>` (the product's cache behind its `Arc`), [`SyncConfigSnapshot<R>`],
 /// and, as test data, a `HashMap<String, String>`, a `BTreeMap<String, String>` or a closure
 /// `Fn(&str) -> Option<String>` given to [`ConfigRegistry::lookup`] of that registry.
 ///
