@@ -6,13 +6,27 @@
 //! The framework adapters live in `aster_forge_middleware::client_ip`; this module accepts plain strings and
 //! standard address types so it remains independent of Actix, Axum, or Hyper.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ipnet::IpNet;
 
 use crate::url::RequestOrigin;
+
+/// The keyword that expands to [`PRIVATE_PRESET`].
+const PRIVATE_KEYWORD: &str = "private";
+
+/// The networks the `private` keyword expands to: RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`,
+/// `192.168.0.0/16`), RFC 6598 shared address space (`100.64.0.0/10`; carrier-grade NAT and
+/// platform forwarding planes) and RFC 4193 unique local addresses (`fc00::/7`).
+const PRIVATE_PRESET: [IpNet; 5] = [
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 0)), 10),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
+];
 
 /// Returns whether `host` is localhost or a loopback IP address.
 #[must_use]
@@ -29,7 +43,8 @@ pub fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// A validated list of trusted proxies: CIDR networks and single IP addresses.
+/// A validated list of trusted proxies: CIDR networks, single IP addresses and the `private`
+/// preset keyword.
 ///
 /// Constructed only by validation, [`TrustedProxies::parse`] or deserialization (feature `serde`),
 /// so an entry that is not an address refuses the configuration instead of silently shrinking the
@@ -66,25 +81,50 @@ impl std::fmt::Debug for TrustedProxies {
 }
 
 impl TrustedProxies {
-    /// Parses entries that are each a CIDR network (`10.0.0.0/8`, `2001:db8::/32`) or a single IP
-    /// address (`192.0.2.1`, `::1`). Entries are not trimmed.
+    /// Parses entries that are each a CIDR network (`10.0.0.0/8`, `2001:db8::/32`), a single IP
+    /// address (`192.0.2.1`, `::1`) or the keyword `private`. Entries are not trimmed.
+    ///
+    /// The keyword `private` expands to RFC 1918 (`10.0.0.0/8`,
+    /// `172.16.0.0/12`, `192.168.0.0/16`), RFC 6598 shared (`100.64.0.0/10`) and RFC 4193 unique
+    /// local (`fc00::/7`). It is opt-in; the default trusts no proxy. Every peer in those ranges
+    /// can then set `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, so the preset
+    /// fits only a listener reachable exclusively through the operator's own proxies (a platform
+    /// forwarding plane or a private network); a shared network or a directly reachable port
+    /// must list the proxy addresses instead. The list may combine `private` with networks
+    /// outside the preset, but not repeat it or also list an entry it covers. Serialization
+    /// writes the expanded networks, not the keyword.
     ///
     /// # Errors
     ///
-    /// [`TrustedProxyError`] for the first entry that is empty or not an address, naming its
-    /// position and text.
+    /// [`TrustedProxyError`] for the first entry that is empty, is not an address or `private`,
+    /// or is covered by `private` when the list also contains it, naming its position and never
+    /// its text.
     pub fn parse<S: AsRef<str>>(entries: &[S]) -> Result<Self, TrustedProxyError> {
-        entries
+        let has_preset = entries
             .iter()
-            .zip(1_usize..)
-            .map(|(entry, position)| parse_entry(position, entry.as_ref()))
-            .collect::<Result<Box<[IpNet]>, _>>()
-            .map(|nets| {
-                Self(Arc::new(Parsed {
-                    nets,
-                    untrusted_forwarding_warned: AtomicBool::new(false),
-                }))
-            })
+            .any(|entry| entry.as_ref() == PRIVATE_KEYWORD);
+        let mut preset_seen = false;
+        let mut nets = Vec::with_capacity(entries.len());
+        for (entry, position) in entries.iter().zip(1_usize..) {
+            let entry = entry.as_ref();
+            if entry == PRIVATE_KEYWORD {
+                if preset_seen {
+                    return Err(TrustedProxyError::CoveredByPreset { position });
+                }
+                preset_seen = true;
+                nets.extend(PRIVATE_PRESET);
+                continue;
+            }
+            let net = parse_entry(position, entry)?;
+            if has_preset && PRIVATE_PRESET.iter().any(|preset| preset.contains(&net)) {
+                return Err(TrustedProxyError::CoveredByPreset { position });
+            }
+            nets.push(net);
+        }
+        Ok(Self(Arc::new(Parsed {
+            nets: nets.into_boxed_slice(),
+            untrusted_forwarding_warned: AtomicBool::new(false),
+        })))
     }
 
     /// Returns whether `ip` lies in one of the trusted networks. An IPv4-mapped IPv6 address
@@ -149,13 +189,15 @@ impl TrustedProxies {
     /// missing from the list (a CDN in front of the operator's nginx) is not detected.
     ///
     /// Such headers are ignored ([`Self::client_address`], [`Self::request_origin`]) and the
-    /// client address is the peer. That is right when a client sends them itself, and wrong
-    /// behind a reverse proxy or CDN missing from `trusted_proxies`: every client then shares
-    /// the proxy's address and its rate-limit bucket. The warning names the setting, the header
-    /// names, and the peer's class only (loopback, private or public, and its IP version):
-    /// a client address is never logged. A loopback or private peer is usually the operator's
-    /// own proxy or container gateway; a public one, a CDN whose ranges are missing. It also
-    /// says that `Forwarded` is never read, for a proxy that sends only that header.
+    /// client address and request origin are the peer's. That is right when a client sends them
+    /// itself, and wrong behind a reverse proxy or CDN missing from `trusted_proxies`: every
+    /// client then shares the proxy's address and its rate-limit bucket, and a TLS-terminating
+    /// proxy's `https` origin reads as `http`. The warning names the setting (and the `private`
+    /// preset), the header names, and the peer's class only (loopback, private or public, and
+    /// its IP version): a client address is never logged. A loopback or private peer is usually
+    /// the operator's own proxy or container gateway; a public one, a CDN whose ranges are
+    /// missing. It also says that `Forwarded` is never read, for a proxy that sends only that
+    /// header.
     ///
     /// After the warning, or for a trusted `peer`, `header_names` is not iterated.
     pub fn warn_untrusted_forwarding(
@@ -176,7 +218,7 @@ impl TrustedProxies {
             peer_scope = PeerScope::of(peer).as_str(),
             peer_ip_version = if peer.is_ipv4() { "v4" } else { "v6" },
             forwarding_header_list = %header_names.collect::<Vec<_>>().join(", "),
-            "a peer outside trusted_proxies sent forwarding headers; they are ignored and the client address is the peer. Behind a reverse proxy or CDN, add its addresses to trusted_proxies and have it send X-Forwarded-For (Forwarded is never read); logged once"
+            "a peer outside trusted_proxies sent forwarding headers; they are ignored and the client address and request origin are the peer's. Behind a reverse proxy or CDN, add its addresses (or the keyword private for a proxy on a private network) to trusted_proxies and have it send X-Forwarded-For (Forwarded is never read); logged once"
         );
     }
 }
@@ -345,8 +387,8 @@ fn resolve<'a>(
     (ip, source)
 }
 
-/// A trusted proxy entry that is not an IP address or CIDR network. Positions count from 1; the
-/// entry itself is never included.
+/// An invalid entry of a trusted proxy list. Positions count from 1; the entry itself is never
+/// included.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TrustedProxyError {
     /// The entry is empty or only whitespace.
@@ -375,12 +417,20 @@ pub enum TrustedProxyError {
         /// The entry's position in the list, from 1.
         position: usize,
     },
-    /// The entry has no `/` and is not an IP address.
+    /// The entry has no `/` and is not an IP address or the `private` keyword.
     #[error(
-        "trusted proxy entry {position} is not an IP address such as 192.0.2.1, or a CIDR \
-         network such as 10.0.0.0/8"
+        "trusted proxy entry {position} is not an IP address such as 192.0.2.1, a CIDR \
+         network such as 10.0.0.0/8, or the keyword private"
     )]
     InvalidAddress {
+        /// The entry's position in the list, from 1.
+        position: usize,
+    },
+    /// The entry repeats the `private` keyword, or is a network or address inside one of the
+    /// networks `private` expands to, while the list also contains `private`. The preset is all
+    /// or nothing, so the covered entry has no effect and is refused rather than ignored.
+    #[error("trusted proxy entry {position} is covered by the private preset")]
+    CoveredByPreset {
         /// The entry's position in the list, from 1.
         position: usize,
     },

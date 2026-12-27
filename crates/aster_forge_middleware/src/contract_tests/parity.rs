@@ -326,6 +326,8 @@ async fn an_untrusted_peer_forwarding_warns_once_alike() {
         assert_eq!(warning.field("peer_scope"), Some("public"));
         assert_eq!(warning.field("peer_ip_version"), Some("v4"));
         assert!(warning.message.contains("trusted_proxies"), "{warning:?}");
+        assert!(warning.message.contains("private"), "{warning:?}");
+        assert!(warning.message.contains("request origin"), "{warning:?}");
         assert!(
             warning.message.contains("Forwarded is never read"),
             "{warning:?}"
