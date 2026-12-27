@@ -119,14 +119,17 @@ impl<C> AuditCsvLayout<C> {
 /// The product's columns of an export.
 ///
 /// Per page, [`Self::load_batch`] loads what the product columns need for those entries (one
-/// lookup per page, such as the user names of every actor on it); then [`Self::cell`] writes
-/// each product cell from the entry and that batch. A cell's text is neutralized and quoted by
-/// Forge like every other cell.
+/// lookup per page, such as the user names of every actor on it); then, for each entry,
+/// [`Self::lookup`] picks that entry's loaded row once and [`Self::cell`] writes each of its
+/// product cells from the entry and that row. A cell's text is neutralized and quoted by Forge
+/// like every other cell.
 pub trait AuditCsvProductColumns: Send + Sync {
     /// The product's column identifier, usually a field-less enum.
     type Column: Copy + Send + Sync + 'static;
     /// What [`Self::load_batch`] loads for one page.
     type Batch: Send;
+    /// What the product columns read for one entry, looked up once per entry.
+    type Row: Send + Sync;
     /// A failure of [`Self::load_batch`]; it ends the export.
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -136,12 +139,16 @@ pub trait AuditCsvProductColumns: Send + Sync {
         entries: &[AuditLogEntry],
     ) -> impl Future<Output = Result<Self::Batch, Self::Error>> + Send;
 
-    /// The cell of `column` for `entry`, from the page's `batch`.
+    /// The loaded row of `entry` in the page's `batch`; called once per entry before its
+    /// columns.
+    fn lookup<'a>(&self, batch: &'a Self::Batch, entry: &AuditLogEntry) -> Option<&'a Self::Row>;
+
+    /// The cell of `column` for `entry`, from the row [`Self::lookup`] returned for it.
     fn cell<'a>(
         &'a self,
         column: Self::Column,
         entry: &'a AuditLogEntry,
-        batch: &'a Self::Batch,
+        row: Option<&'a Self::Row>,
     ) -> CsvCell<'a>;
 }
 
@@ -152,6 +159,7 @@ pub struct NoProductColumns;
 impl AuditCsvProductColumns for NoProductColumns {
     type Column = std::convert::Infallible;
     type Batch = ();
+    type Row = ();
     type Error = std::convert::Infallible;
 
     fn load_batch(
@@ -161,11 +169,15 @@ impl AuditCsvProductColumns for NoProductColumns {
         std::future::ready(Ok(()))
     }
 
+    fn lookup<'a>(&self, (): &'a (), _entry: &AuditLogEntry) -> Option<&'a ()> {
+        None
+    }
+
     fn cell<'a>(
         &'a self,
         column: Self::Column,
         _entry: &'a AuditLogEntry,
-        (): &'a (),
+        _row: Option<&'a ()>,
     ) -> CsvCell<'a> {
         match column {}
     }
@@ -339,11 +351,12 @@ impl<P: AuditCsvProductColumns> AuditCsvExport<P> {
             .map_err(AuditCsvExportError::Product)?;
         let mut out = Vec::new();
         for entry in &page {
+            let row = self.product.lookup(&batch, entry);
             write_record(
                 &mut out,
                 self.layout.columns.iter().map(|(_, column)| match column {
                     AuditCsvColumn::Forge(column) => column.cell(entry),
-                    AuditCsvColumn::Product(column) => self.product.cell(*column, entry, &batch),
+                    AuditCsvColumn::Product(column) => self.product.cell(*column, entry, row),
                 }),
             );
         }

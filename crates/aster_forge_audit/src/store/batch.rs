@@ -157,20 +157,25 @@ pub(super) fn rows_per_statement(
     NonZeroUsize::new(rows).map_or(NonZeroUsize::MIN, |rows| rows.min(bound))
 }
 
-/// The key of an entry whose own key belongs to another content: the same for every attempt, so
-/// a retry finds the row an unconfirmed attempt stored.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`conflict:` and 64 hex digits always parse; the parse error has nothing to add to the conflict"
-)]
-fn derived_key((key, digest): &Claim) -> Result<IdempotencyKey> {
+/// The stored key an entry whose own key belongs to another content is written under: the same
+/// for every attempt, so a retry finds the row an unconfirmed attempt stored.
+pub(super) fn derived_key_text(key: &str, digest: &[u8; REQUEST_DIGEST_BYTES]) -> String {
     let mut hasher = Sha256Hasher::new();
     hasher
         .update(b"com.astercosm.forge.audit/conflict-key/v1")
         .update_framed(key.as_bytes())
         .update(digest);
+    format!("conflict:{}", hasher.finalize_hex())
+}
+
+/// [`derived_key_text`] as an idempotency key.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`conflict:` and 64 hex digits always parse; the parse error has nothing to add to the conflict"
+)]
+fn derived_key((key, digest): &Claim) -> Result<IdempotencyKey> {
     // `conflict:` and 64 hex digits are a valid key.
-    IdempotencyKey::parse(&format!("conflict:{}", hasher.finalize_hex()))
+    IdempotencyKey::parse(&derived_key_text(key, digest))
         .map_err(|_| AuditLogStoreError::IdempotencyConflict)
 }
 

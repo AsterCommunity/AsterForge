@@ -38,6 +38,13 @@ impl TaskStatus {
     pub const fn is_active(self) -> bool {
         matches!(self.disposition(), Disposition::Active)
     }
+
+    /// Returns whether a task in this state has finished and can no longer run: `Succeeded`,
+    /// `Failed` or `Canceled`.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed | Self::Canceled)
+    }
 }
 
 /// What `TaskQueue::ensure` (feature `store`) did. Each variant carries the task it was decided

@@ -51,6 +51,7 @@ mod finish;
 mod import;
 mod purge;
 mod quarantine;
+mod queue_api;
 mod queue_handle;
 #[cfg(feature = "database-container-tests")]
 mod races;
@@ -159,7 +160,7 @@ impl IntoTasks for Vec<super::claim::Claimed> {
 
 /// The filter naming every task (a purge's: every finished one).
 const EVERY_TASK: &query::TaskListFilter<'static> = &query::TaskListFilter {
-    kind: None,
+    kind: crate::queue::handle::TaskKindFilter::Any,
     subject: None,
     statuses: &[],
 };
@@ -351,6 +352,7 @@ async fn contract(backend: Backend) {
     walk::contract(backend).await;
     quarantine::contract(backend).await;
     queue_handle::contract(backend).await;
+    queue_api::contract(backend).await;
     consumers::contract(backend).await;
     upkeep::contract(backend).await;
 }

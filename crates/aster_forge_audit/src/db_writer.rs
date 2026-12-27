@@ -197,13 +197,61 @@ pub struct AuditWriterSnapshot {
     /// full or not running.
     pub writer: BufferedWriterSnapshot<AuditLogStoreError>,
     /// Records refused with [`AuditRecordError::Invalid`].
-    pub refused_invalid: u64,
+    refused_invalid: u64,
     /// Records refused with [`AuditRecordError::Clock`].
-    pub refused_clock: u64,
+    refused_clock: u64,
     /// Records whose free text was changed to fit ([`crate::AuditLogTruncation`]).
     pub truncated: u64,
     /// Records stored under a key of their own, because theirs belongs to a different entry.
     pub key_conflicts: u64,
+}
+
+impl AuditWriterSnapshot {
+    /// Every record refused at admission, by reason, including the buffered writer's `Full` and
+    /// `NotRunning` counters (the `refused` field of [`Self::writer`]): the one place a health
+    /// check reads them from.
+    #[must_use]
+    pub const fn refusals(&self) -> AuditWriterRefusals {
+        AuditWriterRefusals {
+            full: self.writer.refused.full,
+            not_running: self.writer.refused.not_running,
+            invalid: self.refused_invalid,
+            clock: self.refused_clock,
+        }
+    }
+}
+
+/// Records refused at admission by an [`AuditWriter`], by reason.
+///
+/// [`AuditWriterSnapshot::refusals`] returns the cumulative counts and
+/// [`AuditWriterDelta::refused`] the change since a [`AuditWriterCheckpoint`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AuditWriterRefusals {
+    /// Records refused with [`AuditRecordError::Full`].
+    pub full: u64,
+    /// Records refused with [`AuditRecordError::NotRunning`].
+    pub not_running: u64,
+    /// Records refused with [`AuditRecordError::Invalid`].
+    pub invalid: u64,
+    /// Records refused with [`AuditRecordError::Clock`].
+    pub clock: u64,
+}
+
+impl AuditWriterRefusals {
+    /// Whether any record was refused.
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.full > 0 || self.not_running > 0 || self.invalid > 0 || self.clock > 0
+    }
+
+    /// The total number of refused records, saturating.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.full
+            .saturating_add(self.not_running)
+            .saturating_add(self.invalid)
+            .saturating_add(self.clock)
+    }
 }
 
 /// What the writer counts itself.
@@ -579,10 +627,9 @@ impl AuditWriter {
     pub fn checkpoint(&self) -> AuditWriterCheckpoint {
         AuditWriterCheckpoint::new(self.counters.id, &self.snapshot())
     }
-    /// Reads what changed since `checkpoint`: the growth (saturating) of each of these
-    /// [`Self::snapshot`] counters — `writer.refused.full`, `writer.refused.not_running`,
-    /// `refused_invalid`, `refused_clock`, `truncated` and `key_conflicts` — with the writer's
-    /// current state and lane failures ([`AuditWriterDelta`]). Each event is counted in exactly
+    /// Reads what changed since `checkpoint`: the growth (saturating) of each refusal counter
+    /// ([`AuditWriterSnapshot::refusals`]) and of `truncated` and `key_conflicts`, with the
+    /// writer's current state and lane failures ([`AuditWriterDelta`]). Each event is counted in exactly
     /// one delta: `checkpoint` advances to this read, so consecutive deltas add up to the
     /// cumulative change without the consumer diffing snapshots itself (#914).
     ///

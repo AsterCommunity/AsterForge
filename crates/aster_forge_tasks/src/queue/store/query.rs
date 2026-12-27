@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use aster_forge_api::PageLimit;
+use aster_forge_db::bind_limit;
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::retention;
-use aster_forge_db::transaction::{with_read_snapshot, with_transaction};
+use aster_forge_db::transaction::{InTransaction, with_read_snapshot, with_transaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _, QueryFilter as _,
-    QueryOrder as _, QuerySelect as _,
+    ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
+    QueryFilter as _, QueryOrder as _, QuerySelect as _,
 };
 
 use super::apply::{Applied, write_transition};
@@ -19,6 +20,7 @@ use super::quarantine::recheck;
 use super::row::{ReadRow, StoredTask, UndecodableTask, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
+use crate::queue::handle::TaskKindFilter;
 use crate::{TaskEvent, TaskStatus};
 
 /// The ceiling on one [`TaskStore::list`] page: an overflow guard, not a page size. A product
@@ -43,8 +45,8 @@ pub(crate) struct TaskListing {
 /// Which tasks a listing returns or a purge deletes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TaskListFilter<'a> {
-    /// Only this kind.
-    pub(crate) kind: Option<&'a str>,
+    /// Only this kind, or none.
+    pub(crate) kind: TaskKindFilter,
     /// Only this subject.
     pub(crate) subject: Option<&'a str>,
     /// Only these statuses (all when empty).
@@ -54,19 +56,29 @@ pub(crate) struct TaskListFilter<'a> {
 impl TaskListFilter<'_> {
     /// The tasks of `namespace` a listing and a count take: this filter's kind and subject, and
     /// its statuses when it names any (every status otherwise, a row whose status does not
-    /// decode included).
-    fn select(&self, namespace: &ReverseDns) -> sea_orm::Select<Entity> {
+    /// decode included). `None` when the kind filter matches nothing.
+    fn select(&self, namespace: &ReverseDns) -> Option<sea_orm::Select<Entity>> {
+        if self.kind == TaskKindFilter::Nothing {
+            return None;
+        }
         let statuses = (!self.statuses.is_empty()).then_some(self.statuses);
-        Entity::find().filter(self.condition(namespace, statuses))
+        Some(Entity::find().filter(self.condition(namespace, statuses)))
     }
 
     /// The tasks of `namespace` with this filter's kind and subject and, when `statuses` is set,
     /// one of them (none when it is empty). Without it, a row whose status does not decode
-    /// matches too.
+    /// matches too. A `Nothing` kind leaves an unsatisfiable condition.
     fn condition(&self, namespace: &ReverseDns, statuses: Option<&[TaskStatus]>) -> Condition {
         let mut condition = Condition::all().add(Column::Namespace.eq(namespace.as_str()));
-        if let Some(kind) = self.kind {
-            condition = condition.add(Column::Kind.eq(kind));
+        match self.kind {
+            TaskKindFilter::Any => {}
+            TaskKindFilter::Only(kind) => {
+                condition = condition.add(Column::Kind.eq(kind.as_str()));
+            }
+            TaskKindFilter::Nothing => {
+                // The primary key is never NULL: no row satisfies this.
+                condition = condition.add(Column::Id.is_null());
+            }
         }
         if let Some(subject) = self.subject {
             condition = condition.add(Column::Subject.eq(subject));
@@ -77,6 +89,22 @@ impl TaskListFilter<'_> {
             }
             None => condition,
         }
+    }
+
+    /// The statuses a purge deletes: every finished status when the filter names none, else the
+    /// statuses it names, which must all be finished; the first live one is refused.
+    fn finished_statuses(&self) -> Result<Vec<TaskStatus>> {
+        if self.statuses.is_empty() {
+            return Ok(FINISHED.to_vec());
+        }
+        let mut statuses = Vec::with_capacity(self.statuses.len());
+        for &status in self.statuses {
+            if !FINISHED.contains(&status) {
+                return Err(TaskStoreError::NonFinishedPurgeStatus { status });
+            }
+            statuses.push(status);
+        }
+        Ok(statuses)
     }
 }
 
@@ -95,15 +123,72 @@ impl TaskStore {
     /// [`TaskStoreError::CorruptRow`] for a row that does not decode (also one the driver cannot
     /// read), and [`TaskStoreError::Database`].
     pub(crate) async fn find(&self, namespace: &ReverseDns, id: i64) -> Result<Option<StoredTask>> {
-        Entity::find_by_id(id)
-            .filter(Column::Namespace.eq(namespace.as_str()))
-            .into_model::<ReadRow>()
-            .one(&self.db)
-            .await
-            .map_err(database)?
-            .map(ReadRow::decode)
-            .transpose()
-            .map_err(TaskStoreError::from)
+        find_on(&self.db, namespace, id).await
+    }
+
+    /// [`Self::find`] on `txn`, the caller's transaction, instead of the store's pool.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::CorruptRow`] for a row that does not decode, and
+    /// [`TaskStoreError::Database`].
+    pub(crate) async fn find_in(
+        &self,
+        txn: &impl InTransaction,
+        namespace: &ReverseDns,
+        id: i64,
+    ) -> Result<Option<StoredTask>> {
+        find_on(txn, namespace, id).await
+    }
+
+    /// Whether any task of `namespace` matches `filter` and, when `ids` is not empty, is one of
+    /// `ids`, read on `txn`. Selects only the id (`LIMIT 1`): a row that does not decode still
+    /// matches. `ids` is split into chunks that fit the backend's bind-parameter limit.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`].
+    pub(crate) async fn matches_in(
+        &self,
+        txn: &impl InTransaction,
+        namespace: &ReverseDns,
+        filter: &TaskListFilter<'_>,
+        ids: &[i64],
+    ) -> Result<bool> {
+        if filter.kind == TaskKindFilter::Nothing {
+            return Ok(false);
+        }
+        let exists = |condition: Condition| async move {
+            Ok::<_, TaskStoreError>(
+                Entity::find()
+                    .select_only()
+                    .column(Column::Id)
+                    .filter(condition)
+                    .limit(1)
+                    .into_tuple::<i64>()
+                    .one(txn)
+                    .await
+                    .map_err(database)?
+                    .is_some(),
+            )
+        };
+        let statuses = (!filter.statuses.is_empty()).then_some(filter.statuses);
+        if ids.is_empty() {
+            return exists(filter.condition(namespace, statuses)).await;
+        }
+        let chunk = id_chunk_capacity(
+            bind_limit::max_bind_parameters(txn.get_database_backend()),
+            filter,
+        );
+        for part in ids.chunks(chunk) {
+            let condition = filter
+                .condition(namespace, statuses)
+                .add(Column::Id.is_in(part.iter().copied()));
+            if exists(condition).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Up to `limit` tasks (at most [`TASK_LIST_LIMIT_CEILING`]) of `namespace` matching
@@ -124,7 +209,14 @@ impl TaskStore {
         limit: PageLimit,
     ) -> Result<TaskListing> {
         let limit = limit.at_most(TASK_LIST_LIMIT_CEILING);
-        let mut query = filter.select(namespace);
+        let Some(mut query) = filter.select(namespace) else {
+            return Ok(TaskListing {
+                entries: Vec::new(),
+                total: 0,
+                limit,
+                next_before: None,
+            });
+        };
         let counted = query.clone();
         if let Some(before) = before {
             query = query.filter(Column::Id.lt(before));
@@ -161,11 +253,10 @@ impl TaskStore {
         namespace: &ReverseDns,
         filter: &TaskListFilter<'_>,
     ) -> Result<u64> {
-        filter
-            .select(namespace)
-            .count(&self.db)
-            .await
-            .map_err(database)
+        let Some(select) = filter.select(namespace) else {
+            return Ok(0);
+        };
+        select.count(&self.db).await.map_err(database)
     }
 
     /// Deletes up to `limit` tasks of `namespace` matching `filter` (its statuses narrowed to the
@@ -200,6 +291,7 @@ impl TaskStore {
         retention: Duration,
         limit: u64,
     ) -> Result<u64> {
+        let statuses = filter.finished_statuses()?;
         let now = self
             .clock
             .now_unlocked(WaitBound::RowLocksOf(
@@ -209,14 +301,50 @@ impl TaskStore {
         let Some(finished_before) = retention::cutoff(now, retention) else {
             return Ok(0);
         };
-        let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
-            FINISHED.to_vec()
-        } else {
-            FINISHED
-                .into_iter()
-                .filter(|status| filter.statuses.contains(status))
-                .collect()
-        };
+        self.purge_finished_until(namespace, filter, &statuses, finished_before, now, limit)
+            .await
+    }
+
+    /// Deletes up to `limit` tasks of `namespace` matching `filter` that finished before the
+    /// caller's `finished_before` instant, oldest first. The store's clock is read once for the
+    /// lifecycle's `now`; the cutoff is the caller's.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::NonFinishedPurgeStatus`] for a filter naming a live status,
+    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`].
+    pub(crate) async fn purge_finished_before(
+        &self,
+        namespace: &ReverseDns,
+        filter: &TaskListFilter<'_>,
+        finished_before: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<u64> {
+        let statuses = filter.finished_statuses()?;
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::RowLocksOf(
+                "another task write transaction, at BEGIN on SQLite",
+            ))
+            .map_err(TaskStoreError::Clock)?;
+        self.purge_finished_until(namespace, filter, &statuses, finished_before, now, limit)
+            .await
+    }
+
+    /// The batches of both purges: `finished_before` is the cutoff and `now` the store reading
+    /// the lifecycle sees.
+    async fn purge_finished_until(
+        &self,
+        namespace: &ReverseDns,
+        filter: &TaskListFilter<'_>,
+        statuses: &[TaskStatus],
+        finished_before: DateTime<Utc>,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<u64> {
+        if filter.kind == TaskKindFilter::Nothing || statuses.is_empty() {
+            return Ok(0);
+        }
         let mut purged: u64 = 0;
         while purged < limit {
             let batch = limit
@@ -225,7 +353,7 @@ impl TaskStore {
             let (deleted, quarantined) = with_transaction(&self.db, async |txn| {
                 let mut candidates = Candidates::new(
                     filter
-                        .condition(namespace, Some(&statuses))
+                        .condition(namespace, Some(statuses))
                         .add(Column::FinishedAt.lt(finished_before)),
                     Column::FinishedAt,
                     now,
@@ -322,5 +450,65 @@ impl TaskStore {
             .map_err(database)?;
         self.record_quarantined(namespace, quarantined);
         Ok(())
+    }
+}
+
+/// The task `id` of `namespace`, read on `conn`: the store's pool or the caller's transaction.
+async fn find_on(
+    conn: &impl ConnectionTrait,
+    namespace: &ReverseDns,
+    id: i64,
+) -> Result<Option<StoredTask>> {
+    Entity::find_by_id(id)
+        .filter(Column::Namespace.eq(namespace.as_str()))
+        .into_model::<ReadRow>()
+        .one(conn)
+        .await
+        .map_err(database)?
+        .map(ReadRow::decode)
+        .transpose()
+        .map_err(TaskStoreError::from)
+}
+
+/// How many ids of a `matches_in` chunk fit one statement beside the filter's own binds: the
+/// namespace, the kind when one is named, the subject when set and each named status take a
+/// parameter too.
+fn id_chunk_capacity(max_bind: usize, filter: &TaskListFilter<'_>) -> usize {
+    let kind = match filter.kind {
+        TaskKindFilter::Any => 0,
+        TaskKindFilter::Only(_) | TaskKindFilter::Nothing => 1,
+    };
+    let fixed = 1_usize
+        .saturating_add(kind)
+        .saturating_add(usize::from(filter.subject.is_some()))
+        .saturating_add(filter.statuses.len());
+    max_bind.saturating_sub(fixed).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::id_chunk_capacity;
+    use super::{TaskKindFilter, TaskListFilter};
+    use crate::TaskStatus;
+    use crate::queue::kind::TaskKindName;
+
+    /// A chunk leaves a bind parameter for every fixed part of the query, so the chunk plus the
+    /// filter never exceeds the backend limit; it is at least one even when the filter alone
+    /// does not fit.
+    #[test]
+    fn id_chunks_leave_room_for_the_filter_binds() {
+        let empty = TaskListFilter::default();
+        assert_eq!(id_chunk_capacity(10, &empty), 9, "namespace takes one");
+        let full = TaskListFilter {
+            kind: TaskKindFilter::Only(TaskKindName::new("render")),
+            subject: Some("user:1"),
+            statuses: &[TaskStatus::Pending, TaskStatus::Failed],
+        };
+        assert_eq!(
+            id_chunk_capacity(10, &full),
+            5,
+            "namespace, kind, subject, two statuses"
+        );
+        assert_eq!(id_chunk_capacity(2, &full), 1, "never zero");
     }
 }

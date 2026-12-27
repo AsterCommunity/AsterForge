@@ -29,6 +29,17 @@ impl<T> NullablePatch<T> {
     pub fn is_present(&self) -> bool {
         !matches!(self, Self::Absent)
     }
+
+    /// The PATCH field as the two-level `Option` a repository update takes: `None` when the
+    /// request omitted the field (keep), `Some(None)` when it supplied `null` (clear), and
+    /// `Some(Some(value))` when it supplied a replacement.
+    pub fn into_option(self) -> Option<Option<T>> {
+        match self {
+            Self::Absent => None,
+            Self::Null => Some(None),
+            Self::Value(value) => Some(Some(value)),
+        }
+    }
 }
 
 impl<T> From<Option<T>> for NullablePatch<T> {
@@ -79,6 +90,13 @@ mod tests {
         title: NullablePatch<String>,
         #[serde(default)]
         description: NullablePatch<String>,
+    }
+
+    #[test]
+    fn into_option_maps_the_three_patch_states() {
+        assert_eq!(NullablePatch::<u8>::Absent.into_option(), None);
+        assert_eq!(NullablePatch::<u8>::Null.into_option(), Some(None));
+        assert_eq!(NullablePatch::Value(7_u8).into_option(), Some(Some(7)));
     }
 
     #[test]

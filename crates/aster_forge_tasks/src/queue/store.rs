@@ -122,6 +122,13 @@ pub enum TaskStoreError {
     /// times (the Unix epoch), so it is due at once and epoch-dated.
     #[error("a task row was written, then setting its times failed")]
     AfterInsert(#[source] StampError),
+    /// A purge filter named a status that is not finished: only `Succeeded`, `Failed` and
+    /// `Canceled` tasks are purged. Nothing was deleted.
+    #[error("the task purge filter names a non-finished status")]
+    NonFinishedPurgeStatus {
+        /// The refused status.
+        status: crate::TaskStatus,
+    },
     /// A stored task holds a value no Forge version writes (written outside the store): in
     /// `column`, or one the driver cannot read into its column's type (`None`: an `int` past
     /// `i32::MAX` in `SQLite`, a time it cannot parse, `PostgreSQL`'s `infinity`). Nothing is
@@ -161,6 +168,7 @@ impl TaskStoreError {
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::InvalidEntry { .. } => "invalid_entry",
+            Self::NonFinishedPurgeStatus { .. } => "non_finished_purge_status",
             Self::Clock(_) => "clock",
             Self::AfterInsert(_) => "after_insert",
             Self::CorruptRow { .. } => "corrupt_row",

@@ -6,7 +6,7 @@
 
 use aster_forge_utils::json::JsonCodecError;
 
-use crate::{ValidatableConfig, system::ConfigValueType};
+use crate::{ValidatableConfig, system::ConfigReadError, system::ConfigValueType};
 
 /// Result type returned by configuration-core operations.
 pub type Result<T> = std::result::Result<T, ConfigCoreError>;
@@ -210,7 +210,8 @@ impl ConfigCoreError {
     }
 
     /// The value of `key` broke `problem`.
-    pub(crate) fn invalid_value_of(key: &str, problem: ConfigValueProblem) -> Self {
+    #[must_use]
+    pub fn invalid_value_of(key: &str, problem: ConfigValueProblem) -> Self {
         Self::InvalidValue {
             key: key.to_owned(),
             problem,
@@ -218,8 +219,10 @@ impl ConfigCoreError {
     }
 
     /// Names `key` in a storage-type refusal ([`Self::InvalidStorageValue`] becomes
-    /// [`Self::InvalidValue`]); any other error is returned unchanged.
-    pub(crate) fn for_key(self, key: &str) -> Self {
+    /// [`Self::InvalidValue`]); any other error is returned unchanged. A product's write check
+    /// or value conversion that knows the key attaches it this way.
+    #[must_use = "returns the error with its key attached"]
+    pub fn for_key(self, key: &str) -> Self {
         match self {
             Self::InvalidStorageValue { problem, .. } => Self::invalid_value_of(key, problem),
             other @ (Self::InvalidValue { .. }
@@ -265,6 +268,19 @@ impl ConfigCoreError {
     /// A product's store or reload callback failed with its own error.
     pub fn store(source: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::Store(Box::new(source))
+    }
+}
+
+/// A stored setting its typed key refused ([`ConfigReadError`]) is an
+/// [`ConfigCoreError::InvalidTypedValue`] for that key, with the type's parse error as the
+/// source: a write check or validator that reads a sibling setting uses `?` and keeps the key.
+impl From<ConfigReadError> for ConfigCoreError {
+    fn from(error: ConfigReadError) -> Self {
+        let key = error.key().to_owned();
+        Self::InvalidTypedValue {
+            key,
+            source: error.into_source(),
+        }
     }
 }
 
@@ -477,3 +493,65 @@ macro_rules! impl_noop_validation {
 impl_noop_validation!(
     String, bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, f32, f64
 );
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfigCoreError, ConfigReadError, ConfigValueProblem, ConfigValueType};
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("must be positive")]
+    struct NotPositive;
+
+    /// The keyed constructors are public so a product's write check or value conversion keeps
+    /// the key it knows, and a stored setting that fails to parse converts to
+    /// `InvalidTypedValue` with that key and the type's parse error as the source.
+    #[test]
+    fn public_keyed_constructors_and_read_error_conversion_keep_the_key() {
+        let invalid =
+            ConfigCoreError::invalid_value_of("limits.burst", ConfigValueProblem::NotFiniteNumber);
+        assert!(matches!(
+            &invalid,
+            ConfigCoreError::InvalidValue { key, problem: ConfigValueProblem::NotFiniteNumber }
+                if key == "limits.burst"
+        ));
+        assert_eq!(
+            invalid.to_string(),
+            "config limits.burst must be a finite number"
+        );
+
+        let storage = ConfigCoreError::InvalidStorageValue {
+            value_type: ConfigValueType::String,
+            problem: ConfigValueProblem::ArrayNotSupported,
+        };
+        let keyed = storage.for_key("limits.burst");
+        assert!(matches!(
+            &keyed,
+            ConfigCoreError::InvalidValue { key, problem: ConfigValueProblem::ArrayNotSupported }
+                if key == "limits.burst"
+        ));
+        assert_eq!(
+            keyed.to_string(),
+            "config limits.burst must not be an array"
+        );
+
+        let rejected = ConfigCoreError::rejected_value("limits.burst", NotPositive);
+        let unchanged = rejected.for_key("other.key");
+        assert!(matches!(
+            &unchanged,
+            ConfigCoreError::RejectedValue { key, .. } if key == "limits.burst"
+        ));
+
+        let parsed = ConfigReadError::refused("limits.burst", NotPositive);
+        let converted: ConfigCoreError = parsed.into();
+        assert!(matches!(
+            &converted,
+            ConfigCoreError::InvalidTypedValue { key, .. } if key == "limits.burst"
+        ));
+        assert_eq!(
+            converted.to_string(),
+            "config limits.burst is not a valid value of its setting type"
+        );
+        let source = std::error::Error::source(&converted).expect("the parse error is the source");
+        assert_eq!(source.to_string(), "must be positive");
+    }
+}

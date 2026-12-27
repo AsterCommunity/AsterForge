@@ -7,9 +7,13 @@
 //! pagination, never `OFFSET`), so each page costs one bounded query however deep it is.
 
 use aster_forge_api::SortOrder;
-use aster_forge_db::sort::{order_by_column, order_by_column_with_id};
+use aster_forge_db::sort::{
+    NullPlacement, after_id, after_optional_value, after_value, order_by_column,
+    order_by_column_with_id, order_by_column_with_nulls,
+};
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, Select};
+use sea_orm::{Condition, EntityTrait, QueryFilter, Select};
+use serde::{Deserialize, Serialize};
 
 use super::AuditLogEntry;
 use super::entity::{Column, Entity};
@@ -54,7 +58,11 @@ impl Default for AuditLogOrder {
 
 /// A row's value of one [`AuditLogSortKey`]: where the row sorts before its id breaks the tie.
 /// The variant names the key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The serde shape is `{"key": "<variant in snake_case>", "value": <the value>}`, with `value`
+/// absent for [`Self::Id`]: the wire form of an [`AuditLogCursor`]'s `value`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "key", content = "value", rename_all = "snake_case")]
 pub enum AuditLogSortValue {
     /// [`AuditLogSortKey::Id`]: the id alone orders the rows, so there is no other value.
     Id,
@@ -108,10 +116,13 @@ impl AuditLogSortValue {
 /// direction. A cursor is valid only for the order it was made in;
 /// [`AuditLogStore::find_with_filters_cursor`](super::AuditLogStore::find_with_filters_cursor)
 /// refuses it under another one. The store returns the next page's cursor
-/// (the page's `next_cursor`); a product that sends it to
-/// a client encodes the three fields and builds the cursor from them again when the client sends
-/// it back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (the page's `next_cursor`); a product that sends it to a client serializes the cursor with
+/// serde (`{"direction": ..., "value": ..., "id": ...}`) and deserializes it back.
+///
+/// Deserialization checks structure only, like every cursor: an unknown key, a missing field
+/// or a value a backend cannot store fails here, and the order check is the store's
+/// ([`AuditLogQueryError::CursorOrderMismatch`](super::AuditLogQueryError::CursorOrderMismatch)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditLogCursor {
     /// The direction of the order the cursor belongs to.
     pub direction: SortOrder,
@@ -157,7 +168,7 @@ pub(crate) fn keyset(
 }
 
 /// `query` in `order`: the key (nullable keys `NULL` last), then `id`, in one direction.
-fn ordered(mut query: Select<Entity>, order: AuditLogOrder) -> Select<Entity> {
+fn ordered(query: Select<Entity>, order: AuditLogOrder) -> Select<Entity> {
     let column = match order.key {
         AuditLogSortKey::Id => return order_by_column(query, Column::Id, order.direction),
         AuditLogSortKey::CreatedAt => Column::CreatedAt,
@@ -165,12 +176,22 @@ fn ordered(mut query: Select<Entity>, order: AuditLogOrder) -> Select<Entity> {
         AuditLogSortKey::Action => Column::Action,
         AuditLogSortKey::EntityType => Column::EntityType,
         AuditLogSortKey::EntityName => {
-            query = query.order_by_asc(Column::EntityName.is_null());
-            Column::EntityName
+            return order_by_column_with_nulls(
+                query,
+                Column::EntityName,
+                order.direction,
+                NullPlacement::Last,
+                Column::Id,
+            );
         }
         AuditLogSortKey::IpAddress => {
-            query = query.order_by_asc(Column::IpAddress.is_null());
-            Column::IpAddress
+            return order_by_column_with_nulls(
+                query,
+                Column::IpAddress,
+                order.direction,
+                NullPlacement::Last,
+                Column::Id,
+            );
         }
     };
     order_by_column_with_id(query, column, order.direction, Column::Id)
@@ -180,64 +201,120 @@ fn ordered(mut query: Select<Entity>, order: AuditLogOrder) -> Select<Entity> {
 fn after(cursor: &AuditLogCursor) -> Condition {
     let (direction, id) = (cursor.direction, cursor.id);
     match &cursor.value {
-        AuditLogSortValue::Id => id_after(id, direction),
+        AuditLogSortValue::Id => after_id(Column::Id, id, direction),
         AuditLogSortValue::CreatedAt(value) => {
-            value_after(Column::CreatedAt, *value, id, direction)
+            after_value(Column::CreatedAt, Column::Id, *value, id, direction)
         }
-        AuditLogSortValue::UserId(value) => value_after(Column::UserId, *value, id, direction),
+        AuditLogSortValue::UserId(value) => {
+            after_value(Column::UserId, Column::Id, *value, id, direction)
+        }
         AuditLogSortValue::Action(value) => {
-            value_after(Column::Action, value.as_str(), id, direction)
+            after_value(Column::Action, Column::Id, value.as_str(), id, direction)
         }
-        AuditLogSortValue::EntityType(value) => {
-            value_after(Column::EntityType, value.as_str(), id, direction)
-        }
-        AuditLogSortValue::EntityName(value) => {
-            nullable_after(Column::EntityName, value.as_deref(), id, direction)
-        }
-        AuditLogSortValue::IpAddress(value) => {
-            nullable_after(Column::IpAddress, value.as_deref(), id, direction)
-        }
+        AuditLogSortValue::EntityType(value) => after_value(
+            Column::EntityType,
+            Column::Id,
+            value.as_str(),
+            id,
+            direction,
+        ),
+        AuditLogSortValue::EntityName(value) => after_optional_value(
+            Column::EntityName,
+            Column::Id,
+            value.as_deref(),
+            id,
+            direction,
+            NullPlacement::Last,
+        ),
+        AuditLogSortValue::IpAddress(value) => after_optional_value(
+            Column::IpAddress,
+            Column::Id,
+            value.as_deref(),
+            id,
+            direction,
+            NullPlacement::Last,
+        ),
     }
 }
 
-fn id_after(id: i64, direction: SortOrder) -> Condition {
-    Condition::all().add(match direction {
-        SortOrder::Asc => Column::Id.gt(id),
-        SortOrder::Desc => Column::Id.lt(id),
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::{AuditLogCursor, AuditLogOrder, AuditLogSortKey, AuditLogSortValue};
+    use aster_forge_api::SortOrder;
+    use chrono::{DateTime, Utc};
 
-/// After `(value, id)` on a non-null key.
-fn value_after<V>(column: Column, value: V, id: i64, direction: SortOrder) -> Condition
-where
-    V: Clone + Into<sea_orm::Value>,
-{
-    let beyond = match direction {
-        SortOrder::Asc => column.gt(value.clone()),
-        SortOrder::Desc => column.lt(value.clone()),
-    };
-    Condition::any().add(beyond).add(
-        Condition::all()
-            .add(column.eq(value))
-            .add(id_after(id, direction)),
-    )
-}
+    fn cursor(direction: SortOrder, value: AuditLogSortValue, id: i64) -> AuditLogCursor {
+        AuditLogCursor {
+            direction,
+            value,
+            id,
+        }
+    }
 
-/// After `(value, id)` on a nullable key whose `NULL`s come last.
-fn nullable_after(column: Column, value: Option<&str>, id: i64, direction: SortOrder) -> Condition {
-    let Some(value) = value else {
-        // Among the trailing NULLs: only the later ids remain.
-        return Condition::all()
-            .add(column.is_null())
-            .add(id_after(id, direction));
-    };
-    let beyond = match direction {
-        SortOrder::Asc => column.gt(value),
-        SortOrder::Desc => column.lt(value),
-    };
-    Condition::any().add(column.is_null()).add(beyond).add(
-        Condition::all()
-            .add(column.eq(value))
-            .add(id_after(id, direction)),
-    )
+    /// The wire shape is a contract: the three fields, `value` tagged by its key in `snake_case`,
+    /// `created_at` as RFC 3339 UTC. Deserializing restores the cursor and its order.
+    #[test]
+    fn cursor_serializes_to_a_stable_wire_shape_and_round_trips() {
+        let created_at = DateTime::<Utc>::from_timestamp(1_787_227_200, 0).expect("time");
+        assert_eq!(
+            serde_json::to_string(&cursor(
+                SortOrder::Desc,
+                AuditLogSortValue::CreatedAt(created_at),
+                7,
+            ))
+            .unwrap(),
+            r#"{"direction":"desc","value":{"key":"created_at","value":"2026-08-20T12:00:00Z"},"id":7}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&cursor(SortOrder::Asc, AuditLogSortValue::Id, 1)).unwrap(),
+            r#"{"direction":"asc","value":{"key":"id"},"id":1}"#
+        );
+
+        let cursors = [
+            cursor(SortOrder::Asc, AuditLogSortValue::Id, 1),
+            cursor(SortOrder::Desc, AuditLogSortValue::CreatedAt(created_at), 2),
+            cursor(SortOrder::Asc, AuditLogSortValue::UserId(0), 3),
+            cursor(
+                SortOrder::Asc,
+                AuditLogSortValue::Action("user.login".to_owned()),
+                4,
+            ),
+            cursor(
+                SortOrder::Desc,
+                AuditLogSortValue::EntityType("file".to_owned()),
+                5,
+            ),
+            cursor(
+                SortOrder::Asc,
+                AuditLogSortValue::EntityName(Some("名字".to_owned())),
+                6,
+            ),
+            cursor(SortOrder::Desc, AuditLogSortValue::EntityName(None), 7),
+            cursor(
+                SortOrder::Asc,
+                AuditLogSortValue::IpAddress(Some("127.0.0.1".to_owned())),
+                8,
+            ),
+            cursor(SortOrder::Desc, AuditLogSortValue::IpAddress(None), 9),
+        ];
+        for expected in cursors {
+            let wire = serde_json::to_string(&expected).unwrap();
+            let decoded: AuditLogCursor = serde_json::from_str(&wire).unwrap();
+            assert_eq!(decoded, expected, "{wire}");
+            assert_eq!(
+                decoded.order(),
+                AuditLogOrder {
+                    key: expected.value.key(),
+                    direction: expected.direction,
+                }
+            );
+        }
+        assert_eq!(AuditLogSortValue::UserId(0).key(), AuditLogSortKey::UserId);
+        assert!(
+            serde_json::from_str::<AuditLogCursor>(
+                r#"{"direction":"asc","value":{"key":"unknown"}}"#
+            )
+            .is_err()
+        );
+    }
 }

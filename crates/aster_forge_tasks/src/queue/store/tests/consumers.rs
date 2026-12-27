@@ -655,7 +655,7 @@ async fn run_due_runs_every_due_task(backend: Backend) {
     let done = enqueue(&tasks, &queue, Script::Return(2)).await;
     let retried = enqueue(&tasks, &queue, Script::Fail).await;
     tasks.at(at(1));
-    let ran = queue
+    let stats = queue
         .consumers(run_config(), Settings(4))
         .lane(WORK)
         .handler(Scripted::<3> {
@@ -664,7 +664,15 @@ async fn run_due_runs_every_due_task(backend: Backend) {
         .run_due()
         .await
         .expect("run due");
-    assert_eq!(ran, 2);
+    assert_eq!(
+        stats,
+        crate::DispatchStats {
+            claimed: 2,
+            succeeded: 1,
+            retried: 1,
+            ..crate::DispatchStats::default()
+        }
+    );
     assert_eq!(tasks.row(done).await.status, "succeeded");
     assert_eq!(tasks.row(retried).await.status, "retry");
     tasks.close().await;

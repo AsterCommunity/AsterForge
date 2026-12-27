@@ -86,6 +86,7 @@ struct CountingPages {
 impl AuditCsvProductColumns for CountingPages {
     type Column = ();
     type Batch = i64;
+    type Row = i64;
     type Error = std::convert::Infallible;
 
     fn load_batch(
@@ -99,8 +100,12 @@ impl AuditCsvProductColumns for CountingPages {
         ))
     }
 
-    fn cell<'a>(&'a self, (): (), _: &'a AuditLogEntry, page: &'a i64) -> CsvCell<'a> {
-        CsvCell::Integer(*page)
+    fn lookup<'a>(&self, page: &'a i64, _entry: &AuditLogEntry) -> Option<&'a i64> {
+        Some(page)
+    }
+
+    fn cell<'a>(&'a self, (): (), _: &'a AuditLogEntry, page: Option<&'a i64>) -> CsvCell<'a> {
+        page.map_or(CsvCell::Empty, |page| CsvCell::Integer(*page))
     }
 }
 
@@ -490,6 +495,7 @@ struct Actors {
 impl AuditCsvProductColumns for Actors {
     type Column = ProductColumn;
     type Batch = HashMap<i64, String>;
+    type Row = String;
     type Error = LookupFailed;
 
     fn load_batch(
@@ -512,16 +518,22 @@ impl AuditCsvProductColumns for Actors {
         std::future::ready(result)
     }
 
+    fn lookup<'a>(
+        &self,
+        names: &'a HashMap<i64, String>,
+        entry: &AuditLogEntry,
+    ) -> Option<&'a String> {
+        names.get(&entry.user_id)
+    }
+
     fn cell<'a>(
         &'a self,
         column: ProductColumn,
         entry: &'a AuditLogEntry,
-        names: &'a HashMap<i64, String>,
+        row: Option<&'a String>,
     ) -> CsvCell<'a> {
         match column {
-            ProductColumn::ActorName => {
-                CsvCell::from(names.get(&entry.user_id).map(String::as_str))
-            }
+            ProductColumn::ActorName => CsvCell::from(row.map(String::as_str)),
             ProductColumn::Details => CsvCell::from(
                 entry
                     .details
@@ -877,6 +889,7 @@ struct StallsOnce {
 impl AuditCsvProductColumns for StallsOnce {
     type Column = std::convert::Infallible;
     type Batch = ();
+    type Row = ();
     type Error = std::convert::Infallible;
 
     fn load_batch(
@@ -894,11 +907,15 @@ impl AuditCsvProductColumns for StallsOnce {
         }
     }
 
+    fn lookup<'a>(&self, (): &'a (), _entry: &AuditLogEntry) -> Option<&'a ()> {
+        None
+    }
+
     fn cell<'a>(
         &'a self,
         column: Self::Column,
         _entry: &'a AuditLogEntry,
-        (): &'a (),
+        _row: Option<&'a ()>,
     ) -> CsvCell<'a> {
         match column {}
     }

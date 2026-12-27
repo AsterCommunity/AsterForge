@@ -38,7 +38,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `store`：`aster_forge_scheduled_tasks`、`aster_forge_tasks` 和 `aster_forge_task_lanes` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore` 与 `TaskStore`（都是 `ForgeStore`）、`ScheduledTaskStoreError`、`TaskStoreError`、`DOMAIN`，产品面向的任务 API（`TaskQueue`、`TaskHandler`、`TaskContext`、`TaskConsumers` 等，见下文「产品 API」），以及跑在它和 runtime lease 表上的 leased scheduled runtime（`LeasedScheduledRuntimeConfig`），自动启用 `runtime-component` 和 `aster_forge_runtime/store`。只读写表、不跑 migration 的运行时只开这个。
 - `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`；产品 `background_tasks` 表的 `legacy::import_tasks`，#695），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
-- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表；`ScheduledTaskDbStore::record_run(entry, outcome)` 走 store 自己的 ensure、claim、complete 记录一次运行（开始和结束都是 store 的读数，下次一秒后到期），之后 `statuses()` 和 `events()` 读到的和真实运行一样，代替测试里手写的 ensure → claim → complete；任务还没到期或被别人 claim 着时返回 `FencedWrite::Fenced`，什么都不记（#819）；`TaskWakeup::observe()` 返回 `WakeObserver`，产品测试据此断言自己的代码唤醒了消费者；`TaskConsumers::run_due()` 在测试里把到期任务一次跑完。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
+- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表；`ScheduledTaskDbStore::record_run(entry, outcome)` 走 store 自己的 ensure、claim、complete 记录一次运行（开始和结束都是 store 的读数，下次一秒后到期），之后 `statuses()` 和 `events()` 读到的和真实运行一样，代替测试里手写的 ensure → claim → complete；任务还没到期或被别人 claim 着时返回 `FencedWrite::Fenced`，什么都不记（#819）；`TaskWakeup::observe()` 返回 `WakeObserver`，产品测试据此断言自己的代码唤醒了消费者；`TaskConsumers::run_due()` 在测试里把到期任务一次跑完并返回逐次的 `DispatchStats`；`testing` 模块导出 `run_task_consumer`、`TaskConsumerReport` 与 `task_token_temp_dir`，`TaskQueue::context_for_test` 给产品测试构造一个 `TaskContext`。`TaskRuntimeStatus::unstarted()`（及 `Default`）在所有构建里可用。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
 
 ## 模块地图
 
@@ -155,21 +155,26 @@ impl TaskHandler for TexturePreview {
 let tasks = TaskQueue::new(TaskStore::connect(&ready, instance)?, NAMESPACE);
 tasks.enqueue_in(txn, NewTask::<ArchiveCompress>::new(name, payload).dedupe(key).subject(s)).await?; // Enqueued::{Created, Deduplicated}
 tasks.ensure(NewTask::<TexturePreview>::new(name, payload).target(t)).await?;                        // EnsuredTask
+tasks.ensure_in(txn, NewTask::<TexturePreview>::new(name, payload).target(t)).await?;                // 事务内 ensure
 tasks.cancel_in(txn, id).await?;   // CancelOutcome::{Requested, AlreadyRequested, Finished, NotFound}
 tasks.retry_in(txn, id).await?;    // RetryOutcome::{Requeued, NotFailed, NotRetryable, NotFound}
 tasks.find(id).await?;             // Option<TaskView>
+tasks.find_in(txn, id).await?;     // 事务内读
+tasks.matches_in(txn, &filter, &ids).await?; // bool，事务内存在性
 tasks.list(&filter, limit, cursor.as_ref()).await?;     // limit: PageLimit; CursorPage<TaskEntry, IdCursor>
 tasks.count(&filter).await?;                            // u64
-tasks.purge_finished(&filter, retention, limit).await?; // 删除数
+tasks.purge_finished_before(&filter, finished_before, limit).await?; // 删除数
 tasks.wake();
+tasks.wakeup();                    // &TaskWakeup，给自定义 TaskConsumer
 ```
 
-- `*_in` 在产品事务里运行：产品的检查和旁表写入（归属、作用域锁）与任务一起提交或回滚。
+- `*_in` 在产品事务里运行：产品的检查和旁表写入（归属、作用域锁）与任务一起提交或回滚。`ensure_in` 和 `ensure` 做同一个决定（active 保留、failed 报告、其余入队），但不自己开事务也不唤醒，产品提交后调用 `wake()`。`find_in` 和 `matches_in` 在调用方事务里读，`SQLite` 上不会等持有写连接的自己；`matches_in(txn, &filter, ids)` 是一次只取 id 的 `LIMIT 1` 存在性查询（不解码行，所以无法解码的行也算匹配），可选的 id 列表由 Forge 按后端绑定参数上限分块。
 - **唤醒**：`enqueue_in`、`retry_in`、`cancel_in` 不知道产品事务何时提交，产品在提交后调用 `tasks.wake()`：提交后直接调，或者在产品自己的 `TransactionEffects` 里 Committed 或 Unknown 时调（多唤醒一次无害）。`ensure` 自己提交、自己唤醒；Forge 自己提交的转移（重新排队、release）按生命周期的 `TaskNotify` 唤醒。`wake()` 只唤醒本进程的消费者，其他实例在下一次轮询时发现任务；漏掉唤醒最多多出空闲轮询间隔（`PollIntervals::idle_max`）的延迟，不影响正确性。
-- **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，`limit` 是 `aster_forge_api::PageLimit`（超过 1000 时截到 1000，页的 `limit` 报的是截过的值），总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。`count(&filter)` 是同一个筛选、同一个 namespace 的一条 `COUNT(*)`，给概览页的计数（排队几个、运行几个），不用为了总数读一页（#831）。
-- **清理**：`purge_finished` 用同一个 `TaskFilter`（状态与已结束状态取交集，不写状态时就是全部已结束状态），只删除，给运维的清理用；定期清理和隔离行的重查由队列 upkeep（`TaskQueue::upkeep`）负责。
+- **列表**：`TaskFilter { kind, statuses, subject }`，`kind` 是 `TaskKindFilter::{Any, Only(TaskKindName), Nothing}`（`Nothing` 的产品未知 kind 在 list/count/matches_in/purge 里都匹配不到任何任务），id 新到旧，`limit` 是 `aster_forge_api::PageLimit`（超过 1000 时截到 1000，页的 `limit` 报的是截过的值），总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。`count(&filter)` 是同一个筛选、同一个 namespace 的一条 `COUNT(*)`，给概览页的计数（排队几个、运行几个），不用为了总数读一页（#831）。
+- **清理**：`purge_finished_before(&filter, finished_before, limit)` 按调用方给的截止时刻删除结束早于它的任务（严格小于），`filter.statuses` 为空表示全部已结束状态，否则只能含已结束状态，出现未结束状态就返回 `TaskStoreError::NonFinishedPurgeStatus { status }` 且不删任何行；`kind = Nothing` 不删任何行。只删除，给运维的清理用；按保留期定期清理和隔离行的重查由队列 upkeep（`TaskQueue::upkeep`）负责。
 - **取消**：只有一条结束路径。排队中的任务也只是写成 cancel-requested（`Canceling`），由每个队列一个的取消消费者认领后，不跑 handler，直接在写 `Canceled` 的事务里跑 `on_finished_in(TaskEnd::Canceled)`；它不占任何 lane 的配额，暂停或占满的 lane 不会让任务一直停在 `Canceling`。运行中的任务在下一次写入或心跳时停下，同样结束。代价：UI 会短暂显示 cancel requested。部署纪律：从所有实例移除某个 kind 的最后一个 handler 之前，先停止向它入队，并把该 kind 所有未结束的任务（`Pending`、`Canceling` 和运行中的）处理完；或者在移除后禁止再对该 kind 的任务发起取消请求。取消消费者只认当前注册表里的 kind，`purge_finished` 也只删终态行，所以没有实例注册该 kind 后，不仅遗留的 `Canceling` 行不会被认领或清理（管理页一直显示取消中），之后从 `Pending` 转为 `Canceling` 的任务也同样无人认领，只能重新注册 handler 或人工修数据库。
 - **重新放回**：被搁置的任务（结束失败用完 attempt）由运维的 `retry_in` 放回（`TaskEvent::ManualRetry` 读到 `TaskState::set_aside`：清掉标记，attempts 归零，立刻可认领）；没被搁置的排队或取消中任务的 `retry_in` 什么都不改。
+- **视图**：`TaskView` 除 `lifecycle()` 外直接给出 `status()`、`is_terminal()`、`attempt_count()`、`lease_expires_at()`。`find`/`find_in` 遇到无法解码的行返回 `TaskStoreError::CorruptRow`（单个结果没有列表的位置放 `TaskEntry::Undecodable`）。
 
 ### 运行中：TaskContext
 
@@ -215,7 +220,7 @@ let component = tasks
 `TaskConsumer`（交给 `BackgroundTaskComponent::consumer`）和 `LeasedScheduledRuntimeConfig`。
 它们之下的零件（dispatch 退避、scheduled runner、heartbeat loop、jitter 计算）是 crate 私有的；
 `run_dispatch_worker`、`run_leased_background_tasks`、`dispatch_lanes` 和 `boxed_task_future` 已删除，没有产品调用
-（API 审计，#604）。产品测试用 `TaskConsumers::run_due()`（`test-support`）把到期任务一次跑完；生产的关机不这样排空，
+（API 审计，#604）。产品测试用 `TaskConsumers::run_due()`（`test-support`）把到期任务一次跑完并返回 `DispatchStats`（`claimed` 与各结果计数）；生产的关机不这样排空，
 而是由组件的关机阶段停止 claim、等运行中的任务结束并 join。
 
 接入时注意：
@@ -408,7 +413,7 @@ config
 - **读不出来时不删**：`RetentionDays` 解析时拒绝负数，所以产品的写入校验会拒绝它。表外写进去的负数、文本或越界值读作永久保留，每个失败段只 WARN 一次，读回正常时 INFO 一次；从不退回默认值（默认值可能删掉运维想留的行）。interval 读不出来时用 key 的默认值（interval 不删东西）。interval 是唯一被多个领域共读的 key，它的失败段放在 `UpkeepSettings` 里、所有 clone 共享，坏值全局只 WARN 一次；各领域的保留期 key 只被自己的任务读，本来就是每个 key 一次。
 - **一次运行多个步骤**（`UpkeepSteps`，从 `UpkeepSteps::default()` 开始）：每一步都会跑，不管前面的步骤是否失败；有失败时结果是 `Failed`，带第一个失败步骤的 code，文本是 "the {what} step failed: …"；有删除时是 `Worked`，summary 列出每步删了多少；否则是 `Idle`。删除的步骤用 `UpkeepSteps::drain`（#820）：每次调用最多删 10,000 行，每个事务最多 256 行（`aster_forge_db::retention`）；一次调用删了行就接着调，一行都没删才停。删不满 limit 不代表追上了：每个 store 都会跳过被别的事务持有的行（`SKIP LOCKED`，留给之后的运行），选出的那一批开头有被持有的行时，后面还有行这次调用也会删不满，下一次调用接着删（#824 修正了第一版在这里就停的问题）。追上之后，每个步骤每次运行多一次空的选择。一次运行里所有删除步骤共用一个时间预算（60 秒，即最短的 upkeep 间隔），在两次调用之间检查，每个步骤至少调一次，所以一次运行最长是：预算 + 超出预算的那一次调用 + 之后每个步骤各一次调用。预算用完时还没追上的步骤在 summary 里注明，下一次运行接着删。调用失败时，该步骤结束，WARN 带上它之前已删的行数（`deleted`）。运行时被取消（关机、丢失 lease）时，body 在下一个 await 处被丢弃，firing 释放给下一任 leader，已提交的批次保留。
 - **各领域**：
-  - tasks：`TaskQueue::upkeep(group.events(), &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务（每个事务最多 256 个）和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引，`aster_forge_db::retention::delete_in_batches` 分批删）。事件的 namespace 来自注册它的 leased group（`ScheduledRuntimeTaskGroup::events()` 返回 `ScheduledEvents`，字段 crate 私有），也就是调度器写事件用的 namespace，和 queue 的 namespace 无关；测试可以用 `ScheduledTaskDbStore::events_for(namespace)`（只在 `test-support` 下导出）。每次运行无论保留期都执行 store 的 reconcile（在删除之后）（复查最多 256 个 quarantine 任务，能解码的清掉标记重新可领取，并上报 quarantine 计数；失败时这次运行以 code `quarantine` 失败），保留期有限时才删任务和事件。保留期为永久（设为 0，或存的值读不出来）时，一次运行只有这一个复查查询。`purge_finished` 只删除、不再复查；截止时间早于 Unix epoch 时（包括 `Duration::MAX` 这种减法溢出的情况）不发查询，返回 0。任务的临时目录仍由产品清理。
+  - tasks：`TaskQueue::upkeep(group.events(), &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务（每个事务最多 256 个）和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引，`aster_forge_db::retention::delete_in_batches` 分批删）。事件的 namespace 来自注册它的 leased group（`ScheduledRuntimeTaskGroup::events()` 返回 `ScheduledEvents`，字段 crate 私有），也就是调度器写事件用的 namespace，和 queue 的 namespace 无关；测试可以用 `ScheduledTaskDbStore::events_for(namespace)`（只在 `test-support` 下导出）。每次运行无论保留期都执行 store 的 reconcile（在删除之后）（复查最多 256 个 quarantine 任务，能解码的清掉标记重新可领取，并上报 quarantine 计数；失败时这次运行以 code `quarantine` 失败），保留期有限时才删任务和事件。保留期为永久（设为 0，或存的值读不出来）时，一次运行只有这一个复查查询。保留期清理只删除、不再复查；保留期早到截止时刻落在 Unix epoch 之前时（包括 `Duration::MAX` 这种减法溢出的情况）不发查询，返回 0。任务的临时目录仍由产品清理。
   - audit：`AuditLogStore::upkeep`（feature `tasks`），`com.astercosm.forge.audit.upkeep`。
   - mail：`MailOutboxStore::upkeep`（feature `runtime-component`），`com.astercosm.forge.mail.upkeep`。投递器仍是独立组件（#605）。
   - auth：`AccountFlows::upkeep(&sessions, &settings)`（feature `accounts`），`com.astercosm.forge.auth.upkeep`：结束的 session 和 pending sign-in、过期的验证链接和验证码、重新空闲的发送额度名额、过了窗口仍未激活的注册。最后一步是账号清理的 reconcile：给每个已删除、清理还没做完（没有 `purged_at`）的账号保证一个活的清理任务，每次至多 64 个。`ExternalStores::upkeep(&settings)`（feature `external`），`com.astercosm.forge.auth.external.upkeep`：过期的登录和待关联流程。这些行各自带过期时间，没有保留期设置。
@@ -556,8 +561,8 @@ Forge 类型，也不要保留同签名转发 helper。
 
 ## 错误边界
 
-- `TaskStoreError`：store 的错误（拒绝的输入 `InvalidEntry`、时钟、`CorruptRow`、JSON、数据库）。产品只在调用 `TaskQueue` 的地方处理它；handler 不处理存储错误。
-- `TaskStop`：handler 必须停下的原因，转换进 handler 的 `Error`（`From<TaskStop>`）。
+- `TaskStoreError`：store 的错误（拒绝的输入 `InvalidEntry`、非终态清理 `NonFinishedPurgeStatus`、时钟、`CorruptRow`、JSON、数据库）。产品只在调用 `TaskQueue` 的地方处理它；handler 不处理存储错误。
+- `TaskStop`：handler 必须停下的原因，转换进 handler 的 `Error`（`From<TaskStop>`）；`as_str()` 给出稳定小写名（`lease_lost`、`renewal_timed_out`、`unconfirmed`、`shutdown`、`cancellation_requested`、`invalid_state`）。
 - `TaskFailure`：handler 的错误如何记录和重试（`failure`）。
 - `TaskCoreError`：接线和配置错误（`HeartbeatTooSlow`、`LaneUndeclared`、`KindRegisteredTwice`、`LaneUnused`、`ShutdownBudgetTooLong`、`UnknownStep`），启动时拒绝。
 

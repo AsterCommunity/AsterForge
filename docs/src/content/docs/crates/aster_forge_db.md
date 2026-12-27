@@ -455,6 +455,8 @@ use aster_forge_db::sort::order_by_column_with_id;
 let query = order_by_column_with_id(query, UserColumn::CreatedAt, order, UserColumn::Id);
 ```
 
+可空排序列用 `order_by_column_with_nulls(query, column, order, NullPlacement::First | Last, id_column)`：显式指定 NULL 在结果两端的位置（与方向无关），三个后端渲染一致（PostgreSQL / SQLite 生成 `NULLS FIRST/LAST`，MySQL 生成 `IS NULL` 项）。keyset 续页用配套谓词：`after_id(id_column, id, order)`（纯 id 顺序）、`after_value(column, id_column, value, id, order)`（非空列）、`after_optional_value(column, id_column, Option<value>, id, order, nulls)`（可空列，`nulls` 必须与排序用的一致）。谓词生成 `(value > v) OR (value = v AND id 同向越过)` 的条件；可空列的 `None` 游标继续落在 NULL 组内（`NullPlacement::First` 时随后是全部非空行），`Some(v)` 游标按放置位置决定是否把 NULL 行算作之后。`tests/keyset.rs` 在 PostgreSQL 和 MySQL、`sort` 模块的单测在 SQLite 上覆盖两种放置、两个方向和并列值。
+
 
 ## 绑定参数上限
 

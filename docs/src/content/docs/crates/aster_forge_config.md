@@ -1064,6 +1064,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - `InvalidStorageValue { value_type, problem }`：在不知道 key 的层级（`validate_storage_value`、`ConfigValue::to_storage_for_type`）按声明类型拒绝；经 registry 时同样的拒绝会带上 key 报成 `InvalidValue`。
 - `InvalidTypedValue { key, source }`：值解析不成设置的类型（#512，#510）。和 `InvalidValue` 一样是 validation error（通常 400），不是服务端错误；source 是类型的解析错误（`SettingError`、`ConfigValueProblem` 或产品类型自己的错误），只写规则不写值，产品不需要认识 Forge 的设置错误类型就能分类。
 - `RejectedValue { key, source }`：产品的依赖校验器拒绝了值，source 是产品自己的错误（用 `ConfigCoreError::rejected_value(key, error)` 构造），映射时 `downcast_ref` 取回产品错误和它的文案。
+- 构造辅助：`ConfigCoreError::invalid_value_of(key, problem)` 直接构造带 key 的 `InvalidValue`；`for_key(key)` 把无 key 的 `InvalidStorageValue` 变成带 key 的 `InvalidValue`（其他错误原样返回）；`From<ConfigReadError> for ConfigCoreError` 把 `ConfigKey::read` 的失败转成带 key 的 `InvalidTypedValue`（source 是解析错误），写检查或校验器可以直接 `?` 传播而不会丢 key。
 - `UnknownKey { key }` 可以映射为 404 或 400，取决于产品 API 语义；key 来自请求，只在字段里，不进 `Display`。
 - `InvalidDefinition { key, problem }`：registry 定义本身有问题（空 key、重复 key、未允许的 category），是产品接线错误。
 - `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbConfigProblem`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
