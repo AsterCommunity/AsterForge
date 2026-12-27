@@ -28,6 +28,7 @@ use crate::{
     },
 };
 
+use super::claims::{extract_claim_bool, extract_claim_string};
 use super::endpoint::{Replies, ReplyRules, read_body, request_failed, rfc_problem};
 
 const OAUTH2_DEFAULT_SCOPES: &str = "openid email profile";
@@ -518,41 +519,6 @@ fn invalid_claim(claim: &'static str) -> ExternalAuthError {
         ProviderStep::Userinfo,
         ProviderProblem::InvalidClaim { claim },
     )
-}
-
-fn extract_claim_string(value: &Value, claim: &str) -> Option<String> {
-    extract_claim_value(value, claim).and_then(|value| match value {
-        Value::String(value) => Some(value.trim().to_string()),
-        Value::Number(value) => Some(value.to_string()),
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
-    })
-}
-
-fn extract_claim_bool(value: &Value, claim: &str) -> Option<bool> {
-    extract_claim_value(value, claim).and_then(|value| match value {
-        Value::Bool(value) => Some(*value),
-        Value::String(value) if value.eq_ignore_ascii_case("true") => Some(true),
-        Value::String(value) if value.eq_ignore_ascii_case("false") => Some(false),
-        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-            None
-        }
-    })
-}
-
-fn extract_claim_value<'a>(value: &'a Value, claim: &str) -> Option<&'a Value> {
-    let claim = claim.trim();
-    if claim.is_empty() {
-        return None;
-    }
-    if claim.starts_with('/') {
-        return value.pointer(claim);
-    }
-    if let Some(found) = value.get(claim) {
-        return Some(found);
-    }
-    claim
-        .split('.')
-        .try_fold(value, |current, segment| current.get(segment))
 }
 
 fn validate_required_claim(value: &str, claim: &'static str, max_len: usize) -> Result<String> {

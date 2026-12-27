@@ -47,6 +47,12 @@
   presentation and verifies the token without touching the cache. Additive: no table, no hook or
   mail-variant change.
 
+- **OIDC honours `email_verified_claim` (`aster_forge_external_auth`, #1013)** — the generic OIDC
+  driver, and Google through it, reads the configured claim name, dotted path or JSON pointer
+  from the verified ID token (`email_verified` when unset), accepting a JSON bool or the strings
+  `"true"`/`"false"` as the OAuth2 driver does; only an explicit true is
+  `EmailVerification::Verified`. Non-standard ID token claims stay available to profile
+  extraction.
 - **A passwordless account sets its first password (`aster_forge_auth`)** — an account an
   external provider created has no local password and starts `Password::None`. Setting a first
   password now goes through the one entry, `AccountFlows::change_password`, with
@@ -2597,6 +2603,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`SessionProofError::Restricted` carries the session's restriction (breaking, `aster_forge_auth`, #1013)** — the variant is now `Restricted(Restriction)` (`MustChangePassword` or `ReviewAccess`), so a product maps the refusal without reading the live request again. Update exhaustive matches and `Err(SessionProofError::Restricted)` patterns.
 - **CI matrix batching** — When more than 20 Linux jobs are selected, up to four short stable
   jobs with the same extra MSRV requirement can share a runner. Jobs with declared services or
   Rust build caches stay separate. The test sets and commands are unchanged.

@@ -165,7 +165,9 @@ fn runtime_provider_config(
 - **Microsoft**：永远是 `Unverified`。多租户 Entra（`common`/`organizations`）下，任何租户管理员都能通过
   claims-mapping policy 控制自己租户签发的 `email`/`email_verified` 声明，该标志不代表邮箱所有权；
   driver 在提取 profile 后强制覆盖，即使 token 带着 `email_verified: true` 也不会穿透。
-- **Google / 通用 OIDC**：采用 id token 标准 `email_verified` 声明（descriptor 的
+- **Google / 通用 OIDC**：验证位读 provider 的 `email_verified_claim`：未配置时读 id token 标准
+  `email_verified` 声明，配置后读该声明（claim 名、点分路径或 JSON pointer，接受 JSON bool 和
+  字符串 `"true"`/`"false"`，与 OAuth2 驱动一致），只有明确的 `true` 才置 `Verified`（descriptor 的
   `supports_email_verified_claim: true`），产品应自行评估所接 IdP 的声明可信度。
 
 **担保程度**：`ExternalAuthProfile::evidence(Authority { kind, authoritative_domains, trusted_tenant }, email)` 给出 `Evidence::{Authoritative, Verified, None}`：权威域名里、provider 报告已核实（Microsoft、QQ 的标志不算），或受信任的 Microsoft 租户为自己的成员担保（`tenant()` 等于受信任的租户、`domain_owner_verified()`）时是 `Authoritative`；其他报告已核实的是 `Verified`；否则 `None`。外部登录内核（`aster_forge_auth` 的 `external`）按它判断，从不按地址关联账号。
