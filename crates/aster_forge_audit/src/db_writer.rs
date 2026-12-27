@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use aster_forge_utils::time::TimestampProblem;
 
 use crate::{
-    AuditLogCreate, AuditLogField, AuditLogFieldProblem, AuditLogStore, AuditLogStoreError,
+    AuditLogDraft, AuditLogField, AuditLogFieldProblem, AuditLogStore, AuditLogStoreError,
     AuditRecord,
 };
 
@@ -467,10 +467,18 @@ impl AuditWriter {
     pub async fn start(&self) -> Result<(), BufferedWriterState> {
         self.writer.start().await
     }
-    /// Admits an audit record, dated now with the store's clock: the row keeps that time however
+    /// Admits one audit event, dating it with the store's clock: the row keeps that time however
     /// late it is written, a replay of [`Self::unconfirmed`] included. `Queued` acknowledges
     /// memory only; `DirectPersisted` acknowledges just this overflow record. A cancelled direct
     /// waiter does not revoke accepted admission.
+    ///
+    /// The writer mints the event's idempotency key once, here at admission
+    /// ([`aster_forge_utils::idempotency_key::IdempotencyKey::mint`]), and keeps it with the
+    /// accepted [`AuditRecord`] for its own buffered retries, direct retries and recovery replay.
+    /// Every `record` call is therefore a new event: calling `record` again for the same event is
+    /// a second entry, not an idempotent retry. An event that must be idempotent across its
+    /// product retries, or must commit with product data, uses
+    /// [`crate::AuditLogStore::create_in`] with a stable event key ([`crate::AuditLogCreate`]).
     ///
     /// With a full queue and [`OverflowPolicy::DirectWrite`], the call that takes the free overflow
     /// slot waits for its own first attempt at most five seconds, then returns
@@ -482,9 +490,8 @@ impl AuditWriter {
     ///
     /// A rejected record is dropped: the error never carries (or prints) its contents. After
     /// [`AuditRecordError::DirectFailed`] or [`AuditRecordError::DirectPending`] the writer still
-    /// owns the record and may persist it later; writing the same request (same key) another way is safe while its stored row exists,
-    /// since the store finds the entry instead of storing it twice. Callers that need such a retry
-    /// clone the request before calling.
+    /// owns the record and may persist it later; do not call `record` again for it. Use
+    /// [`Self::unconfirmed`] (or `flush`) to observe what the writer kept.
     ///
     /// A refusal because the writer is not running is logged at WARN once per failure run,
     /// repeats at DEBUG, and recovery at INFO. Startup phases run in registration order, so the
@@ -495,10 +502,8 @@ impl AuditWriter {
     /// [`AuditRecordError`] when the record is invalid, the store's clock reads an unstorable
     /// time, the writer is not running or full, or an accepted direct write failed or had not
     /// ended within five seconds (the record then stays unconfirmed in this writer).
-    pub async fn record(
-        &self,
-        request: AuditLogCreate,
-    ) -> Result<RecordAdmission, AuditRecordError> {
+    pub async fn record(&self, draft: AuditLogDraft) -> Result<RecordAdmission, AuditRecordError> {
+        let request = draft.with_key(aster_forge_utils::idempotency_key::IdempotencyKey::mint());
         if let Some((field, problem)) = request.invalid_field() {
             self.counters
                 .refused_invalid

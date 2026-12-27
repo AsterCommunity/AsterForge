@@ -3,8 +3,12 @@
 use crate::accounts::lifecycle::{AccountEvent, AdminChange, ExpiredRegistration, Permission};
 use std::future::Future;
 
+#[cfg(doc)]
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_mail::{MailOutboxCreate, MailSupersede};
+use aster_forge_audit::AuditLogDraft;
+#[cfg(doc)]
+use aster_forge_mail::MailOutboxCreate;
+use aster_forge_mail::{MailOutboxDraft, MailSupersede};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
@@ -105,7 +109,7 @@ pub enum FlowMail<'a> {
 
 impl FlowMail<'_> {
     /// Whom the mail goes to: the account's address, or the one a link or notice names. Forge
-    /// sets [`MailOutboxCreate::to_address`] to it whatever the hook wrote.
+    /// sets [`MailOutboxCreate::to_address`] to it.
     #[must_use]
     pub fn recipient(&self) -> &str {
         match self {
@@ -126,9 +130,10 @@ impl FlowMail<'_> {
     }
 
     /// The outbox row's idempotency key: this delivery's own, so a link mailed again is a mail
-    /// of its own. Use it as [`MailOutboxCreate::idempotency_key`]; Forge sets it there anyway.
+    /// of its own. Forge uses it as [`MailOutboxCreate::idempotency_key`]; the product's hook
+    /// composes a [`MailOutboxDraft`] without one.
     #[must_use]
-    pub const fn idempotency_key(&self) -> &IdempotencyKey {
+    pub(crate) const fn idempotency_key(&self) -> &IdempotencyKey {
         match self {
             Self::Link(mail) => mail.key,
             Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.key,
@@ -147,7 +152,7 @@ impl FlowMail<'_> {
     }
 
     /// Whether the mail replaces the unsent mails of its purpose to the account (#149), as Forge
-    /// sets [`MailOutboxCreate::supersede`] whatever the hook wrote: a link or an address-taken
+    /// sets [`MailOutboxCreate::supersede`]: a link or an address-taken
     /// notice mailed again makes the unsent one obsolete; a notice of a change reports its own
     /// change, so it replaces nothing.
     #[must_use]
@@ -553,10 +558,11 @@ impl FlowAudit<'_> {
         self.identity
     }
 
-    /// The audit row's idempotency key: this event's own. Use it as
-    /// [`AuditLogCreate::idempotency_key`]; Forge sets it there anyway.
+    /// The audit row's idempotency key: this event's own. Forge uses it as
+    /// [`AuditLogCreate::idempotency_key`]; the product's hook composes an [`AuditLogDraft`]
+    /// without one.
     #[must_use]
-    pub const fn idempotency_key(&self) -> &IdempotencyKey {
+    pub(crate) const fn idempotency_key(&self) -> &IdempotencyKey {
         self.key
     }
 }
@@ -718,14 +724,15 @@ pub trait AccountHooks: Send + Sync + 'static {
         account: &Account,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
-    /// The outbox row of `mail`: the product's template code and payload (for a link, its URL
-    /// from [`LinkMail::url`] and its expiry; for a taken-address notice, "sign in, or
-    /// reset the password") and recipient name. Forge inserts it in the delivery's transaction, so
-    /// it is sent (by the outbox dispatcher, after the commit) only if the delivery commits. The
-    /// key and the recipient are Forge's: it sets the row's `idempotency_key` to
-    /// [`FlowMail::idempotency_key`] and its `to_address` to the account's address as read under
-    /// its lock, whatever the product composed, so a mail never goes to another address and a
-    /// repeat is never taken for a mail already queued.
+    /// The draft of the outbox row of `mail`: the product's template code, payload (for a link,
+    /// its URL from [`LinkMail::url`] and its expiry; for a taken-address notice, "sign in, or
+    /// reset the password") and optional recipient name. Forge inserts it in the delivery's
+    /// transaction, so it is sent (by the outbox dispatcher, after the commit) only if the
+    /// delivery commits. The key, the recipient and the supersede rule are Forge's, not the
+    /// hook's: Forge sets the row's `idempotency_key` to the flow's own key, its
+    /// `to_address` to the account's address as read under its lock, and its `supersede` from
+    /// the flow, so a mail never goes to another address, a resend replaces its unsent
+    /// predecessor, and a repeat is never taken for a mail already queued.
     ///
     /// `profile` is the product's profile row [`Self::lock_profile_in`] locked for the mail's
     /// delivery, the same row [`Self::admits_in`] judged, when the mail is a deferred delivery's:
@@ -743,12 +750,11 @@ pub trait AccountHooks: Send + Sync + 'static {
         mail: &FlowMail<'_>,
         profile: Option<&Self::Profile>,
         context: &Self::Context,
-    ) -> Result<MailOutboxCreate, Self::Error>;
+    ) -> Result<MailOutboxDraft, Self::Error>;
 
-    /// The audit row of `audit`'s event, from the request's `context` (the client address, say).
-    /// Forge inserts it in the transaction that made the event happen (the delivery, the
-    /// activation, the refusal), keyed by [`FlowAudit::idempotency_key`] whatever the product
-    /// composed.
+    /// The draft of the audit row of `audit`'s event, from the request's `context` (the client
+    /// address, say). Forge inserts it in the transaction that made the event happen (the
+    /// delivery, the activation, the refusal), keyed by the flow's own event key.
     ///
     /// `None` when the product's audit scope declines the entry, read from its own configuration
     /// snapshot (audit off, or this action outside the recorded actions): Forge writes no audit row
@@ -774,7 +780,7 @@ pub trait AccountHooks: Send + Sync + 'static {
         &self,
         audit: &FlowAudit<'_>,
         context: &Self::Context,
-    ) -> Result<Option<AuditLogCreate>, Self::Error>;
+    ) -> Result<Option<AuditLogDraft>, Self::Error>;
 
     /// Removes the product's rows of an account that never activated, before Forge deletes the
     /// account in the same transaction ([`AccountFlows::delete_unactivated`](super::AccountFlows::delete_unactivated)),

@@ -11,7 +11,7 @@ use aster_forge_runtime::{
 };
 use tokio::time::Instant;
 
-use crate::{AuditLogCreate, AuditLogStoreError, AuditRecordError, AuditWriter};
+use crate::{AuditLogDraft, AuditLogStoreError, AuditRecordError, AuditWriter};
 
 /// Stable component name of the audit runtime component: name it among the dependencies of the
 /// database component, which must close after the writer drained.
@@ -38,8 +38,9 @@ pub enum ServerLifecycle {
 }
 
 /// What a product records for a lifecycle event: its own action and details, built from its
-/// state, or `None` when its audit scope is off. A plain function, called once per event.
-pub type LifecycleRecord<S> = fn(&S, ServerLifecycle) -> Option<AuditLogCreate>;
+/// state, or `None` when its audit scope is off. A plain function, called once per event; the
+/// writer mints the event's idempotency key at admission ([`AuditLogDraft`]).
+pub type LifecycleRecord<S> = fn(&S, ServerLifecycle) -> Option<AuditLogDraft>;
 
 /// The audit runtime component (#606): starts the product's writer, records the process start
 /// and shutdown, and drains the writer, in one component, [`AUDIT_COMPONENT`].
@@ -189,7 +190,7 @@ impl<S: Send + Sync + 'static> RuntimeComponentBundle for AuditComponent<S> {
 /// retry does not.
 async fn record_start(
     writer: &AuditWriter,
-    entry: Option<AuditLogCreate>,
+    entry: Option<AuditLogDraft>,
 ) -> Result<(), PhaseError> {
     let Some(entry) = entry else {
         return Ok(());
@@ -208,7 +209,7 @@ async fn record_start(
 }
 
 /// Records the shutdown entry; a failure is logged, and the drain goes on.
-async fn record_shutdown(writer: &AuditWriter, entry: Option<AuditLogCreate>) {
+async fn record_shutdown(writer: &AuditWriter, entry: Option<AuditLogDraft>) {
     let Some(entry) = entry else {
         return;
     };

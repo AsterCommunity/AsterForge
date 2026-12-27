@@ -17,11 +17,66 @@ use super::{
     Result, database,
 };
 
-/// Product-neutral request to insert one audit log row. It carries no time: the store dates the
-/// row from its own clock ([`super::AuditLogStore::create_in`],
-/// [`super::AuditLogStore::create_many_in`]), and the writer dates a record when it accepts it
-/// ([`crate::AuditWriter::record`], which returns the admission; the dated [`AuditRecord`]s a
-/// replay needs come from [`crate::AuditWriter::unconfirmed`]).
+/// The product-composed fields of one audit event, without an idempotency key.
+///
+/// Best-effort callers hand this to [`crate::AuditWriter::record`], which mints the event's
+/// [`IdempotencyKey`] once when it accepts the record (and keeps it for its own retries and
+/// recovery replay, [`crate::AuditWriter::unconfirmed`]). Atomic callers give it the event's
+/// stable key with [`Self::with_key`] and write it with [`super::AuditLogStore::create_in`] or
+/// [`super::AuditLogStore::create_many_in`]: a create whose key is already stored returns that
+/// row instead of recording the action again, while a different content under the same key
+/// fails with [`AuditLogStoreError::IdempotencyConflict`]. The key identifies one logical event
+/// across retries; never derive it from fields that can repeat (`action`, entity, or a client
+/// request id) and never mint a fresh one per attempt.
+///
+/// The request carries no time: the store dates the row from its own clock, and the writer
+/// dates an accepted record when it accepts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditLogDraft {
+    /// Actor user id. System events use `0`.
+    pub user_id: i64,
+    /// Stable action wire value.
+    pub action: String,
+    /// Target entity type.
+    pub entity_type: String,
+    /// Optional target entity id.
+    pub entity_id: Option<i64>,
+    /// Optional target entity display name.
+    pub entity_name: Option<String>,
+    /// Optional product-owned JSON detail payload.
+    pub details: Option<String>,
+    /// Optional client IP.
+    pub ip_address: Option<String>,
+    /// Optional user-agent.
+    pub user_agent: Option<String>,
+}
+
+impl AuditLogDraft {
+    /// This event as an atomic create under `idempotency_key`: mint or derive the key once per
+    /// logical event and pass the same key for every retry of that event. See
+    /// [`AuditLogCreate::idempotency_key`] for the rules.
+    #[must_use]
+    pub fn with_key(self, idempotency_key: IdempotencyKey) -> AuditLogCreate {
+        AuditLogCreate {
+            idempotency_key,
+            user_id: self.user_id,
+            action: self.action,
+            entity_type: self.entity_type,
+            entity_id: self.entity_id,
+            entity_name: self.entity_name,
+            details: self.details,
+            ip_address: self.ip_address,
+            user_agent: self.user_agent,
+        }
+    }
+}
+
+/// Product-neutral request to insert one audit log row atomically.
+///
+/// It carries no time: the store dates the row from its own clock ([`super::AuditLogStore::create_in`],
+/// [`super::AuditLogStore::create_many_in`]). Best-effort records go through
+/// [`crate::AuditWriter::record`] with an [`AuditLogDraft`], which mints the key once per accepted
+/// event.
 ///
 /// A retry of a create is the same entry when it carries the same key and content. The store
 /// compares a retry with the stored row through a digest of the content: every field. While the
@@ -29,20 +84,33 @@ use super::{
 /// [`AuditLogCreateOutcome::AlreadyPresent`] with that row, which keeps the first attempt's
 /// timestamp; once retention (the upkeep, `AuditLogStore::upkeep`) has purged it, the retry
 /// creates the entry again, dated by the clock at the retry. A different content under the same key fails
-/// with [`AuditLogStoreError::IdempotencyConflict`].
+/// with [`AuditLogStoreError::IdempotencyConflict`]. A key collision inside a writer batch or a
+/// [`super::AuditLogStore::create_many`] replay is stored under a deterministic
+/// `conflict:<sha256>` key instead (see [`super::AuditLogStore::create_many`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditLogCreate {
     /// Identifies this entry across retries: a create whose key is already stored returns that
-    /// row instead of recording the action again. Mint it once per audited event, before the
-    /// first attempt, and reuse it for every retry of that event: an id the product already
-    /// keeps for the event, or a UUID generated with the event and kept with it. Never a fresh
-    /// value per attempt. `<action>:<request id>` is a valid key only when the request records
-    /// at most one entry per action, and it covers only retries inside that request (a client's
-    /// retry is a new request with a new id). Keys starting with `legacy:` are taken by imported
-    /// legacy rows, and `conflict:` by the writer's entries whose own key was taken.
+    /// row instead of recording the action again.
     ///
-    /// Never build a key from a value a client chooses, a request id header included: two
-    /// requests with one id would be one key for two entries.
+    /// **Determinism over inputs:** the key is the identity of one logical event, not a digest of
+    /// its fields. Mint it once per event, before the first attempt, and reuse it for every retry
+    /// of that event. It must be unique per event and stable across that event's retries:
+    ///
+    /// - a product id the event already owns (a business row id) is a stable key;
+    /// - `IdempotencyKey::mint()` (a fresh UUID) is the right key when the product has no such id:
+    ///   call it once per event and keep the value with the event across retries;
+    /// - never derive a key from `action`, `entity_type`, `entity_id` or another content field:
+    ///   the same action on the same entity happens many times, so the key would merge distinct
+    ///   entries or collide with different content (`IdempotencyConflict`);
+    /// - never build a key from a value a client chooses, a request id header included: two
+    ///   requests with one id would be one key for two entries, and one request that records two
+    ///   entries for one action would collide with itself. `<action>:<request id>` is valid only
+    ///   when one request records at most one entry per action, and it covers only retries inside
+    ///   that request (a client's retry is a new request with a new id);
+    /// - never mint a fresh value per attempt: a retry would be a new event and duplicate the row.
+    ///
+    /// Keys starting with `legacy:` are taken by imported legacy rows, and `conflict:` by the
+    /// writer's entries whose own key was taken.
     ///
     /// TODO(1.0): the reserved `legacy:<id>` key keeps imported legacy rows apart from new
     /// requests; remove when every product has squashed its migration history and no imported

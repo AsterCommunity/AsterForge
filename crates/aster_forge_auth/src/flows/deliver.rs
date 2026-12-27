@@ -8,7 +8,7 @@ use crate::accounts::lifecycle::{
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
-use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
+use aster_forge_audit::AuditLogCreateOutcome;
 use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxWake};
@@ -588,21 +588,22 @@ impl<H: AccountHooks> Inner<H> {
         context: &H::Context,
         wake: &mut MailOutboxWake,
     ) -> Result<(), FlowError<H::Error>> {
-        let outbox_row = self
+        let draft = self
             .hooks
             .flow_mail(mail, profile, context)
             .map_err(FlowError::Hook)?;
-        // Forge's, whatever the product composed: the mail's own key, its recipient (the
-        // account's address as read under its lock, or the address the mail names), and the
-        // supersede (#149): a link or an address-taken notice
-        // mailed again replaces the unsent one before it; a notice of a change never does (each
-        // reports its own change). Exact, as the flow holds the account's lock before it reads
-        // anything.
+        // Forge's, not the hook's: the mail's own key, its recipient (the account's address as
+        // read under its lock, or the address the mail names), and the supersede (#149): a link
+        // or an address-taken notice mailed again replaces the unsent one before it; a notice of
+        // a change never does (each reports its own change). Exact, as the flow holds the
+        // account's lock before it reads anything.
         let outbox_row = MailOutboxCreate {
             idempotency_key: mail.idempotency_key().as_str().to_owned(),
+            template_code: draft.template_code,
             to_address: mail.recipient().to_owned(),
+            to_name: draft.to_name,
+            payload_json: draft.payload_json,
             supersede: mail.supersede(),
-            ..outbox_row
         };
         // The key is this mail's own and new: a row already present is a fault.
         if let MailOutboxCreateOutcome::AlreadyPresent(_) = self
@@ -624,17 +625,14 @@ impl<H: AccountHooks> Inner<H> {
         audit: &FlowAudit<'_>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
-        let Some(audit_row) = self
+        let Some(draft) = self
             .hooks
             .flow_audit(audit, context)
             .map_err(FlowError::Hook)?
         else {
             return Ok(());
         };
-        let audit_row = AuditLogCreate {
-            idempotency_key: audit.key.clone(),
-            ..audit_row
-        };
+        let audit_row = draft.with_key(audit.idempotency_key().clone());
         if let AuditLogCreateOutcome::AlreadyPresent(_) =
             self.audit.create_in(&txn.transaction(), audit_row).await?
         {

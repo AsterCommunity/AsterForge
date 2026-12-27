@@ -4,7 +4,7 @@ use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{KeyOrdered, LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
-use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
 use sea_orm::{ActiveEnum, ColumnTrait, Condition, EntityTrait, QueryFilter, Set};
@@ -20,6 +20,46 @@ use crate::{MailOutboxFieldProblem, MailOutboxStatus, MailTemplateCode, StoredMa
 
 const MAIL_OUTBOX_TO_ADDRESS_MAX_LEN: usize = 255;
 const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
+
+/// The product-composed content of one mail: the template code, an optional envelope name and the
+/// stored template payload. The idempotency key, recipient address and supersede rule belong to
+/// whoever owns the send (Forge's account flows fill them from the flow and the locked account).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailOutboxDraft {
+    /// The product's template code.
+    pub template_code: MailTemplateCode,
+    /// Optional recipient display name.
+    pub to_name: Option<String>,
+    /// Stored template payload JSON.
+    pub payload_json: StoredMailPayload,
+}
+
+/// A logical mail's idempotency key: `<purpose>:<unique>`, validated as an
+/// [`IdempotencyKey`](aster_forge_utils::idempotency_key::IdempotencyKey) by the same rules
+/// `create_in` applies.
+///
+/// `purpose` names the product action (for example `password_reset`); `unique` is the logical
+/// mail's identity: stable across retries of that send, and different for a resend or a new event
+/// (a token hash, a business row id, or a random value minted once for the send). Do not derive it
+/// from the template, recipient or payload: those merge a deliberate resend into the first mail;
+/// see [`MailOutboxCreate::idempotency_key`] for the full contract.
+///
+/// # Errors
+///
+/// [`IdempotencyKeyError::Empty`] when `purpose` or `unique` is empty (the composed key would
+/// have an empty part), [`IdempotencyKeyError::TooLong`] when the composed text is longer than
+/// [`IdempotencyKey::MAX_BYTES`](aster_forge_utils::idempotency_key::IdempotencyKey::MAX_BYTES),
+/// or [`IdempotencyKeyError::InvalidCharacter`] when either part contains a byte outside printable
+/// ASCII without space.
+pub fn mail_idempotency_key(
+    purpose: &str,
+    unique: &str,
+) -> std::result::Result<String, IdempotencyKeyError> {
+    if purpose.is_empty() || unique.is_empty() {
+        return Err(IdempotencyKeyError::Empty);
+    }
+    IdempotencyKey::parse(&format!("{purpose}:{unique}")).map(IdempotencyKey::into_string)
+}
 
 /// Product request to enqueue one mail outbox row.
 ///
@@ -37,17 +77,29 @@ const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
 /// [`MailOutboxStoreError::IdempotencyConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxCreate {
-    /// Identifies this mail across retries: a create whose key is already stored returns that row
-    /// instead of queueing the mail again. Derive it from what makes the mail unique in the
-    /// product (the action and its id, for example `password_reset:<request id>`), never from a
-    /// fresh random value per attempt. Keys starting with `legacy:` are taken by imported legacy
-    /// rows.
+    /// Identifies one logical mail across retries: a create whose key is already stored returns
+    /// that row instead of queueing the mail again. It is not a digest of the mail: the key must
+    /// be stable across retries of one send and different for a resend, which
+    /// [`mail_idempotency_key`] builds as `<purpose>:<unique>`.
+    ///
+    /// - **Retry:** build the key once, before the first attempt, and reuse it for every retry of
+    ///   that logical mail (including a retry after an unknown commit outcome). Never mint a new
+    ///   key per attempt: each attempt would queue the mail again.
+    /// - **Resend / new event:** a link or code mailed again is a new logical mail with a new key
+    ///   (and its [`MailSupersede::Unsent`] rule replaces the unsent one before it). A key derived
+    ///   only from the template, the recipient or the payload would return the first row as
+    ///   `AlreadyPresent` and never resend; use the action (`purpose`) plus a per-send unique value
+    ///   (a token hash, a row id, or a random value minted once for the send), not those fields.
+    /// - **`supersede_key` is not this key:** Forge derives that one internally as
+    ///   SHA-256(template code, normalized recipient) to find older unsent rows of the same
+    ///   purpose to mark [`MailOutboxStatus::Superseded`]; it cannot identify one logical send.
+    /// - Keys starting with `legacy:` are taken by imported legacy rows.
     ///
     /// The store validates it as an
     /// [`IdempotencyKey`](aster_forge_utils::idempotency_key::IdempotencyKey) at `create_in`
     /// (1 to 191 bytes of printable ASCII other than space), so a product derives the key as text
     /// and maps one typed error, [`MailOutboxStoreError::InvalidIdempotencyKey`], rather than
-    /// building the type itself.
+    /// building the type itself; [`mail_idempotency_key`] validates the same rules up front.
     ///
     /// TODO(1.0): the reserved `legacy:<id>` key keeps imported legacy rows apart from new mail;
     /// remove when every product has squashed its migration history and no imported row's key can

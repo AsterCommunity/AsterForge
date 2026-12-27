@@ -156,10 +156,11 @@ Spotlight/Finder 或文件监听器在删除过程中短暂写入目录的情况
 
 ### idempotency_key
 
-`IdempotencyKey` 是调用方给一次逻辑创建的身份（#232）：store 把它存进唯一列，同一个 key 的重复创建返回已有的行而不是再写一行（邮件 outbox、任务入队，以后的审计）。格式和上限只在这里写一份，所有表存的是同一种 key。
+`IdempotencyKey` 是调用方给一次逻辑创建的身份（#232）：store 把它存进唯一列，同一个 key 的重复创建返回已有的行而不是再写一行（审计、邮件 outbox、任务入队）。格式和上限只在这里写一份，所有表存的是同一种 key；key 标识一次逻辑事件，不是内容摘要，也不是每次尝试的新值。
 
 - 规则：1 到 `IdempotencyKey::MAX_BYTES`（191）字节，这是 `MySQL` `utf8mb4` 唯一索引能覆盖的最长值，三个后端都能对整个 key 建索引；只允许不含空格的可打印 ASCII（`!` 到 `~`）。ASCII 让字节上限等于 `varchar` 按字符计的上限；不含空白和控制字符，所以没有 PostgreSQL 文本存不了的 NUL，也没有会被补空格排序规则忽略的结尾空格。长度最先检查，超长输入不会被逐字节扫描。
 - 只能经校验构造：`IdempotencyKey::parse(&str)`（输入先借用校验，通过后才复制，非法输入不分配），失败返回 `IdempotencyKeyError`（`Empty`、`TooLong { max_bytes }`、`InvalidCharacter`），从不包含输入本身。key 是运行时的值，没有 `const` 构造。
+- `IdempotencyKey::mint()` 为没有稳定产品 id 的一次事件生成新 key（随机 UUID v4）；每个事件调用一次并随事件保存，每次重试复用它，绝不能每次尝试重新生成（每次尝试都是新事件）。`AuditWriter::record` 在接纳一条尽力而为的审计时替你调用它一次。
 - 表按字节比较 key：用 `aster_forge_db_migration::ddl::binary_key` 建列（MySQL 上是 `utf8mb4_0900_bin`、`NO PAD`），不能放在大小写或重音不敏感的排序规则下，否则两个不同的 key 会被当成同一个。
 - `as_str()`、`into_string()`、`Display`。
 
@@ -167,6 +168,7 @@ Spotlight/Finder 或文件监听器在删除过程中短暂写入目录的情况
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 let key = IdempotencyKey::parse(request_id)?;
+let fresh = IdempotencyKey::mint(); // one event without a stable id of its own
 ```
 
 ### http_range

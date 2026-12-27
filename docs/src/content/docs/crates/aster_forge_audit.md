@@ -58,7 +58,7 @@ aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", feat
 | `store` | `aster_forge_audit_logs` 表：`AuditLogStore`（`ForgeStore`）、facade 类型、缓冲 `AuditWriter` 和流式 CSV 导出（`AuditLogStore::export_csv`）。只读写、不跑迁移的消费方只开这个，依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（CI 的 `check-db-runtime-isolation.py` 检查）。 |
 | `migrations` | 依赖 `store`；本领域的迁移集合 `migrations()` 和旧表导入 `legacy`。 |
 | `tasks` | 依赖 `store`；审计日志的 upkeep `AuditLogStore::upkeep`（#706），一个产品注册进 leased group 的 scheduled task。 |
-| `test-support` | 测试专用（只在 `[dev-dependencies]` 开；它打开 `aster_forge_db/test-support`，release profile 构建被拒绝）：测试支撑项统一从 `testing` 模块导出（`testing::AuditLogRetention` 给需要自己传 `limit` 的测试；writer 的故障注入控件 `testing::AuditWriterFaults` / `testing::AuditWriterFault` 由 `AuditWriter::faults()` 取得，见下文“故障注入”）。 |
+| `test-support` | 测试专用（只在 `[dev-dependencies]` 开；它打开 `aster_forge_db/test-support`，release profile 构建被拒绝）：测试支撑项统一从 `testing` 模块导出（`testing::AuditLogRetention` 给需要自己传 `limit` 的测试；writer 的故障注入控件 `testing::AuditWriterFaults` / `testing::AuditWriterFault` 由 `AuditWriter::faults()` 取得，见下文“故障注入”；`testing::accepted_record(request, created_at)` 给需要指定 key 的 `create_many` 重放/冲突测试构造带时间的 `AuditRecord`，时间按存储形式截断到微秒，不可存的时间返回错误）。 |
 | `database-container-tests` | 测试专用：PostgreSQL / MySQL 容器测试，产品不要启用。 |
 
 两个 feature 都不选数据库 TLS 后端（RFC 0001 未决问题 1）：产品在 `aster_forge_db` 上选一次（默认 `rustls`），Cargo 的 feature 合并会让整棵树用上它。这个 crate 不依赖 `aster_forge_mail`：关机顺序由产品显式传入（见下节）。
@@ -72,10 +72,10 @@ aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", feat
 `AUDIT_LOGS_COMPONENT`、`AUDIT_MANAGER_COMPONENT`、phase 名 `AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE` 已删除。
 
 ```rust
-use aster_forge_audit::{AuditComponent, AuditLogCreate, ServerLifecycle};
+use aster_forge_audit::{AuditComponent, AuditLogDraft, ServerLifecycle};
 
 /// 产品的生命周期条目：自己的 action 和 details；审计范围关闭时返回 `None`。
-fn lifecycle_entry(state: &AppState, event: ServerLifecycle) -> Option<AuditLogCreate> {
+fn lifecycle_entry(state: &AppState, event: ServerLifecycle) -> Option<AuditLogDraft> {
     state.audit_enabled().then(|| match event {
         ServerLifecycle::Start => audit::system_entry(AuditAction::ServerStart),
         ServerLifecycle::Shutdown => audit::system_entry(AuditAction::ServerShutdown),
@@ -92,8 +92,8 @@ AsterRuntime::builder()
     .component(DatabaseRuntimeComponent::new(db_handles, &[/* .., */ aster_forge_audit::AUDIT_COMPONENT]));
 ```
 
-生命周期条目是值，不是闭包：产品给一个普通函数 `fn(&S, ServerLifecycle) -> Option<AuditLogCreate>`
-（`LifecycleRecord<S>`），和账号流程的 `flow_audit` 同一个模型。Forge 用 writer 记它。
+生命周期条目是值，不是闭包：产品给一个普通函数 `fn(&S, ServerLifecycle) -> Option<AuditLogDraft>`
+（`LifecycleRecord<S>`），和账号流程的 `flow_audit` 同一个模型；不带幂等 key，writer 在接纳时生成它。Forge 用 writer 记它。
 
 phase 顺序（`AUDIT_COMPONENT` 内按注册顺序，组件之间按依赖）：
 
@@ -178,23 +178,21 @@ entity 和行类型是 crate 私有的，产品只能通过 `AuditLogStore` 读�
 ```rust
 aster_forge_db::transaction::with_transaction(&db, async |txn| {
     product_repo::change_role(txn, user_id, role).await?;
+    let draft = aster_forge_audit::AuditLogDraft {
+        user_id: ctx.user_id,
+        action: action.as_str().to_string(),
+        entity_type: entity_type.as_str().to_string(),
+        entity_id,
+        entity_name: entity_name.map(ToOwned::to_owned),
+        details: details.map(|value| value.to_string()),
+        ip_address: ctx.ip_address.clone(),
+        user_agent: ctx.user_agent.clone(),
+        // 不带时间：store 用自己的时钟写 `created_at`（#394）。
+    };
     let entry: aster_forge_audit::AuditLogEntry = audit
         .create_in(
             txn,
-            aster_forge_audit::AuditLogCreate {
-                // 每个审计事件在第一次尝试前生成一次 key（例如随事件生成并保存的 UUID），
-                // 该事件的每次重试都复用它。
-                idempotency_key: event.audit_key.clone(),
-                user_id: ctx.user_id,
-                action: action.as_str().to_string(),
-                entity_type: entity_type.as_str().to_string(),
-                entity_id,
-                entity_name: entity_name.map(ToOwned::to_owned),
-                details: details.map(|value| value.to_string()),
-                ip_address: ctx.ip_address.clone(),
-                user_agent: ctx.user_agent.clone(),
-                // 不带时间：store 用自己的时钟写 `created_at`（#394）。
-            },
+            draft.with_key(event.audit_key.clone()),
         )
         .await?
         .into_entry();
@@ -202,6 +200,8 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 })
 .await?;
 ```
+
+`AuditLogDraft` 是同一个事件的字段集合：尽力而为的 `AuditWriter::record` 接收它并在接纳时生成 key；原子审计用 `with_key` 加上这个事件在第一次尝试前生成一次、每次重试都复用的稳定 key（也可以直接构造 `AuditLogCreate`）。
 
 尽力而为的审计（登录、下载等）在业务提交之后交给 `AuditWriter::record`，见下文“Buffered writer”。
 
@@ -222,7 +222,12 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 | `find_created_between(start, end, after, limit)` | 按 `(created_at, id)` 正序扫描 `[start, end)` 内的行，从 `after`（上一页的最后一条，第一页传 `None`）之后开始，至多 `limit` 条（限制在 `1..=1000`），空页表示结束。用于有界内存地聚合一个时间段：不计数、不开快照。 |
 | `export_csv(filter, order, layout, product)` | 流式 CSV 导出，见下文“CSV 导出”。 |
 
-幂等 key（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识一次审计事件：在第一次尝试前为这个事件生成一次（产品已有的事件 id，或随事件生成并保存的 UUID），该事件的每次重试都复用它，不要每次尝试重新生成。`<action>:<request id>` 只在一个请求对每个 action 至多记一条审计时才可用，而且只覆盖同一请求内的重试（客户端重试是新请求、新的 request id）；`legacy:` 前缀留给导入的旧行，`conflict:` 留给 key 被占用的条目。**不要用客户端能决定的值拼 key**，包括请求头里的 request id：两个请求带同一个 id 就是一个 key 用在两条审计上。key 按字节比较（`ddl::binary_key`），大小写不同就是不同的 key。请求摘要（`request_digest`）是 SHA-256，输入是带版本的标签 `com.astercosm.forge.audit/log-request/v1` 和全部内容字段（不含时间）（字符串带长度前缀，可选值带存在字节），所以晚些时候的重试（时钟读数不同）仍是同一条；编码由测试固定，改它需要新的版本标签和存量摘要的迁移。
+幂等 key（`aster_forge_utils::idempotency_key::IdempotencyKey`）标识一次逻辑审计事件，不标识内容摘要。两条写入路径的 key 归属不同：
+
+- **尽力而为（`AuditWriter::record`）**：产品传不带 key 的 `AuditLogDraft`，writer 在接纳时调一次 `IdempotencyKey::mint()`（随机 UUID v4）并把 key 保存在 `AuditRecord` 里，自己的缓冲重试、direct 重试和恢复重放都用同一个 key。因此每次 `record` 调用都是一条新事件：同一个事件再次 `record` 是第二条审计，不是幂等重试；`DirectFailed`/`DirectPending` 后不要重新 `record`（见下文 writer 一节）。
+- **原子（`AuditLogStore::create_in` / `create_many_in`）**：调用方在第一次尝试前给事件生成一次稳定 key（已有的事件 id，或随事件生成并保存的 UUID，`IdempotencyKey::mint()` 也可以），该事件的每次重试都复用它，不要每次尝试重新生成。需要跨产品重试幂等或与业务数据同事务提交的事件才走这条路径。
+
+`<action>:<request id>` 只在一个请求对每个 action 至多记一条审计时才可用，而且只覆盖同一请求内的重试（客户端重试是新请求、新的 request id）；`legacy:` 前缀留给导入的旧行，`conflict:` 留给 writer 和 `create_many` 在 key 被占用时为条目派生的 `conflict:<sha256>` key（`create_in`/`create_many_in` 的原子写入遇到同 key 不同内容直接失败为 `IdempotencyConflict`，不派生）。**不要用客户端能决定的值拼 key**，包括请求头里的 request id：两个请求带同一个 id 就是一个 key 用在两条审计上。key 按字节比较（`ddl::binary_key`），大小写不同就是不同的 key。请求摘要（`request_digest`）是 SHA-256，输入是带版本的标签 `com.astercosm.forge.audit/log-request/v1` 和全部内容字段（不含时间）（字符串带长度前缀，可选值带存在字节），所以晚些时候的重试（时钟读数不同）仍是同一条；编码由测试固定，改它需要新的版本标签和存量摘要的迁移。
 
 错误类型是 `AuditLogStoreError`：
 
@@ -303,15 +308,15 @@ let writer = Arc::new(AuditWriter::new(audit.clone()));
 // Register it in the runtime through `AuditComponent` (above).
 ```
 
-产品完成 action/entity/detail 到 `AuditLogCreate` 的映射后，调用
-`writer.record(request).await` 并处理结果：
+产品完成 action/entity/detail 到 `AuditLogDraft` 的映射后，调用
+`writer.record(draft).await` 并处理结果；writer 在接纳时生成这条记录的幂等 key（每次 `record` 都是一条新事件）：
 
 - `Queued`：仅接收到内存，不代表持久化。mandatory 策略不能仅检查此结果。
 - `DirectPersisted`：仅本次 overflow 记录已提交，不代表 queued batch 提交。
 - 错误为 `AuditRecordError`（`Invalid { field, problem }` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<AuditLogStoreError>)` / `DirectPending`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
 - 队列已满、slot 空闲时，`record` 最多等这条记录的第一次写入 5 s（`aster_forge_runtime::DIRECT_WAIT`，不论它排在一次慢写入后面还是自己慢），然后返回 `DirectPending`；slot 被占用时立即返回 `Full`。没有哪条路径会让请求等得更久。
-- `NotRunning` / `Full`：未接受记录。`Full` 时操作要不要在没有审计的情况下继续，由产品决定；修复数据库要用到的操作（管理员登录、健康检查、改配置）不能依赖审计队列，否则系统会把自己锁在门外。不要重试或改走另一条写入路径；确实需要重试的产品在调用前自行 clone。
-- `DirectFailed(failure)`：已接受的 direct record 第一次写入失败，仍保留在 writer，在后台重试；用同一个请求（同一个 key）从别的路径再写一次是安全的（前提是已存的行还在），store 会找到已存的行而不是写第二行。`WriteFailureCause::Persistence` 保留原始的 `AuditLogStoreError`（任意变体，包括 `IdempotencyConflict`），只有它的 `Database` 变体里才有 `DbError`。
+- `NotRunning` / `Full`：未接受记录（被拒绝的记录没有 key、不占容量）。`Full` 时操作要不要在没有审计的情况下继续，由产品决定；修复数据库要用到的操作（管理员登录、健康检查、改配置）不能依赖审计队列，否则系统会把自己锁在门外。不要改走另一条写入路径；确实要再记录一次的产品在调用前 clone `AuditLogDraft`（再次 `record` 是一条新事件、新 key）。
+- `DirectFailed(failure)`：已接受的 direct record 第一次写入失败，仍保留在 writer，在后台重试，key 已随 `AuditRecord` 保留；不要为同一个事件再次 `record`（那是第二条事件、另一个 key）。`WriteFailureCause::Persistence` 保留原始的 `AuditLogStoreError`（任意变体，包括 `IdempotencyConflict`），只有它的 `Database` 变体里才有 `DbError`。
 - `DirectPending`：已接受的 direct record 5 s 内第一次写入还没结束（数据库慢），还没有失败，所以不带 `WriteFailure`。和 `DirectFailed` 一样仍保留在 writer，在后台写完；之后的失败由 writer 自己记日志并重试。调用方被取消也一样，记录不会丢，也不会写两次。
 
 需要自定义容量、延迟、拒绝 overflow 或有界观测事件时，使用
@@ -422,6 +427,14 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | feature `db-writer` / `db-writer-native-tls` | `store`（不再选 TLS 后端） |
 | feature `mail-outbox-dependency` 和按它补默认依赖的构造函数 | 每个构造函数显式传 `shutdown_dependencies`；原来的 `*_after` 变体改名为不带后缀的名字 |
 
+### 迁移：幂等 key 归属（#1011）
+
+| 旧形态 | 新接入方式 |
+| --- | --- |
+| `AuditWriter::record(AuditLogCreate)`，调用方为尽力而为的记录造 key，writer 冲突时按同一 key 重放/派生 | `AuditWriter::record(AuditLogDraft)`：writer 在接纳时调 `IdempotencyKey::mint()` 生成一次 key 并保留在 `AuditRecord` 里；再次 `record` 是另一条事件。`AuditLogCreate` 仍保留给 `create_in`/`create_many_in` 的原子写入和明确指定 key 的测试 |
+| `LifecycleRecord<S> = fn(&S, ServerLifecycle) -> Option<AuditLogCreate>` | 返回 `Option<AuditLogDraft>`，无需自带 key（`AuditLogDraft::with_key` 用于原子路径） |
+| 测试需要指定 key 时自己凑 `AuditRecord` | `testing::accepted_record(request, created_at)`（feature `test-support`）由 `AuditLogCreate` 构造带时间的 `AuditRecord`，时间截断到微秒，不可存返回 `TimestampProblem` |
+
 ### 迁移：幂等写入（#232）
 
 | 旧形态 | 新接入方式 |
@@ -473,4 +486,4 @@ Forge 侧承接：
 
 ## 入队前字段校验
 
-`AuditWriter::record` 复用 `AuditLogCreate::validate()`，在队列和 direct-overflow admission 前拒绝确定性非法字段，返回 `AuditRecordError::Invalid { field, problem }`，记录被丢弃。非法记录不占容量、不触发数据库 I/O，也不阻塞后续正常审计。调用方穷尽匹配必须处理新变体。真正的数据库失败仍按原语义保留记录，永久失败和未知提交不会自动重放。
+`AuditWriter::record` 把 `AuditLogDraft` 转成带新 key 的 `AuditLogCreate` 并复用 `AuditLogCreate::validate()`，在队列和 direct-overflow admission 前拒绝确定性非法字段，返回 `AuditRecordError::Invalid { field, problem }`，记录被丢弃。非法记录不占容量、不触发数据库 I/O，也不阻塞后续正常审计。调用方穷尽匹配必须处理新变体。真正的数据库失败仍按原语义保留记录，永久失败和未知提交不会自动重放。

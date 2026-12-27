@@ -150,7 +150,7 @@ impl AccountHooks for Hooks {
         mail: &FlowMail<'_>,
         profile: Option<&()>,
         _context: &&'static str,
-    ) -> Result<MailOutboxCreate, HookFailed> {
+    ) -> Result<MailOutboxDraft, HookFailed> {
         self.0.mail_attempts.fetch_add(1, Ordering::SeqCst);
         self.0
             .mail_profiles
@@ -212,23 +212,10 @@ impl AccountHooks for Hooks {
             #[cfg(feature = "invitations")]
             FlowMail::Invitation(_) => MailTemplateCode::new("invitation"),
         };
-        let stray = self.0.stray_row.load(Ordering::SeqCst);
-        Ok(MailOutboxCreate {
-            idempotency_key: if stray {
-                "product:password_reset".to_owned()
-            } else {
-                mail.idempotency_key().as_str().to_owned()
-            },
+        Ok(MailOutboxDraft {
             template_code,
-            to_address: if stray {
-                "attacker@example.com".to_owned()
-            } else {
-                mail.recipient().to_owned()
-            },
             to_name: None,
             payload_json: payload.to_string().into(),
-            // Forge decides the supersede of a flow's mail (#149): the hook's choice is overridden.
-            supersede: MailSupersede::Never,
         })
     }
 
@@ -236,7 +223,7 @@ impl AccountHooks for Hooks {
         &self,
         audit: &FlowAudit<'_>,
         context: &&'static str,
-    ) -> Result<Option<AuditLogCreate>, HookFailed> {
+    ) -> Result<Option<AuditLogDraft>, HookFailed> {
         let failing = self.0.failing_audits.load(Ordering::SeqCst);
         if failing > 0 {
             self.0.failing_audits.store(failing - 1, Ordering::SeqCst);
@@ -263,8 +250,7 @@ impl AccountHooks for Hooks {
         if self.0.audit_off.load(Ordering::SeqCst) {
             return Ok(None);
         }
-        Ok(Some(AuditLogCreate {
-            idempotency_key: audit.idempotency_key().clone(),
+        Ok(Some(AuditLogDraft {
             // The administrator for an administrative change, else the account.
             user_id: audit
                 .actor()

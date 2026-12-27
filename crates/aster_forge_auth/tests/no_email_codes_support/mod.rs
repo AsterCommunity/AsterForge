@@ -7,7 +7,7 @@
 use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::Arc;
 
-use aster_forge_audit::AuditLogCreate;
+use aster_forge_audit::AuditLogDraft;
 use aster_forge_auth::accounts::{Account, AdminActor, DeletedAccount};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
@@ -31,7 +31,7 @@ use aster_forge_crypto::{
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::TransactionRef;
 use aster_forge_db_migration::ForgeMigrations;
-use aster_forge_mail::MailOutboxCreate;
+use aster_forge_mail::MailOutboxDraft;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::time::TimeSource;
 use aster_forge_validation::email::NormalizedEmail;
@@ -87,7 +87,7 @@ impl AccountHooks for NoEmailCodes {
         _mail: &FlowMail<'_>,
         _profile: Option<&()>,
         _context: &(),
-    ) -> Result<MailOutboxCreate, Never> {
+    ) -> Result<MailOutboxDraft, Never> {
         unreachable!("{UNREACHABLE}")
     }
 
@@ -95,7 +95,7 @@ impl AccountHooks for NoEmailCodes {
         &self,
         _audit: &FlowAudit<'_>,
         _context: &(),
-    ) -> Result<Option<AuditLogCreate>, Never> {
+    ) -> Result<Option<AuditLogDraft>, Never> {
         unreachable!("{UNREACHABLE}")
     }
 

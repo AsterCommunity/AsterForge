@@ -1,22 +1,28 @@
 //! Dedupe keys for idempotent task enqueueing.
 //!
-//! Runtime leases prevent multiple instances from normally running the same
-//! scheduler, and task processing leases prevent duplicate execution of one
-//! persisted row. Dedupe keys cover the remaining boundary: enqueueing the same
-//! logical task more than once during leader handoff, retries, or split-brain
-//! windows. Product repositories should persist the key, an
-//! [`IdempotencyKey`], in a nullable unique binary column
-//! (`aster_forge_db_migration::ddl::binary_key`, [`IdempotencyKey::MAX_BYTES`]
-//! wide) and return the existing row when a duplicate insert races.
+//! The task queue stores a product-supplied key in `aster_forge_tasks.dedupe_key` (unique per
+//! namespace): a second enqueue with a taken key returns the task already holding it. The product
+//! owns the key and its scope. This module builds one conventional key for a product that maps a
+//! scheduled task firing to a queued task of its own; Forge's scheduled runner claims each firing
+//! itself ([`crate::ScheduledTaskDbStore`]), so a Forge scheduled body needs no dedupe key unless
+//! it enqueues further work that must happen at most once per firing.
 
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, SecondsFormat, Utc};
 
-/// Builds a stable dedupe key for one scheduled task firing:
+/// Builds a stable dedupe key for one product-scheduled firing:
 /// `schedule:<namespace>:<task_name>:<scheduled_at, RFC 3339 in seconds>`, where `namespace` is
 /// the product's reverse-DNS namespace (the one its `ScheduledTaskKey`s and
 /// `LeasedScheduledRuntimeConfig` use).
+///
+/// Use it when a product's scheduled body enqueues a Forge task (or its own row with a dedupe
+/// key) that must happen at most once per firing, across leader handoff, retries and split-brain
+/// windows: pass it to [`crate::NewTask::dedupe`] together with the same namespace's queue. The
+/// Forge scheduled runner already claims every firing through
+/// [`crate::ScheduledTaskDbStore`], so a task body that itself runs once per firing does not need
+/// this key; Forge does not apply it on the body's behalf. Like any dedupe key, it is
+/// product-owned and stays with the queued task until retention purges that task.
 ///
 /// # Errors
 ///

@@ -44,8 +44,8 @@ async fn a_checkpoint_reports_only_what_grew_since_it_was_taken() {
         BufferedWriterState::Running
     );
 
-    // One refusal per writer-side counter (validation, clock), the truncated admission and a key
-    // conflict, and the rows they leave.
+    // One refusal per writer-side counter (validation, clock) and the truncated admission; the
+    // writer mints each record's own key, so no key conflict occurs.
     let mut invalid = request(1);
     invalid.action = String::new();
     assert!(matches!(
@@ -60,13 +60,9 @@ async fn a_checkpoint_reports_only_what_grew_since_it_was_taken() {
     clock.set(time(0));
     let mut first = request(3);
     first.user_agent = Some("u".repeat(513));
-    let mut conflict = first.clone();
-    conflict.entity_id = Some(99);
-    conflict.user_agent = None;
     writer.record(first).await.unwrap();
-    writer.record(conflict).await.unwrap();
     writer.flush(deadline()).await.unwrap();
-    assert_eq!(count(&db).await, 2);
+    assert_eq!(count(&db).await, 1);
 
     let delta = writer.snapshot_since(&mut checkpoint);
     assert_eq!(
@@ -79,7 +75,7 @@ async fn a_checkpoint_reports_only_what_grew_since_it_was_taken() {
         }
     );
     assert_eq!(delta.truncated, 1);
-    assert_eq!(delta.key_conflicts, 1);
+    assert_eq!(delta.key_conflicts, 0);
     assert_eq!(delta.state, BufferedWriterState::Running);
     assert_eq!((delta.batch_failure, delta.direct_failure), (None, None));
 
@@ -116,7 +112,7 @@ async fn a_checkpoint_reports_only_what_grew_since_it_was_taken() {
     assert_eq!(delta.state, BufferedWriterState::Draining);
 
     let report = writer.stop(deadline()).await;
-    assert_eq!(report.snapshot.persisted, 2);
+    assert_eq!(report.snapshot.persisted, 1);
     let delta = writer.snapshot_since(&mut checkpoint);
     assert_eq!(delta.state, BufferedWriterState::Stopped);
     assert_eq!(delta.refused, AuditWriterRefusals::default());

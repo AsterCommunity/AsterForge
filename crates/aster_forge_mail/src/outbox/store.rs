@@ -47,7 +47,7 @@ pub use consumer::{
     DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, MailOutboxClaimed, MailOutboxConsumer, MailOutboxHandler,
 };
 use create::create_row;
-pub use create::{MailOutboxCreate, MailSupersede};
+pub use create::{MailOutboxCreate, MailOutboxDraft, MailSupersede, mail_idempotency_key};
 use entity::{Column, Entity};
 pub use entry::{MailOutboxCreateOutcome, MailOutboxEntry};
 pub use wake::MailOutboxWake;
