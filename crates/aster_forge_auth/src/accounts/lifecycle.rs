@@ -36,6 +36,8 @@ mod tests;
 mod write;
 
 pub use audit::{AccountEvent, AdminAction};
+#[cfg(feature = "legacy-recovery-codes")]
+pub use effect::LegacyRecoveryCodesRemoval;
 pub use effect::{
     AddressStanding, Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links, Notice,
     Purge, Purpose, Reason, Refusal, ResetCredentials, Sessions, Transition, Write,

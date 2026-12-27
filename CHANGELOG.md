@@ -23,8 +23,10 @@
   only when none of Forge's own recovery codes matched, after the attempt budget and under the
   account and factor locks; `replace_recovery_codes_in`, `delete_account_in` and an
   administrator batch's `TemporaryPassword(_, OtherWaysIn::Remove)` delete the account's legacy
-  codes in the same transaction, and `MfaRemoval` gains `legacy_recovery_codes`. The feature,
-  type and methods carry `TODO(1.0)` markers and go at 1.0.
+  codes in the same transaction (the lifecycle's `Effects` gains `legacy_recovery_codes`,
+  `LegacyRecoveryCodesRemoval::Delete`, applied by the executor at the `Mfa` stage), and
+  `MfaRemoval` gains `legacy_recovery_codes`. The feature, type and methods carry `TODO(1.0)`
+  markers and go at 1.0.
 - **CAPTCHA challenges (`aster_forge_captcha` L1, `aster_forge_auth` feature `captcha`, #1007)** —
   a new driver crate holds the two provider shapes a captcha kernel drives: the built-in
   `ImageProvider` (`captcha-rs`, JPEG data URI, the existing readable/balanced/hardened render

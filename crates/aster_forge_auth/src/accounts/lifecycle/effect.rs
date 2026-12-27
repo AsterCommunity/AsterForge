@@ -118,6 +118,10 @@ pub struct Effects<'a> {
     pub sessions: Option<Sessions>,
     /// The account's second factors: kept, to remove, or already removed by the flow.
     pub second_factors: FactorRemoval,
+    /// The product's legacy recovery codes (feature `legacy-recovery-codes`), deleted at the
+    /// `Mfa` stage through the product's hook.
+    #[cfg(feature = "legacy-recovery-codes")]
+    pub legacy_recovery_codes: LegacyRecoveryCodesRemoval,
     /// The account's allowance slots (not its address's).
     pub allowances: Allowances,
     /// The link the event came by is spent: first at the link stage, so one spent meanwhile
@@ -147,6 +151,19 @@ pub enum FactorRemoval {
     /// administrator's removal: whether it removed any decides the rest, so the flow writes the
     /// row, removes them, and asks again); the executor doesn't remove them again.
     Removed,
+}
+
+/// What a transition does with the product's legacy recovery codes (feature
+/// `legacy-recovery-codes`).
+#[cfg(feature = "legacy-recovery-codes")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegacyRecoveryCodesRemoval {
+    /// They stay.
+    #[default]
+    Keep,
+    /// The executor deletes them through the product's
+    /// [`LegacyRecoveryCodes`](crate::mfa::LegacyRecoveryCodes) hook at the `Mfa` stage.
+    Delete,
 }
 
 /// What a transition does with the account's allowance slots (not its address's).
@@ -358,12 +375,25 @@ impl Effects<'_> {
         self.writes.is_empty()
             && self.sessions.is_none()
             && self.second_factors == FactorRemoval::Keep
+            && self.keeps_legacy_recovery_codes()
             && self.allowances == Allowances::Keep
             && self.spend_link.is_none()
             && self.links.is_empty()
             && self.hooks.is_empty()
             && self.purge == Purge::NotQueued
             && self.end == End::Keep
+    }
+
+    /// Whether the product's legacy recovery codes stay (feature `legacy-recovery-codes`).
+    #[cfg(feature = "legacy-recovery-codes")]
+    const fn keeps_legacy_recovery_codes(&self) -> bool {
+        matches!(self.legacy_recovery_codes, LegacyRecoveryCodesRemoval::Keep)
+    }
+
+    /// Whether the product's legacy recovery codes stay: always without the feature.
+    #[cfg(not(feature = "legacy-recovery-codes"))]
+    const fn keeps_legacy_recovery_codes(&self) -> bool {
+        true
     }
 
     /// Whether every effect applies at whatever stage the account is held at: the row's writes
@@ -380,6 +410,7 @@ impl Effects<'_> {
             .any(|write| matches!(write, Write::Create { .. }))
             && self.sessions.is_none()
             && self.second_factors == FactorRemoval::Keep
+            && self.keeps_legacy_recovery_codes()
             && self.allowances == Allowances::Keep
             && self.spend_link.is_none()
             && self.links.is_empty()

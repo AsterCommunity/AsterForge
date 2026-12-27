@@ -431,6 +431,14 @@ impl<H: AccountHooks> Inner<H> {
     ) -> impl Future<Output = Result<Reached<'t>, FlowError<H::Error>>> + 'f {
         async move {
             let mut mfa = mfa;
+            #[cfg(feature = "legacy-recovery-codes")]
+            if effects.legacy_recovery_codes
+                == crate::accounts::lifecycle::LegacyRecoveryCodesRemoval::Delete
+            {
+                self.second_factors
+                    .delete_legacy_recovery_codes_in(mfa.auth())
+                    .await?;
+            }
             if effects.sessions == Some(Sessions::Every) {
                 self.accounts.bump_session_version(&mut mfa).await?;
             }

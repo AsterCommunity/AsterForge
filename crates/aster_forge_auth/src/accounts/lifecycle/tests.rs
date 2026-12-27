@@ -696,7 +696,7 @@ async fn stay_at_stage_refuses_every_stage_bound_effect() {
     };
     let applied = transition.effects;
     assert!(applied.stay_at_stage());
-    let slipped: [(&str, Slip); 9] = [
+    let mut slipped: Vec<(&str, Slip)> = vec![
         ("an insert", |effects| {
             effects.writes.insert(
                 0,
@@ -729,6 +729,10 @@ async fn stay_at_stage_refuses_every_stage_bound_effect() {
         }),
         ("the end of the row", |effects| effects.end = End::Remove),
     ];
+    #[cfg(feature = "legacy-recovery-codes")]
+    slipped.push(("the legacy recovery codes", |effects| {
+        effects.legacy_recovery_codes = LegacyRecoveryCodesRemoval::Delete;
+    }));
     for (name, slip) in slipped {
         let mut effects = applied.clone();
         slip(&mut effects);
@@ -745,8 +749,14 @@ async fn stay_at_stage_refuses_every_stage_bound_effect() {
     assert!(hooked.stay_at_stage());
 }
 
-/// The page shows every event, so the table is checked with every one of them compiled in.
-#[cfg(all(feature = "invitations", feature = "external", feature = "mfa"))]
+/// The page shows every event, so the table is checked with every one of them compiled in
+/// (including the feature whose effect the table names).
+#[cfg(all(
+    feature = "invitations",
+    feature = "external",
+    feature = "mfa",
+    feature = "legacy-recovery-codes"
+))]
 #[test]
 fn the_table_in_the_docs_is_the_code_s() {
     let runtime = tokio::runtime::Builder::new_current_thread()

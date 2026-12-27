@@ -1,6 +1,8 @@
 //! An administrator's batch of changes.
 
 use super::super::audit::AccountEvent;
+#[cfg(feature = "legacy-recovery-codes")]
+use super::super::effect::LegacyRecoveryCodesRemoval;
 use super::super::effect::{AddressStanding, Sessions, Transition, Write};
 use super::super::effect::{Audit, Decision, Effects, FactorRemoval, Hook, Links, Notice};
 use super::super::effect::{Purpose, Reason, Refusal};
@@ -359,5 +361,16 @@ fn ends<'a>(effects: &mut Effects<'a>, written: &[&AdminChange<'a>]) {
         )
     }) {
         effects.hooks.push(Hook::RemoveCredentials);
+    }
+    // Removing the other ways in deletes the product's legacy recovery codes too: a user who is
+    // left only the password leaves the legacy path for good.
+    #[cfg(feature = "legacy-recovery-codes")]
+    if written.iter().any(|change| {
+        matches!(
+            change,
+            AdminChange::TemporaryPassword(_, OtherWaysIn::Remove)
+        )
+    }) {
+        effects.legacy_recovery_codes = LegacyRecoveryCodesRemoval::Delete;
     }
 }
