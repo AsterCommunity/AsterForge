@@ -454,7 +454,7 @@ impl TaskQueue {
             .await
     }
 
-    /// Test support (feature `test-support`, `[dev-dependencies]` only): a [`TaskContext`] for
+    /// Test support (feature `test-support`, `[dev-dependencies]` only): a [`crate::TaskContext`] for
     /// `task`, a task read from this queue (for example through [`Self::find`]), without
     /// claiming or running it, so a product test can call a handler directly. `lease_ttl` and
     /// `heartbeat` are the runner's lease settings, `temp_dir` the attempt's scratch directory,

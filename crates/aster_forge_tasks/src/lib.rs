@@ -60,7 +60,9 @@ pub use queue::context::{TaskContext, TaskProgress};
 pub use queue::dispatch::{DispatchStats, TaskDispatchOutcome};
 pub use queue::ensure::{EnsuredTask, TaskStatus};
 #[cfg(feature = "store")]
-pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFilter, TaskQueue};
+pub use queue::handle::{
+    CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFilter, TaskKindFilter, TaskQueue,
+};
 #[cfg(feature = "store")]
 pub use queue::handler::{TaskEnd, TaskFailure, TaskHandler, TaskRun, TaskStop};
 pub use queue::kind::{TaskKind, TaskKindName, TaskLaneName};
