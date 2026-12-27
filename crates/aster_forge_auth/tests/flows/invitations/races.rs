@@ -285,26 +285,43 @@ pub(super) async fn an_issue_waiting_for_another_finds_the_minute_taken(backend:
     );
     let holding = tokio::spawn({
         let (reached, release, email) = (reached.clone(), release.clone(), email.clone());
+        let wakeup = world.mail_wakeup.clone();
         async move {
-            with_transaction(&AuthConnection::new(&first_db), async |auth| {
-                let issued = first
-                    .issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite")
-                    .await?;
-                reached.notify_one();
-                release.notified().await;
-                Ok::<_, FlowError<HookFailed>>(matches!(issued, InvitationIssue::Issued(_)))
-            })
+            with_transaction_effects(
+                &AuthConnection::new(&first_db),
+                MailOutboxWake::new(wakeup),
+                async |auth, wake| {
+                    let issued = first
+                        .issue_invitation_in(
+                            auth,
+                            &Actor::Offline,
+                            &email,
+                            &REQUEST,
+                            &"invite",
+                            wake,
+                        )
+                        .await?;
+                    reached.notify_one();
+                    release.notified().await;
+                    Ok::<_, FlowError<HookFailed>>(matches!(issued, InvitationIssue::Issued(_)))
+                },
+            )
             .await
         }
     });
     reached.notified().await;
     world.hooks.0.admin_reads.store(true, Ordering::SeqCst);
+    let second_wakeup = world.mail_wakeup.clone();
     let mut waiting = tokio::spawn(async move {
-        with_transaction(&AuthConnection::new(&second_db), async |auth| {
-            second
-                .issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite")
-                .await
-        })
+        with_transaction_effects(
+            &AuthConnection::new(&second_db),
+            MailOutboxWake::new(second_wakeup),
+            async |auth, wake| {
+                second
+                    .issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite", wake)
+                    .await
+            },
+        )
         .await
     });
     wait_for_lock_waiter(&world.db, &[session], &mut waiting, "the second waits").await;

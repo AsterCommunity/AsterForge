@@ -106,9 +106,12 @@ rustls-aws-lc-rs = [
 native-tls = ["lettre/tokio1-native-tls"]
 openapi = ["dep:utoipa"]
 # The `aster_forge_mail_outbox` table: `MailOutboxStore` (a `ForgeStore`), to enqueue and read
-# mail. It never selects a database TLS backend. Runtime-only consumers enable this alone.
+# mail, and `MailOutboxWake`, the commit effect that wakes the dispatcher. It never selects a
+# database TLS backend. Runtime-only consumers enable this alone.
 store = [
     "dep:aster_forge_db",
+    "dep:aster_forge_tasks",
+    "aster_forge_tasks/runtime",
     "dep:chrono",
     "dep:sea-orm",
 ]
@@ -183,6 +186,8 @@ aster_forge_logging = { workspace = true, features = ["test-support"] }
 # component (#605).
 aster_forge_audit = { workspace = true, features = ["migrations"] }
 aster_forge_runtime = { workspace = true, features = ["db"] }
+# `TaskWakeup::observe`, to assert the wake fires at the commit boundary.
+aster_forge_tasks = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 # Tests read the system time directly; the library reads only an injected `Clock`.

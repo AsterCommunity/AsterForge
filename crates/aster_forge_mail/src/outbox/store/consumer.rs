@@ -109,10 +109,11 @@ pub trait MailOutboxHandler: Send + Sync {
 /// listing. The runner sends up to [`MailOutboxHandler::concurrency`] mails at once, wakes when
 /// its [`TaskWakeup`] ([`Self::wakeup`]) is notified, and otherwise polls with idle backoff
 /// ([`MailOutboxHandler::poll_interval`] up to [`MailOutboxHandler::idle_max_interval`]). The
-/// product notifies that wakeup after a transaction that enqueued mail commits
-/// ([`MailOutboxStore::create_in`]); a wakeup is an optimization, never a prerequisite: polling
-/// finds every due row, and a notification never reaches another process (cross-instance
-/// wakeups are #99).
+/// transaction that enqueues mail owns the wake: its [`MailOutboxWake`](super::MailOutboxWake)
+/// is built from this consumer's wakeup, [`MailOutboxStore::create_in`] arms it, and the
+/// transaction's effects boundary notifies it when the commit committed or its outcome is
+/// unknown; a wakeup is an optimization, never a prerequisite: polling finds every due row,
+/// and a notification never reaches another process (cross-instance wakeups are #99).
 ///
 /// The claim, delivery and outcome rules are the outbox's: a claim records its own takeover
 /// deadline and is released unsent when its window left cannot cover the send timeout, the
@@ -177,12 +178,13 @@ impl<H: MailOutboxHandler> MailOutboxConsumer<H> {
         }
     }
 
-    /// The signal to notify after a transaction that enqueued mail commits
-    /// ([`MailOutboxStore::create_in`]): the consumer's runner wakes and sends it at once.
-    /// Clone it into whatever enqueues mail; the account flows must get this handle too. A
-    /// handle made elsewhere (`TaskWakeup::default()`) compiles but wakes nothing: that mail
-    /// then waits for the next poll. A notification never reaches another process either:
-    /// polling finds every due row (cross-instance wakeups are #99).
+    /// The wakeup of the dispatcher's runner, for building the
+    /// [`MailOutboxWake`](super::MailOutboxWake) a mail-enqueueing transaction's effects own
+    /// (`MailOutboxWake::new(consumer.wakeup().clone())`). The create arms it
+    /// ([`MailOutboxStore::create_in`]) and its `finish` wakes the runner at the commit
+    /// boundary. A handle made elsewhere (`TaskWakeup::default()`) compiles but wakes nothing:
+    /// that mail then waits for the next poll. A notification never reaches another process
+    /// either: polling finds every due row (cross-instance wakeups are #99).
     #[must_use]
     pub fn wakeup(&self) -> &TaskWakeup {
         &self.inner.wakeup

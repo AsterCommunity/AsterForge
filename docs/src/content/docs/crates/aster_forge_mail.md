@@ -157,7 +157,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["store"] }
 ```
 
-- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailSupersede`、`MailOutboxCreateOutcome`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
+- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxWake`（入队事务的提交边界唤醒，`TransactionEffects`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailSupersede`、`MailOutboxCreateOutcome`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
 - `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`，返回 `aster_forge_db_migration::legacy::LegacyImport`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
 - `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：这是产品测试唯一的 Forge 测试面（#1001 确认，不改路径/可见性）：outbox 的读取 `MailOutboxStore::find` / `find_latest`（见下）与 `MailOutboxConsumer::dispatch_pass`（在 `runtime-component` 下，见下）、测试 sender 用的 `SmtpFailure::refused` 和 `testing::MemoryMailSender`（`messages()` / `last_message()` 是读已发邮件的唯一方式；`sender()` 返回交给被测代码的 `Arc<dyn MailSender>` 句柄，不读邮件；`memory_sender_ref` 已删除）。`MailOutboxRetryPolicy::delivery_failure_decision` 仍是 crate 私有（`MailOutboxDeliveryFailureDecision`），没有产品测试调用它，所以不导出；真有产品测试需要时再放到 `test-support` 下。`CapturedLogs` 在 `aster_forge_logging::test_support`（不在 mail）。
@@ -174,7 +174,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 
 - 所有进程都只开 `store`，或开了 `runtime-component` 却没有一个进程注册 `consumer.component(..)`：行一直到期，没人发；
 - 某个角色不注册组件（只读 API 进程）：它入队的邮件要等运行 consumer 的进程下一次轮询（最多 `idle_max_interval`），唤醒不跨进程（#99）；
-- 给账号流程或入队路径传了自己造的 `TaskWakeup::default()`，而不是 `consumer.wakeup().clone()`：邮件照样发，只是等到下一次轮询。
+- 给账号流程或入队路径传了自己造的 `TaskWakeup::default()`，而不是 `consumer.wakeup().clone()`（放进 `MailOutboxWake::new`）：邮件照样发，只是等到下一次轮询。
 
 最早一条到期未发的邮件有多老，是一个可行的健康信号（一次带索引的 `MIN` 查询）；等有产品要用时再加，现在不提供。
 
@@ -225,9 +225,9 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready, instance)?;
 
 产品可用的操作：
 
-- `create_in(txn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`txn` 是任何 `InTransaction`（#255）：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`，在 `AuthConnection` 的事务里先绑定 `let txn = auth.transaction();`（按值返回的 `TransactionRef`，`Copy`，#404）再传 `&txn`；连接池不能编译。邮件随产品的写入一起提交，事务回滚则这行不存在。
+- `create_in(txn, request, wake)`：唯一的入队入口，每个幂等键只入队一次（#232）。`txn` 是任何 `InTransaction`（#255）：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`，在 `AuthConnection` 的事务里先绑定 `let txn = auth.transaction();`（按值返回的 `TransactionRef`，`Copy`，#404）再传 `&txn`；连接池不能编译。`wake` 是事务边界持有的 `MailOutboxWake`：`MailOutboxWake::new(consumer.wakeup().clone())`，作为事务的 `TransactionEffects` 交给 `with_transaction_effects` / `with_transaction_effects_retrying`，或嵌在产品自己的副作用收集器里。邮件随产品的写入一起提交，事务回滚则这行不存在。
   - 没有单独的 `create`：AsterDrive（9 处）和 AsterYggdrasil 的每一处生产入队都已经传入产品事务，因为每封邮件都属于一次业务写入（签发 token、修改邮箱、邀请）；独立的 `create` 只会诱导把邮件和它的写入拆进两个事务。确实没有业务写入的邮件，自己开一个 `with_transaction` 再调用 `create_in`。审计不同：普通审计条目走尽力而为的 `AuditWriter`，它从不加入业务事务；原子审计用 `create_in`（#272）。邮件没有尽力而为的路径，因为每一次入队都属于一次业务写入。
-  - `MailOutboxCreate::idempotency_key` 是文本（必填，`String`），标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。`create_in` 按 `aster_forge_utils::idempotency_key::IdempotencyKey` 的规则校验它（1 到 191 字节的可打印 ASCII，不含空格），不合法时在写任何语句之前返回 `MailOutboxStoreError::InvalidIdempotencyKey(IdempotencyKeyError)`（#984）；产品只映射这一个 typed error，不用自己构造 `IdempotencyKey`。入队之后在事务提交时唤醒 dispatcher：`create_in` 不知道产品何时提交，所以不通知；提交后调 `consumer.wakeup().notify()`（或放进产品自己的 `TransactionEffects`，committed 或 unknown 时都调），见下。
+  - `MailOutboxCreate::idempotency_key` 是文本（必填，`String`），标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。`create_in` 按 `aster_forge_utils::idempotency_key::IdempotencyKey` 的规则校验它（1 到 191 字节的可打印 ASCII，不含空格），不合法时在写任何语句之前返回 `MailOutboxStoreError::InvalidIdempotencyKey(IdempotencyKeyError)`（#984）；产品只映射这一个 typed error，不用自己构造 `IdempotencyKey`。入队由 `create_in` 在写行成功或 `AlreadyPresent` 时 arm `wake`；`wake` 的 `TransactionEffects::finish` 在边界上仅当结果 `may_have_committed()`（已提交或结果未知）时 `notify()`，回滚不唤醒。产品不再在提交后自己调 `notify()`（#1010）。
   - 先是一条 `aster_forge_db::lock::insert_locked`（PostgreSQL 和 SQLite 上是不带目标的 `ON CONFLICT DO NOTHING`，任何唯一键被占都跳过这一行；MySQL 上是 `ON DUPLICATE KEY UPDATE id = id`，不是会吞掉其他错误的 `INSERT IGNORE`）。插入成功后读 store 的时钟、用一条 `UPDATE` 写入三个时间，返回 `MailOutboxCreateOutcome::Created(entry)`：由请求、insert 报告的 id 和写入的时间构造，不回读（#211），与之后读到的行在三个后端上完全相同。
   - 键已被占用时，用加锁读读出那一行，比较请求摘要：相同返回 `AlreadyPresent(entry)`（行的当前状态，可能已 claim、已发送、payload 已清空）；不同返回 `MailOutboxStoreError::IdempotencyConflict`（`Display` 不含任何值）。两种情况都没有写入。插入时键被占、读时行已不在（中间被删除）是可重试的 `Database` 错误（归为 serialization failure），同样没有写入。
   - 请求摘要是 SHA-256，只覆盖邮件内容：template code、收件地址、收件人名和 payload 字节，不含任何时间。它在插入时写入，此后不变，所以行被 retry 推迟 `next_attempt_at` 或发送后清空 payload 都不影响比较。编码带版本标签、字段长度前缀，由测试钉住。
@@ -246,7 +246,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready, instance)?;
   - `find(id)`：这一行的当前状态（`status`、`attempt_count`、`last_error`，sent/failed 之后 `payload_json` 是 `StoredMailPayload::CLEARED_JSON`），没有这一行是 `None`。
   - `find_latest(&[MailTemplateCode])`：这些 code 里最近入队的一行（id 最大），不按状态过滤；没有匹配或传空切片是 `None`。测试从它取刚入队的验证链接或邀请；自己检查 `status` / `payload_json`，这样已经发出（payload 已清空）的邮件不会被误当成更早的 pending 行。
   - 产品自己的 `deliver` 无法渲染的行（产品不发送的合法 code、无法解码的 payload）照常用 `create_in` 入队：`create_in` 接受任何合法的 `MailTemplateCode` 和任意 payload 文本，不需要另一个插入入口。
-- **发送：`MailOutboxConsumer`（#452、#100）**。它只作为自己的 runtime 组件运行（`consumer.component(config, after)`，见下文 Runtime Component）：它的 `TaskConsumer` 实现是 crate 私有的，不能放进产品自己的 `BackgroundTaskComponent` 组（那样没有 drain，组件名也不是 `MAIL_OUTBOX_COMPONENT`）；测试用 `task_consumer()`（feature `test-support`）单步 claim / execute：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）。consumer 自己持有唤醒句柄 `consumer.wakeup()`（`TaskWakeup`），产品克隆它，在入队的事务提交之后 `notify()`（`create_in` 不通知，因为它不知道产品何时提交；放进产品自己的 `TransactionEffects` 时 committed 或 unknown 都调，多唤醒一次无害；提交前就调可能赶在行可见之前，那次邮件等下一次轮询，不丢）；账号流程也必须拿这一个句柄：另造的 `TaskWakeup::default()` 能编译，但唤醒不了任何东西，邮件要等下一次轮询。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
+- **发送：`MailOutboxConsumer`（#452、#100）**。它只作为自己的 runtime 组件运行（`consumer.component(config, after)`，见下文 Runtime Component）：它的 `TaskConsumer` 实现是 crate 私有的，不能放进产品自己的 `BackgroundTaskComponent` 组（那样没有 drain，组件名也不是 `MAIL_OUTBOX_COMPONENT`）；测试用 `task_consumer()`（feature `test-support`）单步 claim / execute：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）。consumer 自己持有唤醒句柄 `consumer.wakeup()`（`TaskWakeup`）；产品把它的克隆交给 `MailOutboxWake::new`，作为入队事务的 `TransactionEffects`。`create_in` arm 它，边界在提交成功或结果未知时 notify，回滚不唤醒（#1010）；账号流程同理：另造的 `TaskWakeup::default()` 能编译，但唤醒不了任何东西，邮件要等下一次轮询。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
   - 每封邮件约两次往返：claim 是一条带 fence 的 `UPDATE`，结果标记再一条；一批列出共用一次 `SELECT`。
   - claim 了但还没开始的行（runner 停止或没有空位时）立即释放：一个立即到期的 retry 标记，`attempt_count` 不变。已经开始的发送不会在关机时取消，它在发送超时内结束。
   - `drain()` 在关机时一轮接一轮地发送到期的行，直到某一轮什么都没 claim 或跑满 `drain_max_rounds` 轮（每轮列出最多 `batch_size` 行，逐行 claim、发送）。产品测试要逐轮推进时用 `dispatch_pass()`（feature `test-support`，只放进 dev-dependencies）；生产只用 consumer 的 runner。claim 一批时中途某条 claim 失败，这批已经 claim 到的行立即释放（立即到期，`attempt_count` 和 `last_error` 不变），不会白等整个窗口。
@@ -297,7 +297,7 @@ let consumer = MailOutboxConsumer::new(
     MAIL_OUTBOX_DISPATCH_CONFIG,
     ProductMail { state: state.clone() },
 );
-// 入队的事务提交后通知它（账号流程 #602 也拿这个句柄）：
+// 入队事务的 MailOutboxWake 由它构造（账号流程 #602 也拿这个句柄）：
 let mail_wakeup = consumer.wakeup().clone();
 // 3. 注册组件：Forge 运行 runner，服务停止时停止 claim，关机时在 `after` 里的组件之后 drain。
 AsterRuntime::builder()
@@ -625,7 +625,7 @@ Forge 测试覆盖：
 - 投递失败 decision 分类；
 - UTF-8 安全截断；
 - `mark_sent` 重试的成功和最终失败行为，以及标记什么都没写时立即停止；
-- consumer（三个后端）：入队后 `notify` 唤醒 runner、在一小时的轮询之前发出；并发上限为 2 时三封邮件最多同时投递两封；没开始的 claim 释放为立即到期的 retry、`attempt_count` 不变；每封邮件一条 claim、一条标记（一批列出共用一条 `SELECT`，语句计数器钉住）；
+- consumer（三个后端）：入队经 `with_transaction_effects` 提交后 `MailOutboxWake` 唤醒 runner、在一小时的轮询之前发出（回滚或 `create_in` 失败不唤醒，`AlreadyPresent` 唤醒，未知提交结果也唤醒）；并发上限为 2 时三封邮件最多同时投递两封；没开始的 claim 释放为立即到期的 retry、`attempt_count` 不变；每封邮件一条 claim、一条标记（一批列出共用一条 `SELECT`，语句计数器钉住）；
 - claim 是一条语句（#452）：暂停在读时钟和语句之间（`mail_outbox_claim.read`）拨动时钟，延迟吃掉发送超时时 claim 被释放、不发送，否则按读数的时间和截止时间投递；
 - dispatch 使用 claim 到的行，每次标记（包括 `mark_sent` 重试）都带同一个 fence，`ClaimLost` 计入 `claims_lost` 且不调用 hook；
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；

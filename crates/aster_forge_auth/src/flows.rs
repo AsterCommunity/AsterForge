@@ -511,9 +511,10 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// The flows over `stores`, checking passwords with `credentials` (the product's one
     /// verifier, with its backoff), and their worker, which the product spawns at once
     /// ([`DeferredMailWorker::run`]); requests are refused until it runs. `mail_wakeup` is the
-    /// [`TaskWakeup`] the product's `MailOutboxConsumer` was built with: a delivery notifies it
-    /// once its mail committed, so the mail is sent at once instead of at the consumer's next
-    /// poll. `tasks` is the product's task queue: a deletion queues the account purge in it
+    /// [`TaskWakeup`] the product's `MailOutboxConsumer` was built with: each transaction that
+    /// queues mail holds a `MailOutboxWake` built from it (`MailOutboxWake::new`), and its
+    /// effects boundary notifies it once the commit committed or its outcome is unknown, so the
+    /// mail is sent at once instead of at the consumer's next poll. `tasks` is the product's task queue: a deletion queues the account purge in it
     /// ([`AccountPurge`], whose handler the product registers on its consumers,
     /// [`Self::account_purge`]); the product wakes it after the deletion commits.
     pub fn new(

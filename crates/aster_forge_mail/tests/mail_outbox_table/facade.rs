@@ -197,11 +197,15 @@ pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) 
     let rolled_back = request("rolled-back@example.com");
     let lent_rolled_back = request("lent-rolled-back@example.com");
     let result = transaction::with_transaction(&db, async |txn| {
-        store.create_in(txn, rolled_back.clone()).await?.created();
+        store
+            .create_in(txn, rolled_back.clone(), &mut wake())
+            .await?
+            .created();
         store
             .create_in(
                 &transaction::TransactionRef::new(txn),
                 lent_rolled_back.clone(),
+                &mut wake(),
             )
             .await?
             .created();
@@ -213,11 +217,15 @@ pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) 
 
     // The keys of the rolled-back rows are free again.
     let (entry, lent) = transaction::with_transaction(&db, async |txn| {
-        let entry = store.create_in(txn, rolled_back.clone()).await?.created();
+        let entry = store
+            .create_in(txn, rolled_back.clone(), &mut wake())
+            .await?
+            .created();
         let lent = store
             .create_in(
                 &transaction::TransactionRef::new(txn),
                 lent_rolled_back.clone(),
+                &mut wake(),
             )
             .await?
             .created();
@@ -233,11 +241,14 @@ pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) 
 
     let again = transaction::with_transaction(&db, async |txn| {
         Ok::<_, ProductError>((
-            store.create_in(txn, rolled_back.clone()).await?,
+            store
+                .create_in(txn, rolled_back.clone(), &mut wake())
+                .await?,
             store
                 .create_in(
                     &transaction::TransactionRef::new(txn),
                     lent_rolled_back.clone(),
+                    &mut wake(),
                 )
                 .await?,
         ))

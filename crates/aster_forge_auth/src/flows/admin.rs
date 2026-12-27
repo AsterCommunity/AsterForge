@@ -4,6 +4,8 @@
 
 use std::future::Future;
 
+use aster_forge_mail::MailOutboxWake;
+
 use super::error::FlowError;
 use super::execute::{Executed, Reached};
 use super::hooks::{AccountHooks, AdminRequest};
@@ -90,8 +92,8 @@ impl<'t> Administered<'t> {
         &self.done
     }
 
-    /// Whether a notice went to the outbox: after the transaction commits, notify the outbox
-    /// consumer's wakeup (the one `AccountFlows::new` took), so it goes out at once.
+    /// Whether a notice was written to the outbox; the transaction's [`MailOutboxWake`] wakes
+    /// the dispatcher after the commit.
     #[must_use]
     pub const fn mailed(&self) -> bool {
         self.mailed
@@ -127,7 +129,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// sessions leaves the review due and ends the reset's session: the owner resets again.
     ///
     /// Returns the lock at the last stage, for the product's own writes in the same transaction.
-    /// After the commit, notify the outbox consumer if [`Administered::mailed`].
+    /// `wake` is the transaction's
+    /// [`MailOutboxWake`]: every notice the batch queues arms
+    /// it, so the transaction's effects boundary wakes the dispatcher after the commit.
     ///
     /// # Errors
     ///
@@ -142,6 +146,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         held: AdminHeld<'t>,
         changes: &'f [AdminChange<'f>],
         context: &'f H::Context,
+        wake: &'f mut MailOutboxWake,
     ) -> impl Future<Output = Result<Administered<'t>, FlowError<H::Error>>> + Send + 'f {
         // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
         async move {
@@ -211,8 +216,14 @@ impl<H: AccountHooks> AccountFlows<H> {
                 let Reached::Identity(identity) = reached else {
                     return Err(FlowError::LifecycleMismatch);
                 };
-                let rest =
-                    inner.finish_in(identity, actor.account(), former, transition, Some(context));
+                let rest = inner.finish_in(
+                    identity,
+                    actor.account(),
+                    former,
+                    transition,
+                    Some(context),
+                    wake,
+                );
                 (outcome, done, rest)
             };
             let Executed::Kept { held, mailed } = rest.await? else {

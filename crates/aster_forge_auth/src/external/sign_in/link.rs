@@ -6,7 +6,10 @@ use crate::accounts::Held;
 use crate::sessions::{Recency, SessionLock, SessionProof};
 use crate::stage::{Flow, Identity, NoAccount, Open, Provider};
 use crate::{AuthConnection, AuthTxn};
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_db::transaction::{
+    Attempt, with_transaction_effects_retrying, with_transaction_retrying,
+};
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::callback::PendingLink;
@@ -208,10 +211,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
         let hooks = self.accounts.hooks();
-        let linked = with_transaction_retrying(
+        let linked = with_transaction_effects_retrying(
             &AuthConnection::new(self.accounts.db()),
             &self.retry,
-            |Attempt { txn, .. }| Box::pin(self.link_in(txn, by, &flow_hash, browser, context)),
+            || MailOutboxWake::new(self.accounts.mail_wakeup().clone()),
+            |Attempt { txn, effects, .. }| {
+                Box::pin(self.link_in(txn, by, &flow_hash, browser, context, effects))
+            },
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
                 Abort::NotLinked(_) => false,
@@ -221,10 +227,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         // The cookie clears when the flow is consumed (by the committed link, from its own row) or
         // over; a rolled-back refusal leaves the flow live, and its cookie.
         let (answer, cookies) = match linked {
-            Ok(Some(consumed)) => {
-                self.accounts.mail_wakeup().notify();
-                (LinkCompletion::Linked, browser.clear_of(&consumed))
-            }
+            Ok(Some(consumed)) => (LinkCompletion::Linked, browser.clear_of(&consumed)),
             Ok(None) => (LinkCompletion::SignInAgain, None),
             Err(Abort::NotLinked(NotLinked::Expired)) => (
                 self.already_linked(by, &flow_hash, browser).await?,
@@ -245,6 +248,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         flow_hash: &FlowHash,
         browser: &BrowserProofs<'_>,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<Option<BrowserBinding>, Abort<H::Error>> {
         let SessionLock::Held(held) = self
             .accounts
@@ -296,7 +300,14 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             flow.subject.as_str(),
         );
         self.accounts
-            .identity_linked_in(&held, &policy.display_name, external, identity, context)
+            .identity_linked_in(
+                &held,
+                &policy.display_name,
+                external,
+                identity,
+                context,
+                wake,
+            )
             .await?;
         Ok(Some(consumed))
     }

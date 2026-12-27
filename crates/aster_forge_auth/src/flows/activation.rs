@@ -6,7 +6,8 @@ use crate::accounts::lifecycle::{
 use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
 
@@ -179,12 +180,13 @@ impl<H: AccountHooks> AccountFlows<H> {
         }
         let first_factor = FirstFactor::established(&verified);
         let version = verified.session_version();
-        let activated = with_transaction_retrying(
+        let activated = with_transaction_effects_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
-            |Attempt { txn, .. }| {
+            || MailOutboxWake::new(inner.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
                 Box::pin(async {
-                    match inner.activate(txn, &found, version, context).await {
+                    match inner.activate(txn, &found, version, context, effects).await {
                         Ok(Activated::LinkGone) => Err(Abort::LinkGone),
                         Ok(activated) => Ok(activated),
                         Err(error) => Err(Abort::Failed(error)),
@@ -272,6 +274,7 @@ impl<H: AccountHooks> Inner<H> {
         found: &FoundLink,
         version: SessionVersion,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<Activated, FlowError<H::Error>> {
         let Some(id) = found.subject().account() else {
             return Ok(Activated::Refused);
@@ -314,7 +317,7 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         };
         match self
-            .execute_in(held, None, transition, Some(context))
+            .execute_in(held, None, transition, Some(context), wake)
             .await?
         {
             Executed::Kept { .. } if refused => Ok(Activated::Refused),
@@ -338,10 +341,11 @@ impl<H: AccountHooks> Inner<H> {
         let Some(id) = found.subject().account() else {
             return Ok(());
         };
-        with_transaction_retrying(
+        with_transaction_effects_retrying(
             &AuthConnection::new(self.db()),
             retry,
-            |Attempt { txn, .. }| {
+            || MailOutboxWake::new(self.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
                 Box::pin(async {
                     let AccountLock::Held(held) = self.accounts.lock(txn, id).await? else {
                         return Ok(());
@@ -357,7 +361,7 @@ impl<H: AccountHooks> Inner<H> {
                         Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
                     };
                     match self
-                        .execute_in(held, None, transition, Some(context))
+                        .execute_in(held, None, transition, Some(context), effects)
                         .await?
                     {
                         Executed::Kept { .. } => Ok(()),

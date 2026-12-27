@@ -5,6 +5,7 @@
 use crate::accounts::lifecycle::{self, AccountEvent, Event, Live, State};
 use std::time::Duration;
 
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
@@ -27,8 +28,8 @@ use aster_forge_audit::AuditLogCreate;
 #[must_use]
 pub enum EmailCodeSend {
     /// A new code is in the outbox, to the account's address; any code mailed before it no longer
-    /// works, and an unsent mail of one is superseded. After the commit, wake the outbox's
-    /// consumer.
+    /// works, and an unsent mail of one is superseded. The transaction's `MailOutboxWake` wakes
+    /// the outbox's dispatcher after the commit.
     Sent {
         /// When the code stops working.
         expires_at: DateTime<Utc>,
@@ -135,7 +136,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// and this pending sign-in, replacing any earlier one and keeping the attempts the one it
     /// replaces had left for this sign-in ([`EmailCodeSend::SignInAgain`] when none are); its mail ([`FlowMail::EmailCode`], superseding an unsent one)
     /// and its audit ([`AccountEvent::EmailCodeSent`]). Mailing a code does not complete the
-    /// sign-in: the code is then given to the second-factor step.
+    /// sign-in: the code is then given to the second-factor step. `wake` is the product
+    /// transaction's [`MailOutboxWake`]: the code's create arms it, and the transaction's effects
+    /// boundary wakes the dispatcher after the commit.
     ///
     /// # Errors
     ///
@@ -144,6 +147,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         pending: PendingSignIn<'_, Flow, Continued>,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<EmailCodeSend, FlowError<H::Error>> {
         if !self.has_email_codes_in(&pending).await? {
             return Ok(EmailCodeSend::NotOffered);
@@ -192,7 +196,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         });
         // A sign-in's code is composed outside a delivery: no profile.
         inner
-            .queue_mail_in(token.auth(), &mail, None, context)
+            .queue_mail_in(token.auth(), &mail, None, context, wake)
             .await?;
         inner
             .audit_in(

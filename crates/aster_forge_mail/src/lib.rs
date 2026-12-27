@@ -11,7 +11,8 @@
 //! Features:
 //!
 //! - `store`: the `aster_forge_mail_outbox` table, owned by this crate (RFC 0001):
-//!   `MailOutboxStore`, a `ForgeStore` built from a `ForgeReady`. Runtime-only
+//!   `MailOutboxStore`, a `ForgeStore` built from a `ForgeReady`, and `MailOutboxWake`, the
+//!   transaction effect that wakes the dispatcher when an enqueue commits. Runtime-only
 //!   consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set
 //!   `migrations()` and the legacy-table import (`legacy`), for the component
@@ -78,7 +79,8 @@ pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
     DOMAIN, MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreate, MailOutboxCreateOutcome,
-    MailOutboxEntry, MailOutboxField, MailOutboxStore, MailOutboxStoreError, MailSupersede,
+    MailOutboxEntry, MailOutboxField, MailOutboxStore, MailOutboxStoreError, MailOutboxWake,
+    MailSupersede,
 };
 // The retention cleanup the upkeep runs; tests pass their own budget.
 #[cfg(feature = "test-support")]

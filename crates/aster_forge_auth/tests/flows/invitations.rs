@@ -47,11 +47,15 @@ async fn issue(
     email: &str,
 ) -> Result<InvitationIssue, FlowError<HookFailed>> {
     let email = NormalizedEmail::parse(email).expect("address");
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        flows
-            .issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite")
-            .await
-    })
+    with_transaction_effects(
+        &AuthConnection::new(&world.db),
+        world.wake(),
+        async |auth, wake| {
+            flows
+                .issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite", wake)
+                .await
+        },
+    )
     .await
 }
 
@@ -569,7 +573,15 @@ async fn the_invitation_futures_fit_the_stack_budget() {
     let (flows, _worker) = world.flows();
     let email = NormalizedEmail::parse("sam@example.com").expect("address");
     let issue = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite");
+        let mut wake = world.wake();
+        let issue = flows.issue_invitation_in(
+            auth,
+            &Actor::Offline,
+            &email,
+            &REQUEST,
+            &"invite",
+            &mut wake,
+        );
         let size = std::mem::size_of_val(&issue);
         let InvitationIssue::Issued(_) = issue.await? else {
             panic!("issued");

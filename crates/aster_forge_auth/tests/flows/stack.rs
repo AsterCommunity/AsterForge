@@ -64,7 +64,8 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
             panic!("the target is live");
         };
         let changes = [AdminChange::EndSessions];
-        let administer = flows.administer_in(held, &changes, &"admin");
+        let mut wake = world.wake();
+        let administer = flows.administer_in(held, &changes, &"admin", &mut wake);
         let size = std::mem::size_of_val(&administer);
         let _administered = administer.await?;
         Ok::<_, FlowError<HookFailed>>(size)

@@ -180,17 +180,21 @@ pub(super) async fn administer_as(
     change: AdminChange<'_>,
 ) -> (AdminOutcome, bool) {
     let accounts = world.accounts.clone();
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let AdminLock::Held(held) = accounts
-            .lock_for_admin(auth, actor, AccountId::new(target), Recency::Any)
-            .await
-            .map_err(FlowError::Accounts)?
-        else {
-            panic!("the target is live and the actor signed in");
-        };
-        let done = flows.administer_in(held, &[change], &"admin").await?;
-        Ok::<_, FlowError<HookFailed>>((done.outcome(), done.mailed()))
-    })
+    with_transaction_effects(
+        &AuthConnection::new(&world.db),
+        world.wake(),
+        async |auth, wake| {
+            let AdminLock::Held(held) = accounts
+                .lock_for_admin(auth, actor, AccountId::new(target), Recency::Any)
+                .await
+                .map_err(FlowError::Accounts)?
+            else {
+                panic!("the target is live and the actor signed in");
+            };
+            let done = flows.administer_in(held, &[change], &"admin", wake).await?;
+            Ok::<_, FlowError<HookFailed>>((done.outcome(), done.mailed()))
+        },
+    )
     .await
     .expect("administer")
 }

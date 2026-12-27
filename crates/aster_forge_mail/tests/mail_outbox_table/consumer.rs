@@ -145,8 +145,8 @@ impl Runner {
     }
 }
 
-/// A mail enqueued after the runner went idle goes out at the wakeup the product sends after its
-/// commit, long before the next poll (an hour away).
+/// A mail enqueued after the runner went idle goes out at the wakeup the create's own commit
+/// sends, long before the next poll (an hour away).
 pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
@@ -157,16 +157,22 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
         threshold_config(),
         GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     );
-    // What the product clones into whatever enqueues mail (#605).
+    // What the product keeps for the transaction's `MailOutboxWake` (#605).
     let wakeup = consumer.wakeup().clone();
     let (runner, status) = spawn_runner(&consumer);
     until("the runner made its startup claim", || status.ready()).await;
 
-    let _queued = enqueue(&store, &db, request("woken@example.com"))
-        .await
-        .expect("enqueue")
-        .created();
-    wakeup.notify();
+    let _ = transaction::with_transaction_effects(
+        &db,
+        MailOutboxWake::new(wakeup),
+        async |txn, wake| {
+            store
+                .create_in(txn, request("woken@example.com"), wake)
+                .await
+        },
+    )
+    .await
+    .expect("enqueue");
     until("the mail went out", || captured(&sender).len() == 1).await;
     runner.shutdown().await.expect("clean shutdown");
     assert_eq!(store.count_active().await.expect("count"), 0);
@@ -235,10 +241,10 @@ async fn mail_and_audit(
     (store, db_handles, audit)
 }
 
-/// A background-task group whose worker enqueues one last mail as it stops, notifies `wakeup`
-/// after the commit, as a product does, and then stays until `hold` is notified: the mail
-/// component's shutdown cannot begin before that, so a runner that ignored the service's stop
-/// would have the time to claim the last mail.
+/// A background-task group whose worker enqueues one last mail as it stops, through the mail
+/// domain's commit-boundary wake as a product does, and then stays until `hold` is notified:
+/// the mail component's shutdown cannot begin before that, so a runner that ignored the
+/// service's stop would have the time to claim the last mail.
 fn last_mail_producer(
     store: &MailOutboxStore,
     db: &DatabaseConnection,
@@ -253,11 +259,17 @@ fn last_mail_producer(
             let mut tasks = aster_forge_tasks::BackgroundTasks::with_shutdown_token(stop.clone());
             tasks.push(async move {
                 stop.cancelled().await;
-                enqueue(&store, &db, request("last@example.com"))
-                    .await
-                    .expect("enqueue")
-                    .created();
-                wakeup.notify();
+                let _ = transaction::with_transaction_effects(
+                    &db,
+                    MailOutboxWake::new(wakeup),
+                    async |txn, wake| {
+                        store
+                            .create_in(txn, request("last@example.com"), wake)
+                            .await
+                    },
+                )
+                .await
+                .expect("enqueue");
                 events.lock().unwrap().push("producer stopped".to_owned());
                 hold.notified().await;
             });
@@ -371,11 +383,17 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
 
     // One mail in flight, held by the gate when shutdown begins.
     until("the runner is ready", || status.ready()).await;
-    let _first = enqueue(&store, &db, request("first@example.com"))
-        .await
-        .expect("enqueue")
-        .created();
-    consumer.wakeup().notify();
+    let _ = transaction::with_transaction_effects(
+        &db,
+        MailOutboxWake::new(consumer.wakeup().clone()),
+        async |txn, wake| {
+            store
+                .create_in(txn, request("first@example.com"), wake)
+                .await
+        },
+    )
+    .await
+    .expect("enqueue");
     until("the first delivery started", || {
         in_flight.load(Ordering::SeqCst) == 1
     })

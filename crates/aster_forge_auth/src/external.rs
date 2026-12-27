@@ -108,7 +108,7 @@
 //! use aster_forge_auth::flows::{AccountFlows, AccountHooks};
 //!
 //! fn call<H: AccountHooks>(flows: &AccountFlows<H>) {
-//!     let _ = flows.mail_external_step_in(todo!(), todo!(), todo!());
+//!     let _ = flows.mail_external_step_in(todo!(), todo!(), todo!(), todo!());
 //! }
 //! ```
 //!
@@ -124,7 +124,7 @@
 //! use aster_forge_auth::flows::{AccountFlows, AccountHooks};
 //!
 //! fn call<H: AccountHooks>(flows: &AccountFlows<H>) {
-//!     let _ = flows.identity_linked_in(todo!(), todo!(), todo!(), todo!());
+//!     let _ = flows.identity_linked_in(todo!(), todo!(), todo!(), todo!(), todo!());
 //! }
 //! ```
 //!

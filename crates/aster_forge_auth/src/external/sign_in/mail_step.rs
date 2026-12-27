@@ -14,7 +14,10 @@ use crate::verification::{
 };
 use crate::{AuthConnection, AuthTxn};
 use aster_forge_crypto::Sha256Hasher;
-use aster_forge_db::transaction::{Attempt, with_transaction, with_transaction_retrying};
+use aster_forge_db::transaction::{
+    Attempt, with_transaction, with_transaction_effects_retrying, with_transaction_retrying,
+};
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
@@ -199,11 +202,12 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Ok(Answered::new(MailStepRequest::InvalidAddress, Vec::new()));
         };
         let hooks = self.accounts.hooks();
-        let asked = with_transaction_retrying(
+        let asked = with_transaction_effects_retrying(
             &AuthConnection::new(self.accounts.db()),
             &self.retry,
-            |Attempt { txn, .. }| {
-                Box::pin(self.ask_in(txn, link, browser, &address, &origin, context))
+            || MailOutboxWake::new(self.accounts.mail_wakeup().clone()),
+            |Attempt { txn, effects, .. }| {
+                Box::pin(self.ask_in(txn, link, browser, &address, &origin, context, effects))
             },
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
@@ -212,12 +216,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         )
         .await;
         let (answer, provider) = match asked {
-            Ok((mailed, provider)) => {
-                if mailed {
-                    self.accounts.mail_wakeup().notify();
-                }
-                (MailStepRequest::Sent, Some(provider))
-            }
+            Ok((_, provider)) => (MailStepRequest::Sent, Some(provider)),
             Err(Abort::Limited(retry_after)) => (MailStepRequest::Limited { retry_after }, None),
             Err(Abort::Refused(why)) => (MailStepRequest::Refused(why), None),
             Err(Abort::Paste) => (MailStepRequest::StartAgain, None),
@@ -244,6 +243,10 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     }
 
     /// The ask's transaction: whether a mail went, and the flow's provider.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an ask carries the transaction, pending link, browser, address, origin, context and the transaction's wake"
+    )]
     async fn ask_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -252,6 +255,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         address: &NormalizedEmail,
         origin: &PublicOrigin,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<(bool, crate::external::store::ProviderId), Abort<H::Error>> {
         let auth = auth.advance::<Flow>();
         let flow_hash = FlowHash::of(link.as_str());
@@ -332,7 +336,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 pending: link.as_str(),
             };
             self.accounts
-                .mail_external_step_in(&auth, step, context)
+                .mail_external_step_in(&auth, step, context, wake)
                 .await?;
         }
         Ok((mailed.is_some(), flow.provider))
