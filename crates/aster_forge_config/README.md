@@ -13,11 +13,11 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ## Installation
 
-This checkout targets `0.1.0-alpha.4`. Check crates.io for published availability.
+This checkout targets `0.1.0-alpha.5`. Check crates.io for published availability.
 
 ```toml
 [dependencies]
-aster_forge_config = "=0.1.0-alpha.4"
+aster_forge_config = "=0.1.0-alpha.5"
 ```
 
 ## Features
@@ -69,7 +69,7 @@ before namespace and origin filtering. This is independent of transport and relo
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_config)
-- [Rust API reference](https://docs.rs/aster_forge_config/0.1.0-alpha.4)
+- [Rust API reference](https://docs.rs/aster_forge_config/0.1.0-alpha.5)
 
 This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
