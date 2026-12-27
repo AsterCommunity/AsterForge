@@ -572,22 +572,19 @@ async fn the_invitation_futures_fit_the_stack_budget() {
     let world = world(db).await;
     let (flows, _worker) = world.flows();
     let email = NormalizedEmail::parse("sam@example.com").expect("address");
-    let issue = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let mut wake = world.wake();
-        let issue = flows.issue_invitation_in(
-            auth,
-            &Actor::Offline,
-            &email,
-            &REQUEST,
-            &"invite",
-            &mut wake,
-        );
-        let size = std::mem::size_of_val(&issue);
-        let InvitationIssue::Issued(_) = issue.await? else {
-            panic!("issued");
-        };
-        Ok::<_, FlowError<HookFailed>>(size)
-    })
+    let issue = with_transaction_effects(
+        &AuthConnection::new(&world.db),
+        world.wake(),
+        async |auth, wake| {
+            let issue =
+                flows.issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite", wake);
+            let size = std::mem::size_of_val(&issue);
+            let InvitationIssue::Issued(_) = issue.await? else {
+                panic!("issued");
+            };
+            Ok::<_, FlowError<HookFailed>>(size)
+        },
+    )
     .await
     .expect("issued");
     let found = flows
