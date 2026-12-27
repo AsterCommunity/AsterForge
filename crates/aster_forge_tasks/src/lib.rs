@@ -60,7 +60,9 @@ pub use queue::context::{TaskContext, TaskProgress};
 pub use queue::dispatch::{DispatchStats, TaskDispatchOutcome};
 pub use queue::ensure::{EnsuredTask, TaskStatus};
 #[cfg(feature = "store")]
-pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFilter, TaskQueue};
+pub use queue::handle::{
+    CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFilter, TaskKindFilter, TaskQueue,
+};
 #[cfg(feature = "store")]
 pub use queue::handler::{TaskEnd, TaskFailure, TaskHandler, TaskRun, TaskStop};
 pub use queue::kind::{TaskKind, TaskKindName, TaskLaneName};
@@ -129,3 +131,35 @@ pub use upkeep::{
     Retention, RetentionDays, RetentionDaysBounds, RetentionSetting, UpkeepInterval,
     UpkeepIntervalBounds, UpkeepSettings, UpkeepSteps,
 };
+
+/// Test support (feature `test-support`, `[dev-dependencies]` only): seams a product's tests
+/// drive where its own handlers and consumers meet Forge's runners.
+#[cfg(feature = "test-support")]
+pub mod testing {
+    use std::path::{Path, PathBuf};
+
+    pub use crate::queue::consumer::TaskConsumerReport;
+    use crate::{ProcessingToken, TaskConsumer, TaskConsumerConfig, TaskRuntimeStatus};
+
+    /// Runs one lane's consumer loop until `stop_claiming` cancels it, exactly as the component
+    /// runs it, and returns the runner's [`TaskConsumerReport`].
+    ///
+    /// # Errors
+    ///
+    /// When the consumer's shutdown budget is invalid, or the runner cannot start its wakeup.
+    pub async fn run_task_consumer<C: TaskConsumer>(
+        consumer: C,
+        stop_claiming: tokio_util::sync::CancellationToken,
+        config: TaskConsumerConfig,
+        status: TaskRuntimeStatus,
+    ) -> crate::Result<TaskConsumerReport> {
+        crate::queue::consumer::run_task_consumer(consumer, stop_claiming, config, status).await
+    }
+
+    /// The scratch directory of one attempt under `temp_root`, for a product test that asserts
+    /// a handler wrote its files there.
+    #[must_use]
+    pub fn task_token_temp_dir(temp_root: &Path, task_id: i64, token: ProcessingToken) -> PathBuf {
+        crate::runtime::temp::task_token_temp_dir(temp_root, task_id, token)
+    }
+}

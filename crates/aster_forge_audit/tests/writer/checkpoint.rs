@@ -30,10 +30,9 @@ async fn a_checkpoint_reports_only_what_grew_since_it_was_taken() {
 
     // Before anything ran: no growth, and the writer is not started.
     let delta = writer.snapshot_since(&mut checkpoint);
-    assert_eq!(delta.refused_full, 0);
-    assert_eq!(delta.refused_not_running, 0);
-    assert_eq!(delta.refused_invalid, 0);
-    assert_eq!(delta.refused_clock, 0);
+    assert_eq!(delta.refused, AuditWriterRefusals::default());
+    assert!(!delta.refused.any());
+    assert_eq!(delta.refused.total(), 0);
     assert_eq!(delta.truncated, 0);
     assert_eq!(delta.key_conflicts, 0);
     assert_eq!(delta.state, BufferedWriterState::Created);
@@ -70,23 +69,35 @@ async fn a_checkpoint_reports_only_what_grew_since_it_was_taken() {
     assert_eq!(count(&db).await, 2);
 
     let delta = writer.snapshot_since(&mut checkpoint);
-    assert_eq!(delta.refused_invalid, 1);
-    assert_eq!(delta.refused_clock, 1);
+    assert_eq!(
+        delta.refused,
+        AuditWriterRefusals {
+            full: 0,
+            not_running: 0,
+            invalid: 1,
+            clock: 1,
+        }
+    );
     assert_eq!(delta.truncated, 1);
     assert_eq!(delta.key_conflicts, 1);
-    assert_eq!((delta.refused_full, delta.refused_not_running), (0, 0));
     assert_eq!(delta.state, BufferedWriterState::Running);
     assert_eq!((delta.batch_failure, delta.direct_failure), (None, None));
 
     // A check with no activity since the last one reports nothing, while the cumulative snapshot
     // still holds the totals: one historical drop no longer latches a health check.
     let delta = writer.snapshot_since(&mut checkpoint);
-    assert_eq!(delta.refused_invalid, 0);
-    assert_eq!((delta.refused_full, delta.refused_not_running), (0, 0));
-    assert_eq!(delta.refused_clock, 0);
+    assert_eq!(delta.refused, AuditWriterRefusals::default());
     assert_eq!(delta.truncated, 0);
     assert_eq!(delta.key_conflicts, 0);
-    assert_eq!(writer.snapshot().refused_invalid, 1);
+    assert_eq!(
+        writer.snapshot().refusals(),
+        AuditWriterRefusals {
+            full: 0,
+            not_running: 0,
+            invalid: 1,
+            clock: 1,
+        }
+    );
 
     // Draining refuses admission as NotRunning, recorded in its own interval and state.
     writer.begin_drain();
@@ -95,23 +106,20 @@ async fn a_checkpoint_reports_only_what_grew_since_it_was_taken() {
         Err(AuditRecordError::NotRunning)
     ));
     let delta = writer.snapshot_since(&mut checkpoint);
-    assert_eq!(delta.refused_not_running, 1);
-    assert_eq!(delta.refused_full, 0);
+    assert_eq!(
+        delta.refused,
+        AuditWriterRefusals {
+            not_running: 1,
+            ..AuditWriterRefusals::default()
+        }
+    );
     assert_eq!(delta.state, BufferedWriterState::Draining);
 
     let report = writer.stop(deadline()).await;
     assert_eq!(report.snapshot.persisted, 2);
     let delta = writer.snapshot_since(&mut checkpoint);
     assert_eq!(delta.state, BufferedWriterState::Stopped);
-    assert_eq!(
-        (
-            delta.refused_full,
-            delta.refused_not_running,
-            delta.refused_invalid,
-            delta.refused_clock
-        ),
-        (0, 0, 0, 0)
-    );
+    assert_eq!(delta.refused, AuditWriterRefusals::default());
     db.close().await.unwrap();
 }
 
@@ -134,10 +142,10 @@ async fn a_full_refusal_is_delta_counted_without_the_store() {
         Err(AuditRecordError::Full)
     ));
     let delta = writer.snapshot_since(&mut checkpoint);
-    assert_eq!(delta.refused_full, 1);
+    assert_eq!(delta.refused.full, 1);
     assert_eq!(delta.state, BufferedWriterState::Running);
     assert_eq!(writer.snapshot().writer.refused.full, 1);
-    assert_eq!(writer.snapshot_since(&mut checkpoint).refused_full, 0);
+    assert_eq!(writer.snapshot_since(&mut checkpoint).refused.full, 0);
     writer.stop(deadline()).await;
     db.close().await.unwrap();
 }
@@ -164,10 +172,10 @@ async fn a_checkpoint_from_another_writer_counts_the_new_writers_totals() {
     assert!(rebuilt.record(invalid).await.is_err());
     let delta = rebuilt.snapshot_since(&mut checkpoint);
     assert_eq!(
-        delta.refused_invalid, 1,
+        delta.refused.invalid, 1,
         "the old writer's baseline must not swallow the rebuilt writer's refusal"
     );
-    assert_eq!(rebuilt.snapshot_since(&mut checkpoint).refused_invalid, 0);
+    assert_eq!(rebuilt.snapshot_since(&mut checkpoint).refused.invalid, 0);
     rebuilt.stop(deadline()).await;
     db.close().await.unwrap();
 }
@@ -207,4 +215,32 @@ async fn a_failing_lane_shows_in_the_delta() {
     assert_eq!(delta.batch_failure, None);
     direct.stop(Instant::now()).await;
     db.close().await.unwrap();
+}
+
+/// A combined refusal view sums with saturation and `any` names every refusal reason.
+#[test]
+fn refusal_totals_saturate_and_any_covers_each_reason() {
+    let none = AuditWriterRefusals::default();
+    assert!(!none.any());
+    assert_eq!(none.total(), 0);
+    for refusals in [
+        AuditWriterRefusals { full: 1, ..none },
+        AuditWriterRefusals {
+            not_running: 1,
+            ..none
+        },
+        AuditWriterRefusals { invalid: 1, ..none },
+        AuditWriterRefusals { clock: 1, ..none },
+    ] {
+        assert!(refusals.any(), "{refusals:?}");
+        assert_eq!(refusals.total(), 1, "{refusals:?}");
+    }
+    let all = AuditWriterRefusals {
+        full: u64::MAX,
+        not_running: 1,
+        invalid: 2,
+        clock: 3,
+    };
+    assert!(all.any());
+    assert_eq!(all.total(), u64::MAX, "total saturates");
 }

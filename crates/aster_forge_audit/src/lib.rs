@@ -112,7 +112,7 @@ pub use csv_export::{
 #[cfg(feature = "store")]
 pub use db_writer::{
     AuditFinishError, AuditLogBufferConfig, AuditRecordError, AuditWriter, AuditWriterCheckpoint,
-    AuditWriterDelta, AuditWriterSnapshot, DEFAULT_AUDIT_LOG_BATCH_SIZE,
+    AuditWriterDelta, AuditWriterRefusals, AuditWriterSnapshot, DEFAULT_AUDIT_LOG_BATCH_SIZE,
     DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER, DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, finish_audit,
 };
 #[cfg(feature = "migrations")]

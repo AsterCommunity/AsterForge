@@ -3,16 +3,20 @@
 
 use aster_forge_api::{CursorPage, PageLimit, SortOrder};
 use aster_forge_db::DbError;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait, Condition, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QuerySelect,
     sea_query::Expr,
 };
 
+use super::batch::derived_key_text;
+use super::digest::{RequestFields, request_digest};
 use super::entity::{Column, Entity};
 use super::order::keyset;
 use super::{
-    AuditLogCursor, AuditLogEntry, AuditLogOrder, AuditLogSortKey, AuditLogStore, Result, database,
+    AuditLogCursor, AuditLogEntry, AuditLogOrder, AuditLogSortKey, AuditLogStore, AuditRecord,
+    Result, database,
 };
 
 /// The largest page [`AuditLogStore::find_created_between`] returns.
@@ -116,6 +120,64 @@ fn created_between(start: DateTime<Utc>, end: DateTime<Utc>) -> Condition {
 }
 
 impl AuditLogStore {
+    /// The row holding `key`, the key's position in the idempotency contract: a create that used
+    /// it either stored that row or found it ([`AuditLogCreateOutcome`](super::AuditLogCreateOutcome)).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database operation fails.
+    pub async fn find_by_idempotency_key(
+        &self,
+        key: &IdempotencyKey,
+    ) -> Result<Option<AuditLogEntry>> {
+        Entity::find()
+            .filter(Column::IdempotencyKey.eq(key.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(database)
+            .map(|row| row.map(AuditLogEntry::from))
+    }
+
+    /// The stored row of a writer-accepted `record`: the row under its idempotency key when
+    /// that row holds the same request content, or the row under a derived conflict key the
+    /// writer stores an entry with when its key belongs to a different request (#457); the
+    /// writer derives again when that key is taken too, and this lookup follows the same chain.
+    /// A row under any key in the chain is returned only when its request digest equals the
+    /// record's; `None` when the chain ends at a missing key. A record the writer may have
+    /// stored before a lost answer is found without scanning a time range.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database operation fails.
+    pub async fn find_record(&self, record: &AuditRecord) -> Result<Option<AuditLogEntry>> {
+        let request = record.request();
+        let digest = request_digest(&RequestFields {
+            user_id: request.user_id,
+            action: &request.action,
+            entity_type: &request.entity_type,
+            entity_id: request.entity_id,
+            entity_name: request.entity_name.as_deref(),
+            details: request.details.as_deref(),
+            ip_address: request.ip_address.as_deref(),
+            user_agent: request.user_agent.as_deref(),
+        });
+        let mut key = request.idempotency_key.as_str().to_owned();
+        loop {
+            let row = Entity::find()
+                .filter(Column::IdempotencyKey.eq(key.as_str()))
+                .one(&self.db)
+                .await
+                .map_err(database)?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            if row.request_digest.as_slice() == digest.as_slice() {
+                return Ok(Some(AuditLogEntry::from(row)));
+            }
+            key = derived_key_text(&key, &digest);
+        }
+    }
+
     /// Counts rows created in `[start, end)`.
     ///
     /// # Errors

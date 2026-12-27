@@ -48,9 +48,15 @@ async fn injected_refusals_answer_admission_and_count_in_the_snapshot() {
         Err(AuditRecordError::Invalid { .. })
     ));
     let snapshot = writer.snapshot();
-    assert_eq!(snapshot.writer.refused.full, 1);
-    assert_eq!(snapshot.writer.refused.not_running, 0);
-    assert_eq!(snapshot.refused_invalid, 1);
+    assert_eq!(
+        snapshot.refusals(),
+        AuditWriterRefusals {
+            full: 1,
+            not_running: 0,
+            invalid: 1,
+            clock: 0,
+        }
+    );
     assert_eq!(
         snapshot.writer.queued, 0,
         "an injected refusal never queues a record"
@@ -66,9 +72,17 @@ async fn injected_refusals_answer_admission_and_count_in_the_snapshot() {
     assert_eq!(snapshot.writer.refused.full, 1);
     assert_eq!(writer.unconfirmed(), []);
     let delta = writer.snapshot_since(&mut checkpoint);
-    assert_eq!(delta.refused_full, 1);
-    assert_eq!(delta.refused_not_running, 1);
-    assert_eq!(delta.refused_invalid, 1);
+    assert_eq!(
+        delta.refused,
+        AuditWriterRefusals {
+            full: 1,
+            not_running: 1,
+            invalid: 1,
+            clock: 0,
+        }
+    );
+    assert!(delta.refused.any());
+    assert_eq!(delta.refused.total(), 3);
 
     // Clearing the fault resumes normal admission and writes.
     faults.clear();
@@ -83,7 +97,7 @@ async fn injected_refusals_answer_admission_and_count_in_the_snapshot() {
             not_running: 1
         }
     );
-    assert_eq!(writer.snapshot_since(&mut checkpoint).refused_full, 0);
+    assert_eq!(writer.snapshot_since(&mut checkpoint).refused.full, 0);
     writer.stop(deadline()).await;
     db.close().await.unwrap();
 }

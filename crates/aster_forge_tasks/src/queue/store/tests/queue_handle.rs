@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::enqueue::{claim_cancellation_one, claim_one};
 use super::*;
+use crate::queue::handle::TaskKindFilter;
 use crate::queue::store::apply::{FailureWrite, TaskChange};
 use crate::{
     CancelOutcome, Enqueued, NewTask, RetryOutcome, TaskEntry, TaskFilter, TaskKind, TaskKindName,
@@ -331,7 +332,7 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
     assert_eq!(second.items.len(), 2);
     assert_eq!(second.next_cursor.map(|cursor: IdCursor| cursor.id), None);
     let renders = TaskFilter {
-        kind: Some(Compress::KIND),
+        kind: TaskKindFilter::Only(Compress::KIND),
         subject: Some("user:1"),
         statuses: &[TaskStatus::Pending],
     };
@@ -387,6 +388,10 @@ async fn a_page_reports_the_size_it_used(backend: Backend) {
 /// A purge deletes only the finished tasks its filter names: by kind and subject, and by status
 /// among the finished ones; a filter naming only live statuses deletes nothing, and the default
 /// filter deletes every finished task.
+#[expect(
+    clippy::too_many_lines,
+    reason = "test code: one scenario reads top to bottom"
+)]
 async fn purges_take_the_list_filter(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queue = queue(&tasks);
@@ -442,33 +447,67 @@ async fn purges_take_the_list_filter(backend: Backend) {
             .expect("list");
         entry_ids(&page.items)
     };
-    let purge = async |filter: TaskFilter<'_>| {
+    let purge = async |filter: TaskFilter<'_>, before: chrono::DateTime<chrono::Utc>| {
         queue
-            .purge_finished(&filter, Duration::from_secs(1), 10)
+            .purge_finished_before(&filter, before, 10)
             .await
             .expect("purge")
     };
-    let only_live = purge(TaskFilter {
-        statuses: &[TaskStatus::Pending, TaskStatus::Processing],
-        ..TaskFilter::default()
-    })
+    let before = at(101);
+    for live in [
+        TaskStatus::Pending,
+        TaskStatus::Processing,
+        TaskStatus::Canceling,
+        TaskStatus::Retry,
+    ] {
+        let error = queue
+            .purge_finished_before(
+                &TaskFilter {
+                    statuses: &[TaskStatus::Canceled, live],
+                    ..TaskFilter::default()
+                },
+                before,
+                10,
+            )
+            .await
+            .expect_err("a live status is refused");
+        assert!(
+            matches!(error, TaskStoreError::NonFinishedPurgeStatus { status } if status == live),
+            "{error:?}"
+        );
+    }
+    let nothing = purge(
+        TaskFilter {
+            kind: TaskKindFilter::Nothing,
+            ..TaskFilter::default()
+        },
+        before,
+    )
     .await;
-    assert_eq!(only_live, 0, "live statuses name no finished task");
-    let succeeded = purge(TaskFilter {
-        statuses: &[TaskStatus::Succeeded],
-        ..TaskFilter::default()
-    })
+    assert_eq!(nothing, 0, "a filter matching no kind purges nothing");
+    let succeeded = purge(
+        TaskFilter {
+            statuses: &[TaskStatus::Succeeded],
+            ..TaskFilter::default()
+        },
+        before,
+    )
     .await;
     assert_eq!(succeeded, 0, "every finished task was canceled");
-    let renders_of_one = purge(TaskFilter {
-        kind: Some(Compress::KIND),
-        subject: Some("user:1"),
-        statuses: &[TaskStatus::Canceled, TaskStatus::Pending],
-    })
+    let future = purge(TaskFilter::default(), at(0)).await;
+    assert_eq!(future, 0, "nothing finished before the cutoff");
+    let renders_of_one = purge(
+        TaskFilter {
+            kind: TaskKindFilter::Only(Compress::KIND),
+            subject: Some("user:1"),
+            statuses: &[TaskStatus::Canceled],
+        },
+        before,
+    )
     .await;
     assert_eq!(renders_of_one, 1);
     assert_eq!(left().await, [Ok(live), Ok(ids[2]), Ok(ids[1])]);
-    assert_eq!(purge(TaskFilter::default()).await, 2);
+    assert_eq!(purge(TaskFilter::default(), before).await, 2);
     assert_eq!(left().await, [Ok(live)], "a live task is never purged");
     tasks.close().await;
 }
@@ -497,7 +536,7 @@ async fn counts_match_the_list_totals(backend: Backend) {
     counted(
         &queue,
         TaskFilter {
-            kind: Some(Compress::KIND),
+            kind: TaskKindFilter::Only(Compress::KIND),
             ..TaskFilter::default()
         },
         7,
@@ -506,7 +545,7 @@ async fn counts_match_the_list_totals(backend: Backend) {
     counted(
         &queue,
         TaskFilter {
-            kind: Some(Thumbnail::KIND),
+            kind: TaskKindFilter::Only(Thumbnail::KIND),
             ..TaskFilter::default()
         },
         1,
@@ -515,7 +554,7 @@ async fn counts_match_the_list_totals(backend: Backend) {
     counted(
         &queue,
         TaskFilter {
-            kind: Some(Compress::KIND),
+            kind: TaskKindFilter::Only(Compress::KIND),
             statuses: &[TaskStatus::Pending, TaskStatus::Processing],
             subject: None,
         },

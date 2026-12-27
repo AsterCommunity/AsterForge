@@ -33,21 +33,21 @@ impl TaskRuntimeStatus {
 
 /// Final statistics. Unknown claim outcomes and abandoned handlers retain their durable leases.
 #[derive(Debug, Default)]
-pub(crate) struct TaskConsumerReport {
+pub struct TaskConsumerReport {
     /// Outcome counters for dispatch, execution, and release.
-    pub(crate) stats: DispatchStats,
+    pub stats: DispatchStats,
     /// Handler executions that returned an error.
-    pub(crate) execution_errors: usize,
+    pub execution_errors: usize,
     /// Claim attempts that failed against storage.
-    pub(crate) claim_errors: usize,
+    pub claim_errors: usize,
     /// Unstarted-claim releases that failed against storage.
-    pub(crate) release_errors: usize,
+    pub release_errors: usize,
     /// Handlers still executing when shutdown ended; their durable leases are retained.
-    pub(crate) abandoned: usize,
+    pub abandoned: usize,
     /// Claim operations still in flight when shutdown ended.
-    pub(crate) abandoned_claims: usize,
+    pub abandoned_claims: usize,
     /// Unstarted-claim release operations still in flight when shutdown ended.
-    pub(crate) abandoned_releases: usize,
+    pub abandoned_releases: usize,
 }
 
 /// The longest poll delay a deadline is built from: tokio's own bound for a far-off sleep. A

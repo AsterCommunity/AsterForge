@@ -45,4 +45,9 @@ impl ConfigReadError {
     pub const fn key(&self) -> &'static str {
         self.key
     }
+
+    /// The type's parse error, for [`ConfigCoreError::InvalidTypedValue`](crate::ConfigCoreError).
+    pub(crate) fn into_source(self) -> Box<dyn Error + Send + Sync> {
+        self.source
+    }
 }

@@ -77,7 +77,7 @@ async fn admission_refuses_names_and_fits_free_text() {
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(&db).await, 2);
     let snapshot = writer.snapshot();
-    assert_eq!((snapshot.refused_invalid, snapshot.truncated), (1, 1));
+    assert_eq!((snapshot.refusals().invalid, snapshot.truncated), (1, 1));
     writer.stop(deadline()).await;
     db.close().await.unwrap();
 }

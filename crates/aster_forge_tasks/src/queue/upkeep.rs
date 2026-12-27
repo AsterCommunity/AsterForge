@@ -54,7 +54,11 @@ impl TaskQueue {
                     let finished = TaskFilter::default();
                     steps
                         .drain("finished tasks", "tasks", |limit| {
-                            queue.purge_finished(&finished, retention, u64::from(limit.get()))
+                            queue.purge_finished_retention(
+                                &finished,
+                                retention,
+                                u64::from(limit.get()),
+                            )
                         })
                         .await;
                     steps

@@ -19,6 +19,11 @@ impl TaskView {
         Self(task)
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) const fn stored(&self) -> &StoredTask {
+        &self.0
+    }
+
     /// The task's id.
     #[must_use]
     pub const fn id(&self) -> i64 {
@@ -42,6 +47,31 @@ impl TaskView {
     #[must_use]
     pub const fn lifecycle(&self) -> &TaskState {
         &self.0.state
+    }
+
+    /// The task's status, the phase's stored wire value.
+    #[must_use]
+    pub const fn status(&self) -> crate::TaskStatus {
+        self.0.state.phase.status()
+    }
+
+    /// Whether the task has finished (`Succeeded`, `Failed` or `Canceled`).
+    #[must_use]
+    pub const fn is_terminal(&self) -> bool {
+        self.status().is_terminal()
+    }
+
+    /// How many attempts counted since the task was queued (or requeued by an operator): failures
+    /// that counted; a release, a lost lease and a cancellation do not count.
+    #[must_use]
+    pub const fn attempt_count(&self) -> u32 {
+        self.0.state.attempts
+    }
+
+    /// When the task's lease ends, while it is `Processing` or `Canceling`; `None` otherwise.
+    #[must_use]
+    pub const fn lease_expires_at(&self) -> Option<DateTime<Utc>> {
+        self.0.state.phase.lease_expires_at()
     }
 
     /// The operator-facing name.

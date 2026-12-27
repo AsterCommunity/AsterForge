@@ -111,17 +111,26 @@ struct ConsumerStatusInner {
 /// One runner's liveness and readiness, read by the product's role health. An empty queue is
 /// healthy.
 ///
-/// Only Forge makes one, for the runner it belongs to: each consumer of a
-/// `BackgroundTaskComponent` (`consumer_statuses`, feature `runtime-component`) and each
-/// `LeasedScheduledRuntimeConfig` (`status`, feature `store`). A clone reads the same runner.
+/// Forge makes one for every runner it starts: each consumer of a `BackgroundTaskComponent`
+/// (`consumer_statuses`, feature `runtime-component`) and each `LeasedScheduledRuntimeConfig`
+/// (`status`, feature `store`). A product's tests build an unstarted one with
+/// [`Self::unstarted`] (or `Default`) to include in role health without running a runner. A
+/// clone reads the same runner.
 #[derive(Clone)]
 pub struct TaskRuntimeStatus(Arc<ConsumerStatusInner>);
 
 impl TaskRuntimeStatus {
+    /// The status of a runner about to be made: not running, not ready. For a product's role
+    /// health tests; Forge builds the status of every runner it starts itself.
+    #[must_use]
+    pub fn unstarted() -> Self {
+        Self(Arc::default())
+    }
+
     /// The status of a runner about to be made: not running, not ready.
     #[cfg(any(feature = "runtime-component", feature = "test-support"))]
     pub(crate) fn new() -> Self {
-        Self(Arc::default())
+        Self::unstarted()
     }
 
     /// The status of a leased scheduled group, ready while its lease's store answers (a healthy
@@ -132,14 +141,6 @@ impl TaskRuntimeStatus {
             lease: Some(lease),
             ..ConsumerStatusInner::default()
         }))
-    }
-
-    /// Test support (feature `test-support`, `[dev-dependencies]` only): the status of a runner
-    /// that never starts, for product tests of role health.
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn unstarted() -> Self {
-        Self::new()
     }
 
     /// Local worker liveness, independent from remote-store availability or leader ownership.
@@ -183,6 +184,12 @@ impl TaskRuntimeStatus {
     }
 }
 
+impl Default for TaskRuntimeStatus {
+    fn default() -> Self {
+        Self::unstarted()
+    }
+}
+
 #[cfg(any(feature = "runtime-component", feature = "store"))]
 pub(crate) struct RunningGuard(TaskRuntimeStatus);
 #[cfg(any(feature = "runtime-component", feature = "store"))]
@@ -195,6 +202,8 @@ impl Drop for RunningGuard {
 
 #[cfg(feature = "runtime-component")]
 mod runner;
+#[cfg(all(feature = "runtime-component", feature = "test-support"))]
+pub use runner::TaskConsumerReport;
 #[cfg(feature = "runtime-component")]
 pub(crate) use runner::run_task_consumer;
 

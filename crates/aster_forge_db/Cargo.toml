@@ -239,6 +239,16 @@ services = ["postgres", "mysql"]
 tests = ["server_version"]
 checks = ["test"]
 
+# Nullable ordering and keyset predicates against real servers (`keyset`; `SQLite` runs in the
+# `sort` module's unit tests): `NULL` placement, ties, and the `(value, id)` and id-only
+# continuations behave the same on `PostgreSQL` and `MySQL`.
+[[package.metadata.aster-forge.test]]
+name = "keyset"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["keyset"]
+checks = ["test"]
+
 # A read-only server is `ReadOnly` (`read_only`, #457), and a pool replaces its connections to a
 # server that turned read-only, one per interval, and follows the name to a new primary
 # (`read_only_failover`, #467, throwaway servers behind a test forwarder).
@@ -409,6 +419,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "lock_wait"
 path = "tests/lock_wait.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "keyset"
+path = "tests/keyset.rs"
 required-features = ["database-container-tests"]
 
 [lints]

@@ -9,7 +9,9 @@ use aster_forge_db::ExecuteSql as _;
 
 use super::executor::lane;
 use super::*;
+use crate::TaskKindName;
 use crate::TaskStatus;
+use crate::queue::handle::TaskKindFilter;
 use crate::queue::store::TaskStoreError;
 use crate::queue::store::query::TaskListFilter;
 use crate::queue::store::row::UndecodableTask;
@@ -117,7 +119,7 @@ async fn listings_filter_and_page(backend: Backend) {
     assert_eq!(
         ids(list(
             TaskListFilter {
-                kind: Some("render"),
+                kind: TaskKindFilter::Only(TaskKindName::new("render")),
                 ..TaskListFilter::default()
             },
             None,

@@ -400,6 +400,8 @@ async fn contract(backend: Backend) {
     }
     csv_export_logs_counts_only(backend).await;
     csv_export_survives_a_cancelled_chunk(backend).await;
+    csv_export_looks_up_each_entry_once_for_all_its_columns(backend).await;
+    lookups_find_stored_rows_by_key_and_record(backend).await;
 }
 
 #[tokio::test]
@@ -469,12 +471,16 @@ mod adoption;
 mod batches;
 #[path = "audit_table/csv_export.rs"]
 mod csv_export;
+#[path = "audit_table/csv_lookup.rs"]
+mod csv_lookup;
 #[path = "audit_table/facade.rs"]
 mod facade;
 #[path = "audit_table/idempotency.rs"]
 mod idempotency;
 #[path = "audit_table/limits.rs"]
 mod limits;
+#[path = "audit_table/lookup.rs"]
+mod lookup;
 #[path = "audit_table/pages.rs"]
 mod pages;
 #[path = "audit_table/startup.rs"]
@@ -503,6 +509,7 @@ use csv_export::{
     csv_export_streams_in_bounded_chunks, csv_export_survives_a_cancelled_chunk,
     csv_export_writes_product_columns,
 };
+use csv_lookup::csv_export_looks_up_each_entry_once_for_all_its_columns;
 #[cfg(feature = "database-container-tests")]
 use facade::retention_skips_a_held_row;
 use facade::{
@@ -523,6 +530,7 @@ use limits::{
     free_text_is_fitted_on_every_backend, invalid_names_are_refused_on_every_backend,
     returned_entries_equal_a_fresh_read, the_total_and_the_page_share_one_snapshot,
 };
+use lookup::lookups_find_stored_rows_by_key_and_record;
 use pages::{
     a_cursor_from_another_order_is_refused, a_rebuilt_cursor_continues_the_order,
     cursor_pages_follow_every_order, the_range_scan_is_half_open_and_ordered,

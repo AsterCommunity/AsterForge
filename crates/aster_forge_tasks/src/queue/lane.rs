@@ -21,6 +21,8 @@ use super::metrics::{TaskMetric, TaskMetricsRecorder};
 use super::store::TaskStoreError;
 use super::store::apply::{Applied, TaskChange};
 use super::store::claim::{ClaimOrigin, Claimed, LaneClaim};
+#[cfg(feature = "test-support")]
+use crate::DispatchStats;
 use crate::{
     BackgroundTaskComponent, LeaseTtl, TaskConsumer, TaskConsumerConfig, TaskCoreError,
     TaskDispatchOutcome, TaskNotify, TaskWakeup,
@@ -257,15 +259,17 @@ pub enum RunDueError {
 impl TaskConsumers {
     /// Test support (feature `test-support`, `[dev-dependencies]` only): runs every due task of
     /// every lane, and every requested cancellation, to its end now, claiming again until a
-    /// claim finds nothing, and returns how many attempts ran. A product test calls it instead
-    /// of running the component.
+    /// claim finds nothing, and returns what the attempts did: `claimed` is how many attempts
+    /// ran, and the outcome counters count their dispatch outcomes (`succeeded`, `retried`,
+    /// `failed`, `canceled`), so a product test needs no metrics recorder to observe them. A
+    /// product test calls it instead of running the component.
     ///
     /// # Errors
     ///
     /// [`RunDueError`].
-    pub async fn run_due(self) -> Result<usize, RunDueError> {
+    pub async fn run_due(self) -> Result<DispatchStats, RunDueError> {
         let built = self.build().map_err(RunDueError::Wiring)?;
-        let mut ran: usize = 0;
+        let mut stats = DispatchStats::default();
         loop {
             let mut claimed = built
                 .cancellations
@@ -282,15 +286,16 @@ impl TaskConsumers {
                 );
             }
             if claimed.is_empty() {
-                return Ok(ran);
+                return Ok(stats);
             }
             for task in claimed {
-                built
+                let outcome = built
                     .cancellations
                     .run
                     .execute(task, CancellationToken::new())
                     .await;
-                ran = ran.saturating_add(1);
+                stats.claimed = stats.claimed.saturating_add(1);
+                stats.add_outcome(outcome);
             }
         }
     }

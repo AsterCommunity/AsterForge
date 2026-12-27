@@ -191,3 +191,44 @@ pub enum TaskStop {
     #[error("the task's state did not serialize")]
     InvalidState,
 }
+
+impl TaskStop {
+    /// The stable lowercase name of the stop, for logs, labels and product error codes: one of
+    /// `lease_lost`, `renewal_timed_out`, `unconfirmed`, `shutdown`, `cancellation_requested` or
+    /// `invalid_state`.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::LeaseLost => "lease_lost",
+            Self::RenewalTimedOut => "renewal_timed_out",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Shutdown => "shutdown",
+            Self::CancellationRequested => "cancellation_requested",
+            Self::InvalidState => "invalid_state",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TaskStop;
+
+    #[test]
+    fn stop_names_are_stable_lowercase_wire_values() {
+        let cases = [
+            (TaskStop::LeaseLost, "lease_lost"),
+            (TaskStop::RenewalTimedOut, "renewal_timed_out"),
+            (TaskStop::Unconfirmed, "unconfirmed"),
+            (TaskStop::Shutdown, "shutdown"),
+            (TaskStop::CancellationRequested, "cancellation_requested"),
+            (TaskStop::InvalidState, "invalid_state"),
+        ];
+        let mut names: Vec<&str> = cases.iter().map(|(_, name)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), cases.len(), "every stop has its own name");
+        for (stop, expected) in cases {
+            assert_eq!(stop.as_str(), expected);
+        }
+    }
+}

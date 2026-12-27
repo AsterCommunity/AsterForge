@@ -161,6 +161,17 @@ aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
 
 ## Cursor 解析
 
+常用查询参数结构：
+
+- `CreatedAtCursorQuery`、`UpdatedAtCursorQuery`：固定 `after_created_at` / `after_updated_at` 加 `after_id`。
+- `SortValueIdCursorQuery`：`after_value: Option<String>` 加 `after_id: Option<i64>`，值由端点自己编码；`cursor(label)` 返回 `Result<Option<(String, i64)>, ApiError>`。
+- `IdCursorQuery`：只有 `after_id`，`cursor(label)` 返回 `Result<Option<i64>, ApiError>`。
+- `SortOrderNameIdCursorQuery`：`after_sort_order`、`after_name`、`after_id`，`cursor(label)` 返回 `Result<Option<(i32, String, i64)>, ApiError>`。
+
+三个 `cursor(label)` 先用 `?` 把校验错误（`ApiError::InvalidCursor`）传播出去，再处理里面的 `Option`：`None` 是第一页。
+
+三个带 `.cursor(label)` 的结构把校验交给同名 `parse_*` 函数，只检查结构（缺项、空白值、非正 id）；带 `openapi` 时它们和固定结构一样派生 `IntoParams` / `ToSchema`。
+
 常用函数：
 
 - `parse_id_cursor`
@@ -207,7 +218,7 @@ struct UpdateItemRequest {
 
 `Option<NullablePatch<T>>` 加 `deserialize_nullable_patch_option` 的旧形态已删除（#896）：serde 对 `Option` 的默认路径会把显式 `null` 截成 `None`（保持原值），三态全靠 helper 属性拯救，漏挂即静默丢失——AsterYggdrasil#236 因此丢了 16 个 admin PATCH 字段。迁移方法：`Option<NullablePatch<T>>` 字段改为裸 `NullablePatch<T>`，service 层把 `Some(NullablePatch::Null)` 之类的匹配改为 `NullablePatch::Null` / `is_present()`。
 
-产品 service 应该在更新逻辑里显式匹配三态，不要把 `Null` 和 `Absent` 混掉。
+产品 service 应该在更新逻辑里显式匹配三态，不要把 `Null` 和 `Absent` 混掉；`NullablePatch::into_option()` 把它换成仓储更新接收的 `Option<Option<T>>`（`Absent` → `None`，`Null` → `Some(None)`，`Value(v)` → `Some(Some(v))`）。
 
 ## OpenAPI 接入
 

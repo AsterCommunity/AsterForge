@@ -35,6 +35,96 @@ pub struct UpdatedAtCursorQuery {
     pub after_id: Option<i64>,
 }
 
+/// Cursor query for a `(value, id)` position on a sortable list, where `after_value` is the
+/// endpoint's encoding of the sort column's value of the previous page's last item.
+///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation. [`Self::cursor`] checks structure only, like [`parse_string_id_cursor`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(
+    all(debug_assertions, feature = "openapi"),
+    derive(IntoParams, ToSchema)
+)]
+pub struct SortValueIdCursorQuery {
+    /// Sort value of the previous page's last item, encoded by the endpoint.
+    pub after_value: Option<String>,
+    /// Tie-breaker numeric id of the previous page's last item.
+    pub after_id: Option<i64>,
+}
+
+impl SortValueIdCursorQuery {
+    /// Validates the query as a `(value, id)` cursor, or `None` on the first page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError::InvalidCursor`] naming `cursor` when only one part is present,
+    /// the value is blank, or the id is not positive.
+    pub fn cursor(&self, cursor: &'static str) -> Result<Option<(String, i64)>> {
+        parse_string_id_cursor(self.after_value.clone(), self.after_id, cursor)
+    }
+}
+
+/// Cursor query for a list ordered by id alone.
+///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation. [`Self::cursor`] checks structure only, like [`parse_id_cursor`].
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[cfg_attr(
+    all(debug_assertions, feature = "openapi"),
+    derive(IntoParams, ToSchema)
+)]
+pub struct IdCursorQuery {
+    /// Id of the previous page's last item.
+    pub after_id: Option<i64>,
+}
+
+impl IdCursorQuery {
+    /// Validates the query as an id cursor, or `None` on the first page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError::InvalidCursor`] naming `cursor` when the id is not positive.
+    pub fn cursor(&self, cursor: &'static str) -> Result<Option<i64>> {
+        parse_id_cursor(self.after_id, cursor)
+    }
+}
+
+/// Cursor query for a `(sort_order, name, id)` position on manually ordered named lists.
+///
+/// The cursor is a client-supplied position, not an authorization boundary; see the module
+/// documentation. [`Self::cursor`] checks structure only, like
+/// [`parse_sort_order_name_id_cursor`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(
+    all(debug_assertions, feature = "openapi"),
+    derive(IntoParams, ToSchema)
+)]
+pub struct SortOrderNameIdCursorQuery {
+    /// Sort-order value of the previous page's last item.
+    pub after_sort_order: Option<i32>,
+    /// Name of the previous page's last item.
+    pub after_name: Option<String>,
+    /// Tie-breaker numeric id of the previous page's last item.
+    pub after_id: Option<i64>,
+}
+
+impl SortOrderNameIdCursorQuery {
+    /// Validates the query as a `(sort_order, name, id)` cursor, or `None` on the first page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ApiError::InvalidCursor`] naming `cursor` when the tuple is incomplete, the
+    /// name is blank, or the id is not positive.
+    pub fn cursor(&self, cursor: &'static str) -> Result<Option<(i32, String, i64)>> {
+        parse_sort_order_name_id_cursor(
+            self.after_sort_order,
+            self.after_name.clone(),
+            self.after_id,
+            cursor,
+        )
+    }
+}
+
 /// One page of a cursor listing. Cursor positions are client-supplied and are not an
 /// authorization boundary: apply tenant and permission filtering in the store query on every
 /// page.
@@ -555,6 +645,77 @@ mod tests {
             error.to_string(),
             "invalid tag cursor: requires sort_order, name, and id"
         );
+    }
+
+    #[test]
+    fn cursor_query_types_delegate_structure_checks_to_the_parsers() {
+        let id = IdCursorQuery::default();
+        assert_eq!(id.cursor("item").unwrap(), None);
+        assert_eq!(
+            IdCursorQuery { after_id: Some(8) }.cursor("item").unwrap(),
+            Some(8)
+        );
+        assert_eq!(
+            IdCursorQuery { after_id: Some(0) }
+                .cursor("item")
+                .unwrap_err(),
+            ApiError::InvalidCursor {
+                cursor: "item",
+                problem: CursorProblem::IdNotPositive
+            }
+        );
+
+        let value = SortValueIdCursorQuery::default();
+        assert_eq!(value.cursor("item").unwrap(), None);
+        assert_eq!(
+            SortValueIdCursorQuery {
+                after_value: Some("opaque".into()),
+                after_id: Some(3),
+            }
+            .cursor("item")
+            .unwrap(),
+            Some(("opaque".to_string(), 3))
+        );
+        for (after_value, after_id) in [
+            (Some("opaque".into()), None),
+            (Some("  ".into()), Some(3)),
+            (Some("opaque".into()), Some(-1)),
+        ] {
+            assert!(
+                SortValueIdCursorQuery {
+                    after_value,
+                    after_id,
+                }
+                .cursor("item")
+                .is_err()
+            );
+        }
+
+        let named = SortOrderNameIdCursorQuery::default();
+        assert_eq!(named.cursor("tag").unwrap(), None);
+        assert_eq!(
+            SortOrderNameIdCursorQuery {
+                after_sort_order: Some(10),
+                after_name: Some("cape".into()),
+                after_id: Some(2),
+            }
+            .cursor("tag")
+            .unwrap(),
+            Some((10, "cape".to_string(), 2))
+        );
+        assert!(
+            SortOrderNameIdCursorQuery {
+                after_sort_order: Some(10),
+                after_name: None,
+                after_id: Some(2),
+            }
+            .cursor("tag")
+            .is_err()
+        );
+
+        let query: SortValueIdCursorQuery =
+            serde_json::from_value(json!({"after_value": "a", "after_id": 4})).unwrap();
+        assert_eq!(query.cursor("item").unwrap(), Some(("a".to_string(), 4)));
     }
 
     #[test]

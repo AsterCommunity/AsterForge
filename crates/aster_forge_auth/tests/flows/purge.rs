@@ -40,7 +40,7 @@ impl TaskLaneSettings for Lanes {
 
 /// Runs every due purge now, as the product's consumers would, and returns how many attempts ran.
 pub(super) async fn run_purges(world: &World, flows: &AccountFlows<Hooks>) -> usize {
-    world
+    let stats = world
         .tasks
         .consumers(
             TaskRunConfig {
@@ -55,7 +55,8 @@ pub(super) async fn run_purges(world: &World, flows: &AccountFlows<Hooks>) -> us
         .handler(flows.account_purge())
         .run_due()
         .await
-        .expect("run due")
+        .expect("run due");
+    stats.claimed
 }
 
 /// The purge tasks' status and result, by id.

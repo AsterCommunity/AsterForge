@@ -28,7 +28,8 @@ mod sort;
 
 pub use cursor::{
     CreatedAtCursorQuery, CursorPage, DateTimeIdCursor, DateTimeStringCursor,
-    EnabledPriorityIdCursor, IdCursor, SortOrderNameIdCursor, StringIdCursor, UpdatedAtCursorQuery,
+    EnabledPriorityIdCursor, IdCursor, IdCursorQuery, SortOrderNameIdCursor,
+    SortOrderNameIdCursorQuery, SortValueIdCursorQuery, StringIdCursor, UpdatedAtCursorQuery,
     parse_datetime_id_cursor, parse_datetime_string_cursor, parse_enabled_priority_id_cursor,
     parse_id_cursor, parse_sort_order_name_id_cursor, parse_string_id_cursor,
 };

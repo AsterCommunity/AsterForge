@@ -183,19 +183,40 @@ impl TaskStore {
         namespace: &ReverseDns,
         task: NewTaskRow<'_>,
     ) -> Result<EnsuredTask<StoredTask>> {
-        let Some(target) = task.target else {
-            return Err(invalid(TaskField::Target, TaskFieldProblem::Empty));
-        };
-        task.validate()?;
+        ensure_valid(&task)?;
         with_transaction(&self.db, async |txn| {
-            let latest = latest(txn, namespace, task.kind, target).await?;
-            decide_ensured_task(latest, async || {
-                self.enqueue_in(txn, namespace, task.clone()).await
-            })
-            .await
+            self.ensure_in(txn, namespace, task.clone()).await
         })
         .await
     }
+
+    /// [`Self::ensure`] in the caller's transaction `txn`: the latest task for the target is
+    /// read and a new one enqueued in the same transaction, so a product's owner row commits or
+    /// rolls back with it.
+    pub(crate) async fn ensure_in(
+        &self,
+        txn: &impl InTransaction,
+        namespace: &ReverseDns,
+        task: NewTaskRow<'_>,
+    ) -> Result<EnsuredTask<StoredTask>> {
+        ensure_valid(&task)?;
+        let Some(target) = task.target else {
+            return Err(invalid(TaskField::Target, TaskFieldProblem::Empty));
+        };
+        let latest = latest(txn, namespace, task.kind, target).await?;
+        decide_ensured_task(latest, async || {
+            self.enqueue_in(txn, namespace, task.clone()).await
+        })
+        .await
+    }
+}
+
+/// The target and fields an ensure needs, checked before any transaction is opened.
+fn ensure_valid(task: &NewTaskRow<'_>) -> Result<()> {
+    if task.target.is_none() {
+        return Err(invalid(TaskField::Target, TaskFieldProblem::Empty));
+    }
+    task.validate()
 }
 
 /// The newest task of `kind` for `target`.

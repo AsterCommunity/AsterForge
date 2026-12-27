@@ -7,7 +7,7 @@
 
 use aster_forge_runtime::{BufferedWriterState, WriteFailureClass};
 
-use super::AuditWriterSnapshot;
+use super::{AuditWriterRefusals, AuditWriterSnapshot};
 
 /// A point in an [`AuditWriter`](super::AuditWriter)'s cumulative counters, taken by
 /// [`AuditWriter::checkpoint`](super::AuditWriter::checkpoint) and advanced by
@@ -30,12 +30,13 @@ pub struct AuditWriterCheckpoint {
 impl AuditWriterCheckpoint {
     /// The checkpoint of `snapshot`, taken from the writer identified by `writer_id`.
     pub(super) fn new(writer_id: u128, snapshot: &AuditWriterSnapshot) -> Self {
+        let refused = snapshot.refusals();
         Self {
             writer_id,
-            refused_full: snapshot.writer.refused.full,
-            refused_not_running: snapshot.writer.refused.not_running,
-            refused_invalid: snapshot.refused_invalid,
-            refused_clock: snapshot.refused_clock,
+            refused_full: refused.full,
+            refused_not_running: refused.not_running,
+            refused_invalid: refused.invalid,
+            refused_clock: refused.clock,
             truncated: snapshot.truncated,
             key_conflicts: snapshot.key_conflicts,
         }
@@ -58,10 +59,12 @@ impl AuditWriterCheckpoint {
             }
         };
         let delta = AuditWriterDelta {
-            refused_full: growth(current.refused_full, self.refused_full),
-            refused_not_running: growth(current.refused_not_running, self.refused_not_running),
-            refused_invalid: growth(current.refused_invalid, self.refused_invalid),
-            refused_clock: growth(current.refused_clock, self.refused_clock),
+            refused: AuditWriterRefusals {
+                full: growth(current.refused_full, self.refused_full),
+                not_running: growth(current.refused_not_running, self.refused_not_running),
+                invalid: growth(current.refused_invalid, self.refused_invalid),
+                clock: growth(current.refused_clock, self.refused_clock),
+            },
             truncated: growth(current.truncated, self.truncated),
             key_conflicts: growth(current.key_conflicts, self.key_conflicts),
             state: snapshot.writer.state,
@@ -91,19 +94,9 @@ impl AuditWriterCheckpoint {
 /// a lane is clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditWriterDelta {
-    /// Records refused with [`AuditRecordError::Full`](super::AuditRecordError::Full) since the
-    /// checkpoint. Includes injected refusals when the `test-support` feature is enabled.
-    pub refused_full: u64,
-    /// Records refused with [`AuditRecordError::NotRunning`](super::AuditRecordError::NotRunning)
-    /// since the checkpoint. Includes injected refusals when the `test-support` feature is
-    /// enabled.
-    pub refused_not_running: u64,
-    /// Records refused with [`AuditRecordError::Invalid`](super::AuditRecordError::Invalid)
-    /// since the checkpoint.
-    pub refused_invalid: u64,
-    /// Records refused with [`AuditRecordError::Clock`](super::AuditRecordError::Clock) since the
-    /// checkpoint.
-    pub refused_clock: u64,
+    /// Records refused at admission since the checkpoint, by reason. Includes injected refusals
+    /// when the `test-support` feature is enabled.
+    pub refused: AuditWriterRefusals,
     /// Records whose free text was changed to fit ([`crate::AuditLogTruncation`]) since the
     /// checkpoint.
     pub truncated: u64,

@@ -5,10 +5,13 @@ use std::num::NonZeroUsize;
 
 use aster_forge_api::{CursorPage, PageLimit, SortOrder};
 use aster_forge_db::bind_limit::items_per_statement;
-use aster_forge_db::sort::{order_by_column, order_by_column_with_id};
+use aster_forge_db::sort::{
+    NullPlacement, after_id, after_optional_value, after_value, order_by_column,
+    order_by_column_with_id, order_by_column_with_nulls,
+};
 use aster_forge_db::transaction::with_read_snapshot;
 use sea_orm::ExprTrait as _;
-use sea_orm::sea_query::{Expr, IntoColumnRef, LikeExpr, NullOrdering, Order, Query};
+use sea_orm::sea_query::{Expr, IntoColumnRef, LikeExpr, Query};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait, DatabaseConnection, EntityTrait as _,
     PaginatorTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _, Select,
@@ -201,13 +204,15 @@ fn keyset(
         AccountSortKey::Id => return order_by_column(query, Column::Id, order.direction),
         AccountSortKey::Username => Column::Username,
         AccountSortKey::Email => {
-            // A row without an address sorts after every address, on every database.
-            let (direction, nulls) = match order.direction {
-                SortOrder::Asc => (Order::Asc, NullOrdering::Last),
-                SortOrder::Desc => (Order::Desc, NullOrdering::First),
-            };
-            let query = query.order_by_with_nulls(Column::Email, direction, nulls);
-            return order_by_column(query, Column::Id, order.direction);
+            // A row without an address sorts after every address ascending and before every
+            // address descending, on every database.
+            return order_by_column_with_nulls(
+                query,
+                Column::Email,
+                order.direction,
+                email_null_placement(order.direction),
+                Column::Id,
+            );
         }
         AccountSortKey::Status => Column::Status,
         AccountSortKey::CreatedAt => Column::CreatedAt,
@@ -215,41 +220,37 @@ fn keyset(
     order_by_column_with_id(query, column, order.direction, Column::Id)
 }
 
+/// A row without an address sorts after every address ascending (`NULLS LAST`) and before every
+/// address descending (`NULLS FIRST`): `NULL` counts as greater than every value.
+const fn email_null_placement(direction: SortOrder) -> NullPlacement {
+    match direction {
+        SortOrder::Asc => NullPlacement::Last,
+        SortOrder::Desc => NullPlacement::First,
+    }
+}
+
 /// The rows strictly after `cursor` in its order, the id breaking ties.
 fn after(cursor: &AccountCursor) -> Condition {
-    let id = cursor.id.get();
-    let ascending = cursor.direction == SortOrder::Asc;
-    let id_after = if ascending {
-        Column::Id.gt(id)
-    } else {
-        Column::Id.lt(id)
-    };
-    let past = |column: Column, value: sea_orm::Value| {
-        let beyond = if ascending {
-            column.gt(value.clone())
-        } else {
-            column.lt(value.clone())
-        };
-        Condition::any()
-            .add(beyond)
-            .add(Condition::all().add(column.eq(value)).add(id_after.clone()))
-    };
+    let (id, direction) = (cursor.id.get(), cursor.direction);
     match &cursor.value {
-        AccountSortValue::Id => Condition::all().add(id_after),
-        AccountSortValue::Username(value) => past(Column::Username, value.clone().into()),
-        AccountSortValue::Status(value) => past(Column::Status, value.clone().into()),
-        AccountSortValue::CreatedAt(value) => past(Column::CreatedAt, (*value).into()),
-        // Rows without an address come last ascending and first descending.
-        AccountSortValue::Email(Some(value)) if ascending => {
-            past(Column::Email, value.clone().into()).add(Column::Email.is_null())
+        AccountSortValue::Id => after_id(Column::Id, id, direction),
+        AccountSortValue::Username(value) => {
+            after_value(Column::Username, Column::Id, value.clone(), id, direction)
         }
-        AccountSortValue::Email(Some(value)) => past(Column::Email, value.clone().into()),
-        AccountSortValue::Email(None) if ascending => {
-            Condition::all().add(Column::Email.is_null()).add(id_after)
+        AccountSortValue::Status(value) => {
+            after_value(Column::Status, Column::Id, value.clone(), id, direction)
         }
-        AccountSortValue::Email(None) => Condition::any()
-            .add(Condition::all().add(Column::Email.is_null()).add(id_after))
-            .add(Column::Email.is_not_null()),
+        AccountSortValue::CreatedAt(value) => {
+            after_value(Column::CreatedAt, Column::Id, *value, id, direction)
+        }
+        AccountSortValue::Email(value) => after_optional_value(
+            Column::Email,
+            Column::Id,
+            value.clone(),
+            id,
+            direction,
+            email_null_placement(direction),
+        ),
     }
 }
 
