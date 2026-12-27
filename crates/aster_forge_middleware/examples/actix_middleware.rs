@@ -10,9 +10,7 @@ use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
 use aster_forge_middleware::cors::{
     CorsCredentials, CorsGrant, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::rate_limit::actix::{
-    RateLimit, build_ip_rate_limit_config_with_rejection_response,
-};
+use aster_forge_middleware::rate_limit::actix::{RateLimit, build_ip_rate_limit_config};
 use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_middleware::request_id::actix::RequestIdMiddleware;
 use aster_forge_middleware::security_headers::actix::default_headers;
@@ -97,7 +95,7 @@ async fn main() -> io::Result<()> {
     let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction, source)
         .await
         .map_err(io::Error::other)?;
-    let api_limit = build_ip_rate_limit_config_with_rejection_response(
+    let api_limit = build_ip_rate_limit_config(
         &limiter,
         RateLimitTier::new(
             ReverseDns::new("com.example.service.rate-limit.api"),
@@ -117,6 +115,10 @@ async fn main() -> io::Result<()> {
                 "code": "example_limit",
                 "retry_after": rejection.retry_after_seconds(),
             }))
+        },
+        |mut response| {
+            // The builder already carries the `500 Internal Server Error` status.
+            response.json(serde_json::json!({ "code": "internal_error" }))
         },
     );
     HttpServer::new(move || {

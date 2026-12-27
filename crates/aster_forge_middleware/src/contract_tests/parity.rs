@@ -636,10 +636,11 @@ async fn a_non_ascii_forwarded_field_falls_back_to_the_peer_alike() {
 /// naming the missing middleware, on both stacks.
 #[actix_web::test]
 async fn ip_limits_without_the_middleware_refuse_alike() {
-    let actix_config = crate::rate_limit::actix::build_ip_rate_limit_config_with_rejection_response(
+    let actix_config = crate::rate_limit::actix::build_ip_rate_limit_config(
         &crate::rate_limit::fixtures::memory_limiter(),
         one_per_minute(),
         |_rejection, mut response| response.finish(),
+        |mut response| response.finish(),
     );
     let actix = actix_test::init_service(
         App::new()
@@ -725,13 +726,14 @@ async fn ip_rate_limits_key_and_reject_alike() {
     let seen_actix: Arc<Mutex<Vec<RateLimitRejection>>> = Arc::default();
     let seen_axum: Arc<Mutex<Vec<RateLimitRejection>>> = Arc::default();
     let record = Arc::clone(&seen_actix);
-    let actix_config = crate::rate_limit::actix::build_ip_rate_limit_config_with_rejection_response(
+    let actix_config = crate::rate_limit::actix::build_ip_rate_limit_config(
         &crate::rate_limit::fixtures::memory_limiter(),
         one_per_minute(),
         move |rejection, mut response| {
             record.lock().unwrap().push(rejection);
             response.finish()
         },
+        |mut response| response.finish(),
     );
     let actix = actix_test::init_service(
         App::new()
