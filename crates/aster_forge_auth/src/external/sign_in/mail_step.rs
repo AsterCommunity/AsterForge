@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 
 use super::callback::PendingLink;
 use super::create::usernames;
+use super::policy::MailAvailability;
 use super::start::BrowserProofs;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
 use crate::cookies::{Answered, CookieHeaders};
@@ -68,6 +69,8 @@ pub enum MailStepRejection {
     DomainNotAllowed,
     /// The instance takes no new accounts.
     RegistrationClosed,
+    /// The instance has no mail configured: nothing is stored or mailed.
+    MailUnavailable,
     /// The identity was linked meanwhile: "sign in with the provider again".
     SignInWithProviderAgain,
     /// No free username came of the provider's claims: "try again".
@@ -166,7 +169,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     /// allowance (used up: [`MailStepRequest::Limited`], nothing written) and the address's (used
     /// up: [`MailStepRequest::Sent`], nothing mailed), the link (target: the address, bound to the
     /// flow; the same one while half its lifetime is left; it ends with the flow), the provider
-    /// locked and re-read (off, the address outside its list: refused, nothing written), and the
+    /// locked and re-read (off, the address outside its list, registration closed, mail
+    /// unavailable: refused, the transaction rolls back and nothing is written), and the
     /// mail ([`FlowMail::ExternalMailStep`](crate::flows::FlowMail::ExternalMailStep),
     /// naming the provider and the external account). Not audited: nobody is signed in; one INFO
     /// event names the provider and the outcome, never the address.
@@ -310,6 +314,12 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         };
         if !policy.admits(address) {
             return Err(Abort::Refused(MailStepRejection::DomainNotAllowed));
+        }
+        if !policy.registration_open {
+            return Err(Abort::Refused(MailStepRejection::RegistrationClosed));
+        }
+        if policy.mail == MailAvailability::Unavailable {
+            return Err(Abort::Refused(MailStepRejection::MailUnavailable));
         }
         if let Some(mailed) = &mailed {
             let step = ExternalStep {
@@ -687,6 +697,7 @@ const fn mail_step_outcome(answer: MailStepRequest) -> &'static str {
         MailStepRequest::StartAgain => "start_again",
         MailStepRequest::InvalidAddress => "invalid_address",
         MailStepRequest::Refused(MailStepRejection::DomainNotAllowed) => "domain_not_allowed",
+        MailStepRequest::Refused(MailStepRejection::MailUnavailable) => "mail_unavailable",
         MailStepRequest::Refused(_) => "refused",
     }
 }

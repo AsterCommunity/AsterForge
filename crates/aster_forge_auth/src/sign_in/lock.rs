@@ -239,6 +239,12 @@ impl AccountStore {
     /// account's lock, the session is live (its version is current and the account may sign in);
     /// else [`ReverifyLock::SignInAgain`], with nothing written.
     ///
+    /// Before opening the confirmation prompt, a product reads
+    /// [`AccountFlows::reverify_methods`](crate::flows::AccountFlows::reverify_methods): an
+    /// account with no in-place factor (`ReverifyMethods::ProviderOnly`) has nothing to answer
+    /// the prompt with, and the product guides it to sign in again through its linked external
+    /// provider (`ExternalFlows::start_login`, feature `external`) instead.
+    ///
     /// The pending confirmation is completed by the second-factor step in this transaction
     /// (`MfaStore::second_factor_in`, or
     /// [`NoSecondFactors::sign_in`](super::NoSecondFactors::sign_in)) with what the user gave, a

@@ -132,6 +132,19 @@ impl AccountHooks for Hooks {
         Ok(!refused)
     }
 
+    async fn has_passkey(&self, account: &Account) -> Result<bool, HookFailed> {
+        tokio::task::yield_now().await;
+        if self.0.fail_passkey.load(Ordering::SeqCst) {
+            return Err(HookFailed { retryable: false });
+        }
+        Ok(self
+            .0
+            .passkeys
+            .lock()
+            .expect("passkeys")
+            .contains(&account.id()))
+    }
+
     fn flow_mail(
         &self,
         mail: &FlowMail<'_>,

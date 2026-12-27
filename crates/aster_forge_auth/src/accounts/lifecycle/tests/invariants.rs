@@ -617,7 +617,7 @@ fn reset_invariants(
         context()
     );
     assert!(after.may_sign_in(), "{}", context());
-    let removed = before.standing != Standing::Proven;
+    let removed = !matches!(before.standing, Standing::Proven | Standing::Assumed);
     let mut hooks = Vec::new();
     let mut audits = vec![Audit {
         event: AccountEvent::PasswordReset,

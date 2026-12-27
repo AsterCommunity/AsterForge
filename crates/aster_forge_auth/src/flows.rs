@@ -79,13 +79,14 @@
 //!   in that session ([`AccountFlows::finish_access_review`]: the session goes on unrestricted,
 //!   every other one ends). The link is consumed, and every other link and
 //!   code of the account deleted: nothing issued before the reset (an email change awaiting
-//!   confirmation, say) works after it. Last, an unproven account loses what gives access
-//!   without a sign-in ([`AccountHooks::remove_credentials_in`]); second factors stay.
+//!   confirmation, say) works after it. Last, an account whose address is neither proven nor
+//!   assumed loses what gives access without a sign-in
+//!   ([`AccountHooks::remove_credentials_in`]); second factors stay.
 //!
 //! | State of the account at the confirmation | Answer | Written |
 //! |---|---|---|
-//! | proven | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
-//! | awaiting activation inside its window, unchecked, assumed | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
+//! | proven, assumed | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
+//! | awaiting activation inside its window, unchecked | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
 //! | awaiting activation past its window, disabled, another address, password sign-in off | [`PasswordReset::LinkNotValid`] | nothing |
 //! | no profile, not admitted (under the lock) | [`PasswordReset::LinkNotValid`] | the refusal's audit |
 //! | dead, malformed or spent link | [`PasswordReset::LinkNotValid`] | nothing, no hash |
@@ -262,6 +263,7 @@ mod purge;
 mod queue;
 mod registration;
 mod reset;
+mod reverify;
 mod unactivated;
 mod upkeep;
 mod worker;
@@ -306,6 +308,7 @@ pub use registration::{
     AfterRegistration, NewRegistration, NewStanding, Registration, RegistrationMail,
 };
 pub use reset::{PasswordReset, ResetDone, ResetPreview};
+pub use reverify::ReverifyMethods;
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
 
@@ -351,6 +354,8 @@ pub struct FlowStores {
     outbox: MailOutboxStore,
     audit: AuditLogStore,
     second_factors: SecondFactors,
+    #[cfg(feature = "external")]
+    identities: crate::external::store::ExternalIdentityStore,
 }
 
 impl FlowStores {
@@ -379,18 +384,25 @@ impl FlowStores {
         audit: &AuditLogStore,
         second_factors: SecondFactors,
     ) -> Result<Self, StoreNotReady> {
-        let stores = Self {
-            accounts: AccountStore::connect(ready, ())?,
-            tokens: VerificationTokenStore::connect(ready, token_keys)?,
-            cooldowns: CooldownStore::connect(ready, cooldown_key)?,
-            outbox: MailOutboxStore::connect(ready, instance)?,
-            audit: AuditLogStore::connect(ready, audit.handles().clone())?,
-            second_factors,
-        };
-        // Checked, not kept: the executors delete identities in the flows' own transactions.
+        let accounts = AccountStore::connect(ready, ())?;
+        let tokens = VerificationTokenStore::connect(ready, token_keys)?;
+        let cooldowns = CooldownStore::connect(ready, cooldown_key)?;
+        let outbox = MailOutboxStore::connect(ready, instance)?;
+        let audit = AuditLogStore::connect(ready, audit.handles().clone())?;
+        // With feature `external`, checked last and kept for the deletion and reset executors
+        // (which delete identities in the flows' own transactions) and for `reverify_methods`.
         #[cfg(feature = "external")]
-        crate::external::store::ExternalIdentityStore::connect(ready, ())?;
-        Ok(stores)
+        let identities = crate::external::store::ExternalIdentityStore::connect(ready, ())?;
+        Ok(Self {
+            accounts,
+            tokens,
+            cooldowns,
+            outbox,
+            audit,
+            second_factors,
+            #[cfg(feature = "external")]
+            identities,
+        })
     }
 }
 
@@ -403,6 +415,9 @@ pub(crate) struct Inner<H: AccountHooks> {
     outbox: MailOutboxStore,
     audit: AuditLogStore,
     second_factors: SecondFactors,
+    /// With feature `external`, the linked external identities, read by `reverify_methods`.
+    #[cfg(feature = "external")]
+    identities: crate::external::store::ExternalIdentityStore,
     /// The outbox consumer's wakeup: notified after a delivery committed its mail.
     mail_wakeup: TaskWakeup,
     /// The product's task queue: a deletion queues the account purge in it.
@@ -517,6 +532,8 @@ impl<H: AccountHooks> AccountFlows<H> {
             outbox: stores.outbox,
             audit: stores.audit,
             second_factors: stores.second_factors,
+            #[cfg(feature = "external")]
+            identities: stores.identities,
             mail_wakeup,
             tasks,
             purge_cursor: std::sync::Mutex::new(None),

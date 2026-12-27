@@ -53,6 +53,14 @@
   presentation and verifies the token without touching the cache. Additive: no table, no hook or
   mail-variant change.
 
+- **`AccountFlows::reverify_methods` and `ReverifyMethods` (`aster_forge_auth`, #1013)** — tells a product how an account confirms in place when its sign-in is no longer recent: `ReverifyMethods::{Password, Passkey, Totp}` (first to offer: active TOTP, then local password while password sign-in is enabled, then a product passkey from the new required `AccountHooks::has_passkey(account)` — breaking for hook implementors), else `ProviderOnly` when feature `external` finds a linked external identity (guide the user to sign in through the provider again), else `Unavailable`. `confirms_in_place()` separates the in-place answers. Reads without a lock (a prompt hint; the confirmation checks its own locks); the 10-minute recent-sign-in rule is unchanged.
+- **`ProviderPolicy::mail: MailAvailability` and early sign-in refusals (`aster_forge_auth`, #1013)** — `MailAvailability::{Available, Unavailable}` says whether the instance can send mail (breaking: `ProviderPolicy` literals set it). A sign-in that would need the mail step is refused before a pending flow is stored, with `ExternalRejection::MailUnavailable` when mail is unconfigured and `ExternalRejection::RegistrationClosed` when registration is closed; the mail step refuses the same with `MailStepRejection::{MailUnavailable, RegistrationClosed}`, writing and mailing nothing. A vouched address with an existing account still goes to the link page and immediate creation still signs in without mail.
+- **OIDC honours `email_verified_claim` (`aster_forge_external_auth`, #1013)** — the generic OIDC
+  driver, and Google through it, reads the configured claim name, dotted path or JSON pointer
+  from the verified ID token (`email_verified` when unset); a custom claim accepts a JSON bool or
+  the strings `"true"`/`"false"` as the OAuth2 driver does, while the standard `email_verified`
+  claim stays a JSON bool. Only an explicit true is `EmailVerification::Verified`. Non-standard
+  ID token claims stay available to profile extraction.
 - **A passwordless account sets its first password (`aster_forge_auth`)** — an account an
   external provider created has no local password and starts `Password::None`. Setting a first
   password now goes through the one entry, `AccountFlows::change_password`, with
@@ -2603,6 +2611,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Assumed accounts keep their credentials on password reset (`aster_forge_auth`, #1013)** — a reset of an `Assumed` account keeps its passkeys, linked logins, app passwords and external identities as a `Proven` account does; `Unchecked` and awaiting-activation accounts still lose them (`ResetCredentials::{Kept, Removed}`, `ResetPreview`).
+- **Requiring a password change ends a due access review (`aster_forge_auth`, #1013)** — `AdminChange::PasswordChange(PasswordChangeDue::Required)` ends a due review like `TemporaryPassword`, audited as `AccessReviewFinished` with the administrator as the actor; other session-ending changes still leave it due.
+- **`SessionProofError::Restricted` carries the session's restriction (breaking, `aster_forge_auth`, #1013)** — the variant is now `Restricted(Restriction)` (`MustChangePassword` or `ReviewAccess`), so a product maps the refusal without reading the live request again. Update exhaustive matches and `Err(SessionProofError::Restricted)` patterns.
 - **CI matrix batching** — When more than 20 Linux jobs are selected, up to four short stable
   jobs with the same extra MSRV requirement can share a runner. Jobs with declared services or
   Rust build caches stay separate. The test sets and commands are unchanged.

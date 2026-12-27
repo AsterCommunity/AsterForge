@@ -29,10 +29,10 @@ pub(super) fn password_invariants(effects: &Effects<'_>, context: &dyn Fn() -> S
     }
 }
 
-/// How an access review ends (47, #689): only the reset's session finishing it, or an
-/// administrator's temporary password (who vouches for the account); nothing makes one due
-/// here (a password reset does). Every other change that ends the sessions leaves it due, so
-/// the reset's session ends and the owner resets again.
+/// How an access review ends (47, #689, #1013): the reset's session finishing it, or an
+/// administrator's temporary password or required password change (who vouches for the
+/// account); nothing makes one due here (a password reset does). Every other change that ends
+/// the sessions leaves it due, so the reset's session ends and the owner resets again.
 pub(super) fn review_invariants(
     before: Live,
     after: Live,
@@ -47,16 +47,28 @@ pub(super) fn review_invariants(
             session: SessionOrigin::PasswordReset
         }
     );
-    let by_temporary_password = batch_of(event)
+    let temporary_password = batch_of(event)
         .iter()
-        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)))
+        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)));
+    let required_change = batch_of(event).iter().any(|change| {
+        matches!(
+            change,
+            AdminChange::PasswordChange(PasswordChangeDue::Required)
+        )
+    });
+    let by_administrator = (temporary_password
         && effects
             .writes
             .iter()
-            .any(|write| matches!(write, Write::TemporaryPassword(_)));
+            .any(|write| matches!(write, Write::TemporaryPassword(_))))
+        || (required_change
+            && effects
+                .writes
+                .iter()
+                .any(|write| matches!(write, Write::PasswordDue { .. })));
     assert_eq!(
         finished,
-        before.access_review == AccessReview::Due && (by_owner || by_temporary_password),
+        before.access_review == AccessReview::Due && (by_owner || by_administrator),
         "{}",
         context()
     );
@@ -70,9 +82,11 @@ pub(super) fn review_invariants(
         "{}",
         context()
     );
-    // The administrator's end of a review leaves the account to the temporary password: every
+    // The administrator's end of a review leaves the account to the password change: every
     // session ends, and the next one is restricted to the password change, unless the same
-    // administrator waived the change too (47, #720: unconditional), which leaves it unrestricted.
+    // administrator waived the change too (47, #720: unconditional), which leaves it unrestricted
+    // after a temporary password. A required change keeps the account's password (setting a
+    // change due, or none where it had none), so the next session is restricted to the change.
     if finished && !by_owner {
         let waived = batch_of(event).iter().any(|change| {
             matches!(
@@ -80,10 +94,13 @@ pub(super) fn review_invariants(
                 AdminChange::PasswordChange(PasswordChangeDue::Waived)
             )
         });
-        let (password, restriction) = if waived {
+        let (password, restriction) = if temporary_password && waived {
             (Password::Set, Restriction::None)
-        } else {
+        } else if temporary_password {
             (Password::Temporary, Restriction::MustChangePassword)
+        } else {
+            let password = before.password.with_change(PasswordChangeDue::Required);
+            (password, Restriction::MustChangePassword)
         };
         assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
         assert_eq!(after.password, password, "{}", context());

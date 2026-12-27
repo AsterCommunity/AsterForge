@@ -6,9 +6,7 @@
 
 use crate::flow::EmailVerification;
 use async_trait::async_trait;
-use openidconnect::core::{
-    CoreClient, CoreIdTokenVerifier, CoreJsonWebKeySet, CoreProviderMetadata,
-};
+use openidconnect::core::{CoreIdTokenVerifier, CoreJsonWebKeySet, CoreProviderMetadata};
 use openidconnect::{ClientId, IssuerUrl, Nonce};
 
 use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind, MicrosoftTenantId};
@@ -261,7 +259,7 @@ async fn exchange_microsoft_callback(
         let claims = id_token
             .claims(&verifier, &nonce)
             .map_err(id_token_rejected)?;
-        let mut profile = profile_from_id_token(claims)?;
+        let mut profile = profile_from_id_token(provider, claims)?;
         apply_microsoft_profile_overrides(&mut profile);
         validate_microsoft_token_issuer(
             provider.require_issuer_url()?,
@@ -456,7 +454,7 @@ fn build_client_from_metadata(
         .filter(|secret| !secret.is_empty())
         .map(openidconnect::ClientSecret::new);
     let redirect_uri = redirect_url(redirect_uri)?;
-    Ok(CoreClient::from_provider_metadata(
+    Ok(OidcClient::from_provider_metadata(
         metadata,
         ClientId::new(provider.client_id.clone()),
         client_secret,

@@ -169,7 +169,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                         Ok((_, evidence)) => Verdict::Pending(Pending::Link, evidence),
                         Err(verdict) => verdict,
                     };
-                    return Ok(self.answer_in(&back, flow, claims, verdict).await?);
+                    return Ok(self
+                        .answer_in(&back, &policy, flow, claims, verdict)
+                        .await?);
                 }
             }
         };

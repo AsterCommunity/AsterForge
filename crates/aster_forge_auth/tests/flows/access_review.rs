@@ -298,6 +298,64 @@ pub(super) async fn two_finishes_of_one_review_finish_once(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Requiring a password change ends a due review (47, #1013), as a temporary password does:
+/// every session ends, the review is cleared and audited with the administrator as the actor,
+/// and the next sign-in with the existing password is restricted to the change, not the review.
+pub(super) async fn requiring_a_password_change_ends_the_review(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 54, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (flows, _worker) = world.flows();
+    let factor = Box::pin(reset(&world, &flows, 54)).await;
+    let review = Box::pin(sign_in_by(&world, &sessions, factor))
+        .await
+        .into_tokens();
+    let proof = review_proof(&sessions, &review.access_token).await;
+    assert_eq!(
+        Box::pin(administer(
+            &world,
+            &flows,
+            54,
+            AdminChange::PasswordChange(PasswordChangeDue::Required)
+        ))
+        .await,
+        (AdminOutcome::Done, false)
+    );
+    let account = find_account(&world, 54).await;
+    assert!(!account.access_review_due(), "the review ended");
+    assert!(account.must_change_password());
+    assert_eq!(restriction_of(&sessions, &review.access_token).await, None);
+    assert!(matches!(
+        Box::pin(finish_by(&flows, &sessions, &proof)).await,
+        AccessReviewFinish::SignInAgain
+    ));
+    let audited = world
+        .audits()
+        .await
+        .into_iter()
+        .filter(|(event, account, context)| {
+            *event == AccountEvent::AccessReviewFinished
+                && account.get() == 54
+                && context == "admin"
+        })
+        .count();
+    assert_eq!(audited, 1, "the administrator ended it");
+    let password = Box::pin(password_factor(&world, 54, RESET_TO))
+        .await
+        .expect("admitted");
+    let signed_in = Box::pin(sign_in_by(&world, &sessions, password))
+        .await
+        .into_tokens();
+    assert_eq!(
+        restriction_of(&sessions, &signed_in.access_token).await,
+        Some(Restriction::MustChangePassword),
+        "the password change, not the review"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A passkey of `id` with user verification (both factors): how someone else who holds a way in
 /// signs in during the review window.
 async fn passkey(world: &World, id: i64) -> FirstFactor {
@@ -692,9 +750,9 @@ pub(super) async fn a_reset_sign_in_waiting_for_its_code_stays_the_resets(backen
 /// An administrator's temporary password ends a due review (47, #689): the administrator vouches
 /// for the account. Every session ends, the reset's included; the owner signs in with the
 /// temporary password, restricted to the password change and not to the review; the end of the
-/// review is audited with the administrator as the actor. Any other change that ends the
-/// sessions (here "sign out everywhere") leaves the review due: the reset's session ends and
-/// other sign-ins stay refused, so the owner resets again.
+/// review is audited with the administrator as the actor. A change that ends the sessions without
+/// vouching for the account (here "sign out everywhere") leaves the review due: the reset's
+/// session ends and other sign-ins stay refused, so the owner resets again.
 pub(super) async fn a_temporary_password_ends_the_review(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;

@@ -54,7 +54,10 @@ pub enum PasswordChange {
     /// The session ended, the account may no longer sign in, its password or sessions changed
     /// meanwhile, or (an account without a password) the sign-in is not recent: sign in again.
     /// Nothing was written. With a current password a sign-in that is not recent is not refused:
-    /// the current password (and the second factor, if the account has one) proves who asks.
+    /// the current password (and the second factor, if the account has one) proves who asks. For
+    /// a first password, [`AccountFlows::reverify_methods`](super::AccountFlows::reverify_methods)
+    /// says whether the account can confirm in place or must sign in again through its external
+    /// provider.
     SignInAgain,
     /// The account has a password and the request gave none to check: nothing was checked or
     /// written. Send the current password.

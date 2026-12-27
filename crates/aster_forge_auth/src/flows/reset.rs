@@ -26,11 +26,11 @@ use crate::{AuthConnection, AuthTxn};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum ResetPreview {
-    /// The address is proven: passkeys, linked logins and app passwords stay.
+    /// The address is proven or assumed: passkeys, linked logins and app passwords stay.
     KeepsCredentials,
-    /// The address is not proven yet: the reset removes what gives access without a sign-in
-    /// (passkeys, linked logins, app or `WebDAV` passwords; second factors stay). The page says so
-    /// before the new password is set.
+    /// The address is neither proven nor assumed: the reset removes what gives access without a
+    /// sign-in (passkeys, linked logins, app or `WebDAV` passwords; second factors stay). The page
+    /// says so before the new password is set.
     RemovesCredentials,
     /// "Link not valid": unknown, used, expired or superseded, or a reset the confirmation would
     /// refuse. One answer for all.
@@ -189,7 +189,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///      everything back);
     ///    - every other link and code of the account is deleted (an email change awaiting
     ///      confirmation, any purpose): nothing issued before the reset works after it;
-    ///    - an unproven account loses what gives access without a sign-in
+    ///    - an account whose address is neither proven nor assumed loses what gives access
+    ///      without a sign-in
     ///      ([`AccountHooks::remove_credentials_in`], at the end of the lock order; its second
     ///      factors stay);
     ///    - the "password changed" notice is queued

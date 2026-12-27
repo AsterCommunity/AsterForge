@@ -44,7 +44,7 @@ mod unlink;
 pub use callback::{ExternalRejection, ExternalSignIn, PendingLink, SignedInHow};
 pub use link::{LinkCompletion, LinkDescription, NotLinked, ReportedAddress};
 pub use mail_step::{EXTERNAL_MAIL_STEP, MailStepConfirmation, MailStepRejection, MailStepRequest};
-pub use policy::{AccountCreation, ProviderPolicy};
+pub use policy::{AccountCreation, MailAvailability, ProviderPolicy};
 pub use start::{LoginCallback, LoginStart};
 
 /// The product's part of the external sign-in, beside its account hooks (one implementation).

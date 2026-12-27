@@ -14,7 +14,7 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_api = "=0.1.0-alpha.2"
+aster_forge_api = "=0.1.0-alpha.3"
 ```
 
 ## Features
@@ -26,7 +26,7 @@ Available features: `openapi`. Select features according to the integration docu
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_api)
-- [Rust API reference](https://docs.rs/aster_forge_api/0.1.0-alpha.2)
+- [Rust API reference](https://docs.rs/aster_forge_api/0.1.0-alpha.3)
 
 This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 

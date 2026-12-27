@@ -53,6 +53,17 @@ pub(super) async fn links_of(world: &World, subject: &str) -> i64 {
     .await
 }
 
+/// How many pending flows `subject` has stored.
+pub(super) async fn pending_flows_of(world: &World, subject: &str) -> i64 {
+    scalar(
+        world,
+        format!(
+            "SELECT COUNT(*) FROM aster_forge_external_auth_pending_flows WHERE subject = '{subject}'"
+        ),
+    )
+    .await
+}
+
 /// The provider address the pending flow of `subject` kept (m2: only one the provider vouches
 /// for).
 pub(super) async fn pending_email_of(world: &World, subject: &str) -> Option<String> {

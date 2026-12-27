@@ -302,10 +302,11 @@ pub enum Hook<'a> {
 /// What a password reset does with what gives access without a sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetCredentials {
-    /// Kept: the address was proven.
+    /// Kept: the address was proven or assumed.
     Kept,
-    /// Removed (the address was not proven): the product's
-    /// `AccountHooks::remove_credentials_in` ran first ([`Hook::RemoveCredentials`]).
+    /// Removed (the address was neither proven nor assumed): Forge removed the account's external
+    /// identities and the product's `AccountHooks::remove_credentials_in` ran first
+    /// ([`Hook::RemoveCredentials`]).
     Removed,
 }
 
