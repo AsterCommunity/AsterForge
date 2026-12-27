@@ -887,9 +887,9 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 
 `replace` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
-一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey<T, R>::read` 接收同一个 registry 的 `ConfigValueLookup<R>`：`SyncRuntimeConfig<R>`、`SyncConfigSnapshot<R>`；测试数据（`HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包）要经 `REGISTRY.lookup(data)` 包一层，这样测试里也照样检查 registry。跨字段校验（`ConfigDependencyValidator<R>`）拿到的是 `&dyn ConfigValueLookup<R>`，读兄弟设置同样用 `ConfigKey::read`。
+一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey<T, R>::read` 接收同一个 registry 的 `ConfigValueLookup<R>`：`SyncRuntimeConfig<R>`、`Arc<SyncRuntimeConfig<R>>`（产品的缓存通常包在 `Arc` 里，直接传 `runtime_config.values()`，不需要 `.as_ref()` 或 `&**`，#975）、`SyncConfigSnapshot<R>`；测试数据（`HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包）要经 `REGISTRY.lookup(data)` 包一层，这样测试里也照样检查 registry。跨字段校验（`ConfigDependencyValidator<R>`）拿到的是 `&dyn ConfigValueLookup<R>`，读兄弟设置同样用 `ConfigKey::read`。
 
-`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（`compile_fail,E0603` doctest 证明 `Seal` 在 crate 外叫不出来）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig<Product>`；“上一个有效值”用 `DerivedConfig`，不要自己写。
+`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（`compile_fail,E0603` doctest 证明 `Seal` 在 crate 外叫不出来）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig<Product>` 或它的 `Arc`；“上一个有效值”用 `DerivedConfig`，不要自己写。
 
 产品侧仍然保留：
 
@@ -936,7 +936,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE, runtime_id)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()` 和 `ConfigReloadMessage.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。`runtime_id` 是进程启动时生成一次的 `RuntimeId`（与 runtime lease 的 owner、mail outbox 的 `claimed_by` 同一个值），消息里的 `origin_runtime_id` 也是 `RuntimeId`，解码时校验。
 2. 本地配置写入成功后调用 `runtime.publish_reload(keys).await`。
-3. 后台任务中运行唯一的订阅入口 `runtime.reload_subscription(check, reconcile, reload)`，可选 `.reload_observer(..)` / `.connection_observer(..)`，最后 `.run(shutdown).await`。三个参数都是必填的，所以没有不带定期检查和自愈的订阅：`check` 是 `ConfigCheck { store, cache }`，供下面的定期检查使用，`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig`；`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload` 处理真实 pub/sub 通知和检查发现的变化，并可以按 `replace` 返回的变更做精细缓存失效。
+3. 后台任务中运行唯一的订阅入口 `runtime.reload_subscription(check, reconcile, reload)`，可选 `.reload_observer(..)` / `.connection_observer(..)`，最后 `.run(shutdown).await`。三个参数都是必填的，所以没有不带定期检查和自愈的订阅：`check` 是 `ConfigCheck { store, cache }`，供下面的定期检查使用，`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig` 或它的 `Arc`（`&Arc<SyncRuntimeConfig<R>>` 直接强转为 `&dyn CheckedCache`，#975）；`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload` 处理真实 pub/sub 通知和检查发现的变化，并可以按 `replace` 返回的变更做精细缓存失效。
 4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `aster_forge_events::EventConnectionObservation` 映射到产品 recorder。
 
 `[config_sync].backend` 是 `ConfigSyncBackend`：只接受 `"disabled"`（默认）和 `"redis"`。其他任何值（包括原来被当成关闭的 `""` 和 `"none"`、大小写或空格不同的写法）读取配置时就拒绝启动，错误是 `config_sync.backend must be "disabled" or "redis"`，不含配置里的值（#613）。产品构造静态配置或测试数据时用 `ConfigSyncBackend::Disabled` / `ConfigSyncBackend::Redis`。
@@ -1033,7 +1033,7 @@ runtime
     .reload_subscription(
         ConfigCheck {
             store: &system_config_store, // 连接 writer
-            cache: &*runtime_values,     // 回调写入的 SyncRuntimeConfig<Product>（Arc 要解引用）
+            cache: runtime_values,       // 回调写入的 Arc<SyncRuntimeConfig<Product>>，直接传（#975）
         },
         move || {
             let state = state.clone();

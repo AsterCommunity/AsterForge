@@ -16,11 +16,11 @@ fn the_tag_is_pinned() {
     );
 }
 
-/// The zero-padded block gives HMAC under the unpadded key, for every accepted length, and the
-/// parts are concatenated whatever their split.
+/// The zero-padded or hashed block gives HMAC under the key itself, for every accepted length,
+/// and the parts are concatenated whatever their split.
 #[test]
 fn every_accepted_length_matches_hmac_under_the_key_itself() {
-    for length in [32_u8, 33, 48, 63, 64] {
+    for length in [1_u8, 6, 31, 32, 33, 48, 63, 64, 65, 128] {
         let secret: Vec<u8> = (0..length).map(|index| index ^ 0x5a).collect();
         let key = HmacSha256Key::new(&secret).unwrap();
         let expected = bytes_to_hex(
@@ -39,15 +39,73 @@ fn every_accepted_length_matches_hmac_under_the_key_itself() {
             expected,
             "{length}"
         );
+        key.verify(
+            &[b"part-one", b"part-two"],
+            hmac_sign(HmacAlgorithm::Sha256, &secret, b"part-onepart-two")
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap_or_else(|error| panic!("{length}: {error}"));
     }
 }
 
+/// RFC 2104 accepts any key length: a one-byte key, a short configured secret and a key longer
+/// than the SHA-256 block are pinned from an outside implementation, and only an empty key is
+/// refused.
 #[test]
-fn keys_outside_32_to_64_bytes_are_refused() {
-    assert_eq!(HmacSha256Key::MIN_BYTES, 32);
-    assert_eq!(HmacSha256Key::MAX_BYTES, 64);
-    for length in [0, 1, 31, 65, 128] {
-        assert!(HmacSha256Key::new(&vec![1; length]).is_none(), "{length}");
+fn keys_of_every_length_match_rfc_2104_vectors() {
+    assert_eq!(HmacSha256Key::MIN_BYTES, 1);
+    assert!(HmacSha256Key::new(&[]).is_none());
+    for (secret, expected) in [
+        (
+            vec![b'k'],
+            "20790c60535aa9369d41d22cb9b6e07cfafcb5abda80a3113e6a14254fe3f46e",
+        ),
+        (
+            b"secret".to_vec(),
+            "f7b3a438e454ef1eaa519a9e0a2afd08327d624225f186022b94da4a1cafd5c4",
+        ),
+        (
+            (0..65_u8).map(|index| index ^ 0x5a).collect::<Vec<_>>(),
+            "8035d4809a5b50a359c63cc170e8d7cd42fd3c6353216bb24c53e698469029e5",
+        ),
+    ] {
+        let key = HmacSha256Key::new(&secret).expect("a non-empty key");
+        assert_eq!(key.mac_hex(&[b"part-one", b"part-two"]), expected);
+    }
+    for length in [1, 6, 31, 32, 63, 64, 65, 128, 1024] {
+        assert!(HmacSha256Key::new(&vec![1; length]).is_some(), "{length}");
+    }
+}
+
+/// `verify` accepts only the tag under this key and these parts; every other tag is the typed
+/// mismatch, never accepted, and the result cannot be ignored.
+#[test]
+fn verify_accepts_only_the_tag_under_that_key_and_input() {
+    let key = HmacSha256Key::new(&[0x42; 32]).expect("a non-empty key");
+    let other = HmacSha256Key::new(b"secret").expect("a non-empty key");
+    let parts = [b"code\n".as_slice(), b"123456".as_slice()];
+    let tag = key.mac(&parts);
+    key.verify(&parts, &tag[..]).expect("the key's own tag");
+
+    let other_tag = other.mac(&parts);
+    let wrong_input = [b"code\n".as_slice(), b"123457".as_slice()];
+    let truncated = &tag[..31];
+    let extended = tag.iter().copied().chain([0_u8]).collect::<Vec<_>>();
+    for (parts, rejected) in [
+        (&parts[..], &other_tag[..]),
+        (&wrong_input[..], &tag[..]),
+        (&parts[..], truncated),
+        (&parts[..], &extended[..]),
+        (&parts[..], &[] as &[u8]),
+    ] {
+        assert!(
+            matches!(
+                key.verify(parts, rejected),
+                Err(crate::CryptoError::MacMismatch)
+            ),
+            "{rejected:?}"
+        );
     }
 }
 

@@ -89,6 +89,12 @@ pub enum DatabaseErrorKind {
     /// this kind: `PostgreSQL`'s `RAISE EXCEPTION` without an `ERRCODE` is `P0001`, and `MySQL`'s
     /// usual `SIGNAL SQLSTATE '45000'` is class `45`.
     IntegrityConstraint,
+    /// A query that must match a row matched none: sea-orm's `DbErr::RecordNotFound` (from
+    /// `require_one`, or reading back an inserted or updated model that is gone, #979). The
+    /// database did not refuse a statement; [`DbError::kind`] reports [`DbErrorKind::RolledBack`]
+    /// and [`DbError::is_retryable`] does not retry it. Products map it to their not-found
+    /// response without intercepting `sea_orm::DbErr`.
+    NotFound,
     /// The connection to the server was lost: the socket closed or broke (`std::io::Error` kinds
     /// `UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`, `BrokenPipe`, `NotConnected`), or
     /// the server ended the session (`PostgreSQL` SQLSTATE `57P01` `admin_shutdown`, `57P02`
@@ -126,6 +132,7 @@ impl DatabaseErrorKind {
             Self::UniqueConstraint => "unique_constraint",
             Self::ForeignKeyConstraint => "foreign_key_constraint",
             Self::IntegrityConstraint => "integrity_constraint",
+            Self::NotFound => "not_found",
             Self::ConnectionLost => "connection_lost",
             Self::ReadOnly => "read_only",
             Self::QueryCancelled => "query_cancelled",
@@ -166,10 +173,12 @@ pub const fn backend_name(backend: sea_orm::DatabaseBackend) -> &'static str {
     }
 }
 
-/// Classifies driver-native database errors without relying on localized messages.
+/// Classifies driver-native database errors without relying on localized messages. Also
+/// classifies sea-orm's `DbErr::RecordNotFound` as [`DatabaseErrorKind::NotFound`] in every
+/// build (#979).
 ///
-/// Only the backends this build compiles (features `sqlite`, `postgres`, `mysql`) produce errors
-/// to classify; a build without any classifies nothing.
+/// Only the backends this build compiles (features `sqlite`, `postgres`, `mysql`) produce
+/// driver errors to classify; a build without any classifies only the ORM's not-found result.
 #[must_use]
 #[cfg_attr(
     any(feature = "sqlite", feature = "postgres", feature = "mysql"),
@@ -179,6 +188,9 @@ pub const fn backend_name(backend: sea_orm::DatabaseBackend) -> &'static str {
     )
 )]
 pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> {
+    if matches!(error, sea_orm::DbErr::RecordNotFound(_)) {
+        return Some(DatabaseErrorKind::NotFound);
+    }
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     {
         use sea_orm::sqlx::error::ErrorKind;
@@ -750,15 +762,16 @@ impl DbError {
 
 /// Whether a failed statement is known to have applied nothing: the server answered it with an
 /// error of its own (a SQLSTATE or `MySQL` code: a constraint, a deadlock, a statement timeout,
-/// `KILL QUERY`), other than one that ends the session, or sea-orm saw it affect no row, or refused
-/// it for the backend before sending it. Anything
-/// else (an I/O, TLS or protocol failure, a crashed worker, a row that did not decode after a
-/// `RETURNING` write) may have followed an applied write.
+/// `KILL QUERY`), other than one that ends the session, or sea-orm saw it affect no row (or found
+/// no row it required, `DbErr::RecordNotFound`), or refused it for the backend before sending it.
+/// Anything else (an I/O, TLS or protocol failure, a crashed worker, a row that did not decode
+/// after a `RETURNING` write) may have followed an applied write.
 fn statement_refused(driver: &DriverError) -> bool {
     match driver.driver() {
         // The statement ran and affected no row, or sea-orm refused it before sending it.
         sea_orm::DbErr::RecordNotInserted
         | sea_orm::DbErr::RecordNotUpdated
+        | sea_orm::DbErr::RecordNotFound(_)
         | sea_orm::DbErr::BackendNotSupported { .. } => true,
         #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(error))
@@ -815,6 +828,7 @@ impl std::fmt::Display for DatabaseErrorKind {
             Self::UniqueConstraint => "unique constraint",
             Self::ForeignKeyConstraint => "foreign key constraint",
             Self::IntegrityConstraint => "integrity constraint",
+            Self::NotFound => "not found",
             Self::ConnectionLost => "connection lost",
             Self::ReadOnly => "read only",
             Self::QueryCancelled => "query cancelled",

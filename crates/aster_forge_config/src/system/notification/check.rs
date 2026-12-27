@@ -40,8 +40,9 @@ pub struct ConfigCheck<'a> {
     pub store: &'a dyn AsyncConfigStore,
     /// The cache the callbacks load into, with every stored row as it is. A cache that leaves rows
     /// out or changes them differs at every check, and is reloaded each time. Any registry's
-    /// [`SyncRuntimeConfig`](crate::system::SyncRuntimeConfig): the check compares rows and reads
-    /// no setting.
+    /// [`SyncRuntimeConfig`](crate::system::SyncRuntimeConfig), alone or behind the product's
+    /// `Arc` (`&Arc<SyncRuntimeConfig<R>>` coerces to this field): the check compares rows and
+    /// reads no setting.
     pub cache: &'a dyn CheckedCache,
 }
 

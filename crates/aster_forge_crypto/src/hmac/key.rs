@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use hmac::{Hmac, KeyInit, Mac as _};
-use sha2::Sha256;
+use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
+
+use crate::{CryptoError, Result};
 
 /// SHA-256's block: HMAC zero-pads a key of at most one block to it.
 const BLOCK_BYTES: usize = 64;
@@ -15,17 +17,19 @@ const BLOCK_BYTES: usize = 64;
 ///
 /// [`Self::derive`] takes it from the product's [`MasterKey`](crate::MasterKey) under a fixed,
 /// versioned label (feature `master-key`): no extra secret to manage, and every instance of the
-/// product derives the same key. [`Self::new`] takes a separate secret kept outside the database.
-/// [`Self::mac_hex`] hashes input given in parts and cannot fail.
+/// product derives the same key. [`Self::new`] takes a separate secret kept outside the database:
+/// any non-empty length, as RFC 2104 allows (a key longer than one SHA-256 block is hashed first,
+/// a shorter one is zero-padded). [`Self::mac_hex`] and [`Self::mac`] hash input given in parts and
+/// cannot fail; [`Self::verify`] checks a tag against the same parts in constant time.
 ///
-/// The key is held zero-padded to SHA-256's block, which is how HMAC uses a key of at most one
-/// block, so the tag equals HMAC-SHA-256 under the key as given. Clones share one allocation, it
-/// is zeroed when the last one is dropped, and `Debug` never shows it.
+/// The key is held as the one block HMAC-SHA-256 uses, so the tag equals HMAC-SHA-256 under the
+/// key as given. Clones share one allocation, it is zeroed when the last one is dropped, and
+/// `Debug` never shows it.
 ///
 /// ```
 /// use aster_forge_crypto::HmacSha256Key;
 ///
-/// let key = HmacSha256Key::new(&[0x42; 32]).expect("32 to 64 bytes");
+/// let key = HmacSha256Key::new(&[0x42; 32]).expect("a non-empty key");
 /// // A purpose prefix and newline separators keep the parts apart.
 /// let stored = key.mac_hex(&[b"code\n", b"com.example.email-code", b"\n", b"123456"]);
 /// assert_eq!(stored.len(), 64);
@@ -34,19 +38,17 @@ const BLOCK_BYTES: usize = 64;
 ///     key.mac_hex(&[b"code\ncom.example.email-code\n123456"]),
 ///     "the parts are concatenated"
 /// );
-/// assert!(HmacSha256Key::new(&[0x42; 31]).is_none());
+/// assert!(HmacSha256Key::new(b"secret").is_some());
+/// assert!(HmacSha256Key::new(b"").is_none());
 /// assert_eq!(format!("{key:?}"), "HmacSha256Key(..)");
 /// ```
 #[derive(Clone)]
 pub struct HmacSha256Key(Arc<Zeroizing<[u8; BLOCK_BYTES]>>);
 
 impl HmacSha256Key {
-    /// Fewest key bytes [`Self::new`] accepts: SHA-256's output length, the shortest key
-    /// RFC 2104 recommends.
-    pub const MIN_BYTES: usize = 32;
-    /// Most key bytes [`Self::new`] accepts: one SHA-256 block. A longer key would be hashed
-    /// first and adds no strength.
-    pub const MAX_BYTES: usize = BLOCK_BYTES;
+    /// Fewest key bytes [`Self::new`] accepts: a key cannot be empty. Shorter keys are
+    /// zero-padded and longer ones hashed, as RFC 2104 §2 specifies, so there is no upper bound.
+    pub const MIN_BYTES: usize = 1;
 
     /// The key derived from `master` for one purpose: the 32-byte HKDF-SHA256 subkey with the
     /// fixed, versioned `label` ([`MasterKey::derive_subkey`](crate::MasterKey::derive_subkey)).
@@ -70,25 +72,29 @@ impl HmacSha256Key {
         Self::padded(master.derive_subkey(label).as_slice())
     }
 
-    /// A key from `secret`, [`Self::MIN_BYTES`] to [`Self::MAX_BYTES`] bytes; `None` for another
-    /// length.
+    /// A key from `secret`, any non-empty length: a key longer than one SHA-256 block is hashed
+    /// with SHA-256 first and a shorter one is zero-padded, as RFC 2104 §2 specifies, so the tag
+    /// equals HMAC-SHA-256 under the key as given. `None` when `secret` is empty
+    /// ([`Self::MIN_BYTES`]).
     #[must_use]
     pub fn new(secret: &[u8]) -> Option<Self> {
-        (Self::MIN_BYTES..=Self::MAX_BYTES)
-            .contains(&secret.len())
-            .then(|| Self::padded(secret))
+        (secret.len() >= Self::MIN_BYTES).then(|| Self::padded(secret))
     }
 
-    /// `secret` zero-padded to the block. Both callers bound it to at most one block (`new`
-    /// checks the length, `derive` has a 32-byte subkey).
+    /// The block HMAC-SHA-256 uses for `secret`: `secret` zero-padded to one block when it fits,
+    /// or the 32-byte SHA-256 digest of `secret` zero-padded to the block when it is longer
+    /// (RFC 2104 §2). `derive` passes a 32-byte HKDF subkey.
     fn padded(secret: &[u8]) -> Self {
-        debug_assert!(
-            secret.len() <= BLOCK_BYTES,
-            "an HMAC-SHA-256 key is at most one block"
-        );
         let mut block = Zeroizing::new([0_u8; BLOCK_BYTES]);
-        for (slot, byte) in block.iter_mut().zip(secret) {
-            *slot = *byte;
+        if secret.len() > BLOCK_BYTES {
+            let digest = Sha256::digest(secret);
+            for (slot, byte) in block.iter_mut().zip(digest.iter()) {
+                *slot = *byte;
+            }
+        } else {
+            for (slot, byte) in block.iter_mut().zip(secret) {
+                *slot = *byte;
+            }
         }
         Self(Arc::new(block))
     }
@@ -107,14 +113,38 @@ impl HmacSha256Key {
     /// parts are not framed ([`Self::mac_hex`]).
     #[must_use]
     pub fn mac(&self, parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
-        // A block-sized key is HMAC's padded key as is, so this cannot fail.
+        let mut mac = self.hmac(parts);
+        let mut tag = Zeroizing::new([0_u8; 32]);
+        tag.copy_from_slice(&mac.finalize().into_bytes());
+        tag
+    }
+
+    /// Checks that `tag` is [`Self::mac`] of the concatenation of `parts`, in constant time: a
+    /// wrong, truncated or extended tag is [`CryptoError::MacMismatch`], so `?` rejects it (no
+    /// `Ok(false)`). The parts are not framed ([`Self::mac_hex`]).
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::MacMismatch`] when `tag` is not the HMAC (including another length).
+    pub fn verify(&self, parts: &[&[u8]], tag: &[u8]) -> Result<()> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a mismatched tag reports no detail: `MacError` is opaque on purpose (no oracle)"
+        )]
+        self.hmac(parts)
+            .verify_slice(tag)
+            .map_err(|_| CryptoError::MacMismatch)?;
+        Ok(())
+    }
+
+    /// HMAC-SHA-256 over `parts` under the block key. A block-sized key is HMAC's padded key as
+    /// is, so initialization cannot fail.
+    fn hmac(&self, parts: &[&[u8]]) -> Hmac<Sha256> {
         let mut mac = <Hmac<Sha256> as KeyInit>::new((&**self.0).into());
         for part in parts {
             mac.update(part);
         }
-        let mut tag = Zeroizing::new([0_u8; 32]);
-        tag.copy_from_slice(&mac.finalize().into_bytes());
-        tag
+        mac
     }
 }
 

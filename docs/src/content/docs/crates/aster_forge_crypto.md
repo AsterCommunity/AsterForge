@@ -147,12 +147,14 @@ let digest: [u8; 32] = hasher.finalize();
 use aster_forge_crypto::HmacSha256Key;
 
 // 由 master key 按固定、带版本的标签派生（同时需要 `master-key`），或用 `HmacSha256Key::new`
-// 传入 32 到 64 字节的独立 secret（长度不对返回 `None`）。
+// 传入任意非空的独立 secret（空 key 返回 `None`；超过一个 SHA-256 分组的 key 按 RFC 2104 先
+// 做 SHA-256，较短者零填充）。
 let key = HmacSha256Key::derive(&master_key, "com.example.product/code-hash/v1");
 let stored = key.mac_hex(&[b"code\n", purpose.as_bytes(), b"\n", code.as_bytes()]);
+assert!(key.verify(&[b"code\n", purpose.as_bytes(), b"\n", code.as_bytes()], &key.mac(&[b"code\n", purpose.as_bytes(), b"\n", code.as_bytes()])[..]).is_ok());
 ```
 
-`mac_hex` 对各部分的拼接计算 HMAC-SHA-256，返回 64 位小写 hex，不会失败；各部分不分帧，调用方用固定分隔符把它们隔开。key 以零填充到 SHA-256 分组的形式保存（等价于 HMAC 使用原 key），clone 共享同一份内存，最后一份释放时清零，`Debug` 不显示 key。`aster_forge_auth` 的验证码哈希（`CodeHashKey`）和冷却摘要（`CooldownKey`）就是它。
+`mac_hex` 对各部分的拼接计算 HMAC-SHA-256，返回 64 位小写 hex，不会失败；`mac` 返回 32 字节 tag（`Zeroizing<[u8; 32]>`）。`verify(parts, tag)` 以常数时间校验 tag，错误或截断/加长的 tag 返回 `CryptoError::MacMismatch`（没有可忽略的 `Ok(false)`）；三者的各部分都不分帧，调用方用固定分隔符把它们隔开。key 以 HMAC 实际使用的单个 SHA-256 分组保存（不超过分组的 key 零填充，更长的 key 先取 SHA-256；`MIN_BYTES` 是 1，没有上限），clone 共享同一份内存，最后一份释放时清零，`Debug` 不显示 key。`aster_forge_auth` 的验证码哈希（`CodeHashKey`）和冷却摘要（`CooldownKey`）就是它。
 
 原始 tag 用一个类型化 API：`hmac_sign(HmacAlgorithm::Sha1 | Sha256 | Sha384 | Sha512, key, data)` 返回 `HmacTag`（`as_bytes()` 取字节），`hmac_verify(algorithm, key, data, tag)` 以常数时间校验完整 tag，不匹配（包括被截断或长度不对的 tag）返回 `CryptoError::MacMismatch`，所以 `?` 直接拒绝，没有 `Ok(false)` 这种可以被忽略的结果。`HmacAlgorithm::Sha1` 只用于协议规定 SHA-1 的场景（TOTP/HOTP，RFC 6238、RFC 4226，认证器 App 按 SHA-1 实现）；HMAC-SHA-1 作为 MAC 仍然安全，新设计用 SHA-256。
 

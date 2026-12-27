@@ -5,7 +5,8 @@ use aster_forge_utils::setting::{
 use std::error::Error;
 
 use super::{
-    ConfigReadError, RuntimeConfigChange, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
+    CheckedCache, ConfigReadError, RuntimeConfigChange, SyncConfigSnapshot, SyncRuntimeConfig,
+    SystemConfigEntry,
 };
 use crate::{
     ConfigCoreError,
@@ -71,6 +72,29 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
         ]
     );
     assert_eq!(runtime_config.snapshot().get("limit"), Some("10"));
+}
+
+/// The product keeps its runtime cache behind an `Arc`: `ConfigKey::read` accepts that lookup
+/// directly, and `ConfigCheck.cache` accepts `&Arc<SyncRuntimeConfig<R>>` as a `&dyn CheckedCache`
+/// without `.as_ref()` or `&*` (#975).
+#[test]
+fn arc_runtime_config_is_a_lookup_and_a_checked_cache() {
+    const ENABLED: ConfigKey<Switch, WriteRegistry> =
+        ConfigKey::new("enabled", || Switch::from(false));
+    let config = std::sync::Arc::new(SyncRuntimeConfig::<WriteRegistry>::new());
+    config.apply(hot_config("enabled", "yes"));
+
+    assert_eq!(ENABLED.read(&config).map(bool::from).ok(), Some(true));
+    assert_eq!(ENABLED.read(&*config).map(bool::from).ok(), Some(true));
+
+    let cache: &dyn CheckedCache = &config;
+    assert_eq!(
+        cache.changed_keys(vec![
+            hot_config("enabled", "yes"),
+            hot_config("limit", "10"),
+        ]),
+        vec!["limit".to_string()]
+    );
 }
 
 #[test]

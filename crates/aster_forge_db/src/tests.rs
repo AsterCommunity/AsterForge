@@ -1,4 +1,36 @@
-use super::{DatabaseErrorKind, DbError, connection_lost, database_error_kind_from_signals};
+use super::{
+    DatabaseErrorKind, DbError, DbErrorKind, connection_lost, database_error_kind,
+    database_error_kind_from_signals,
+};
+
+/// `sea_orm::DbErr::RecordNotFound` is classified as `NotFound`: a rolled-back, non-retryable
+/// operation whose driver text never shows (#979).
+#[test]
+fn record_not_found_is_classified_and_not_retried() {
+    let secret = "missing-row-secret-123";
+    let raw = sea_orm::DbErr::RecordNotFound(secret.to_owned());
+    assert_eq!(database_error_kind(&raw), Some(DatabaseErrorKind::NotFound));
+    let error = DbError::from(raw);
+    assert_eq!(
+        error.database_error_kind(),
+        Some(DatabaseErrorKind::NotFound)
+    );
+    assert_eq!(error.kind(), DbErrorKind::RolledBack);
+    assert!(!error.is_retryable());
+    let DbError::Driver(driver) = &error else {
+        panic!("a not-found row is a driver-form error");
+    };
+    assert_eq!(driver.kind(), Some(DatabaseErrorKind::NotFound));
+    assert_eq!(driver.stage(), super::DriverStage::Operation);
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(text.contains("record not found"), "{text}");
+        assert!(!text.contains(secret), "{text}");
+    }
+    assert_eq!(DatabaseErrorKind::NotFound.as_str(), "not_found");
+    assert_eq!(DatabaseErrorKind::NotFound.to_string(), "not found");
+    assert!(!DatabaseErrorKind::NotFound.is_integrity_constraint());
+    assert!(!DatabaseErrorKind::NotFound.is_transient_locking());
+}
 
 #[test]
 fn database_error_kind_covers_common_driver_signals() {
