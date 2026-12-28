@@ -4,7 +4,8 @@ use std::time::Duration;
 
 #[cfg(feature = "mfa")]
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_utils::net::ClientAddress;
 
 use super::activation::PasswordCheck;
@@ -184,7 +185,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///   ([`AccountEvent::PasswordChanged`](crate::accounts::lifecycle::AccountEvent::PasswordChanged);
     ///   the owner acted, so no administrator is named).
     ///
-    /// Second factors and passkeys stay. After the commit the outbox consumer is woken.
+    /// Second factors and passkeys stay. The notice's create arms the transaction's
+    /// `MailOutboxWake`, which wakes the outbox dispatcher after the commit.
     ///
     /// # Errors
     ///
@@ -298,10 +300,11 @@ impl<H: AccountHooks> Inner<H> {
         // change racing, or an administrator's) is the account's at the lock.
         aster_forge_db::pause_point!("password_change.before_lock");
         let retry = self.policy().delivery_retry();
-        let changed = with_transaction_retrying(
+        with_transaction_effects_retrying(
             &AuthConnection::new(self.db()),
             &retry,
-            |Attempt { txn, .. }| {
+            || MailOutboxWake::new(self.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
                 let checked = Checked {
                     proof: request.proof,
                     new: &new,
@@ -310,18 +313,11 @@ impl<H: AccountHooks> Inner<H> {
                     #[cfg(feature = "mfa")]
                     second_factor,
                 };
-                Box::pin(self.change_in(txn, sessions, checked, context))
+                Box::pin(self.change_in(txn, sessions, checked, context, effects))
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
         )
-        .await;
-        // The notice committed, or may have: wake the outbox consumer.
-        if matches!(&changed, Ok(PasswordChange::Changed(_)))
-            || matches!(&changed, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
-        {
-            self.mail_wakeup.notify();
-        }
-        changed
+        .await
     }
 
     /// The second factor of `request`'s account, in a transaction of its own under the account's
@@ -389,6 +385,7 @@ impl<H: AccountHooks> Inner<H> {
         sessions: &Sessions,
         checked: Checked<'_>,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<PasswordChange, FlowError<H::Error>> {
         // `second_factor` (feature `mfa`) is read below as `checked.second_factor`.
         let Checked {
@@ -433,7 +430,7 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         };
         let (issued, executed) = self
-            .execute_session_in(held, sessions, lifetimes, transition, context)
+            .execute_session_in(held, sessions, lifetimes, transition, context, wake)
             .await?;
         match executed {
             Executed::Kept { .. } => {}

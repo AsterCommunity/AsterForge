@@ -6,6 +6,8 @@
 
 use std::future::Future;
 
+use aster_forge_mail::MailOutboxWake;
+
 use super::Inner;
 use super::admin::remove_second_factors_in;
 use super::deliver::fresh_key;
@@ -47,7 +49,7 @@ pub(super) enum Executed<'t> {
     /// The account stays, locked at the last stage.
     Kept {
         held: Held<'t, Identity>,
-        /// Whether a notice went to the outbox: notify the outbox consumer after the commit.
+        /// Whether a notice was written to the outbox.
         mailed: bool,
     },
     /// The account was marked deleted: what is left of it.
@@ -83,6 +85,7 @@ impl<H: AccountHooks> Inner<H> {
         actor: Option<AccountId>,
         transition: Transition<'f>,
         context: Option<&'f H::Context>,
+        wake: &'f mut MailOutboxWake,
     ) -> impl Future<Output = Result<Executed<'t>, FlowError<H::Error>>> + 'f {
         // A plain `fn` around an `async move` block, as `finish_in`.
         async move {
@@ -104,7 +107,7 @@ impl<H: AccountHooks> Inner<H> {
                     .await?;
                 match reached {
                     Reached::Identity(identity) => {
-                        self.finish_in(identity, actor, former, transition, context)
+                        self.finish_in(identity, actor, former, transition, context, wake)
                     }
                     Reached::Removed => return Ok(Executed::Removed),
                     Reached::Gone => return Ok(Executed::Gone),
@@ -139,6 +142,7 @@ impl<H: AccountHooks> Inner<H> {
         lifetimes: TokenLifetimes,
         transition: Transition<'f>,
         context: &'f H::Context,
+        wake: &'f mut MailOutboxWake,
     ) -> impl Future<Output = Result<(IssuedSession, Executed<'t>), FlowError<H::Error>>> + 'f {
         // A plain `fn` around an `async move` block, as `finish_in`.
         async move {
@@ -173,7 +177,7 @@ impl<H: AccountHooks> Inner<H> {
                 };
                 (
                     issued,
-                    self.finish_in(identity, None, former, transition, Some(context)),
+                    self.finish_in(identity, None, former, transition, Some(context), wake),
                 )
             };
             Ok((issued, rest.await?))
@@ -212,6 +216,7 @@ impl<H: AccountHooks> Inner<H> {
         former: String,
         run: Transition<'f>,
         context: Option<&'f H::Context>,
+        wake: &'f mut MailOutboxWake,
     ) -> impl Future<Output = Result<Executed<'t>, FlowError<H::Error>>> + 'f {
         // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice in
         // its future (as passed, and moved into a local), and this future nests in every flow's.
@@ -262,7 +267,7 @@ impl<H: AccountHooks> Inner<H> {
                             }),
                         };
                         // The notices of changes are composed outside a delivery: no profile.
-                        self.queue_mail_in(identity.auth(), &mail, None, context)
+                        self.queue_mail_in(identity.auth(), &mail, None, context, &mut *wake)
                             .await?;
                         mailed = true;
                     }

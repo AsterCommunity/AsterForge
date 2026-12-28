@@ -4,6 +4,8 @@
 
 use std::future::Future;
 
+use aster_forge_mail::MailOutboxWake;
+
 use super::AccountFlows;
 use super::error::FlowError;
 use super::execute::Executed;
@@ -73,6 +75,8 @@ impl<H: AccountHooks> AccountFlows<H> {
         // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
         async move {
             let inner = &self.inner;
+            // A deletion queues no mail; the executor's wake is never armed here.
+            let mut wake = MailOutboxWake::new(inner.mail_wakeup.clone());
             // Decided in a block that yields the executor's future: the lock and the decision
             // are gone from this future before its await.
             let (refused, run) = {
@@ -120,7 +124,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 let refused = transition.effects.audits_only();
                 (
                     refused,
-                    inner.execute_in(held, actor.account(), transition, Some(context)),
+                    inner.execute_in(held, actor.account(), transition, Some(context), &mut wake),
                 )
             };
             match run.await? {

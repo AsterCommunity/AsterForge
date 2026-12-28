@@ -5,6 +5,7 @@
 use crate::accounts::lifecycle::{
     self, AccountEvent, Decision, Event, Live, Reason, Standing, State, Write,
 };
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
@@ -176,7 +177,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// Mails the external mail step's link (`step`) in the external flows' transaction, which
     /// holds no account: the product composes it ([`FlowMail::ExternalMailStep`]), Forge writes
     /// it to the outbox under its own key, replacing an unsent one. No audit: nobody is signed
-    /// in. After the commit, wake the outbox's consumer.
+    /// in. The create arms `wake`, the transaction's [`MailOutboxWake`], and the transaction's
+    /// effects boundary wakes the dispatcher after the commit.
     ///
     /// # Errors
     ///
@@ -186,6 +188,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         txn: &AuthTxn<'_, S, W>,
         step: ExternalStep<'_>,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<(), FlowError<H::Error>> {
         let key = fresh_key("external_mail_step")?;
         let mail = FlowMail::ExternalMailStep(ExternalStepMail {
@@ -199,13 +202,15 @@ impl<H: AccountHooks> AccountFlows<H> {
             key: &key,
         });
         // No account yet: the external mail step composes with no profile.
-        self.inner.queue_mail_in(txn, &mail, None, context).await
+        self.inner
+            .queue_mail_in(txn, &mail, None, context, wake)
+            .await
     }
 
     /// The held account just got an external provider's identity, on the link page: its notice
     /// ([`FlowMail::SignInMethodAdded`], a new way to sign in) and its audit
-    /// ([`AccountEvent::IdentityLinked`], naming the identity). After the commit, wake the
-    /// outbox's consumer.
+    /// ([`AccountEvent::IdentityLinked`], naming the identity). The notice's create arms
+    /// `wake`, the transaction's [`MailOutboxWake`].
     ///
     /// # Errors
     ///
@@ -217,6 +222,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         external_account: &str,
         identity: IdentityAudit<'_>,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<(), FlowError<H::Error>> {
         let key = fresh_key(AccountEvent::IdentityLinked.as_str())?;
         let notice = FlowMail::SignInMethodAdded(MethodNotice {
@@ -226,7 +232,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             key: &key,
         });
         self.inner
-            .queue_mail_in(held.auth(), &notice, None, context)
+            .queue_mail_in(held.auth(), &notice, None, context, wake)
             .await?;
         self.inner
             .audit_in(

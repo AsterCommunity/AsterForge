@@ -46,7 +46,8 @@ impl<H: MailOutboxHandler + 'static> MailOutboxConsumer<H> {
     /// `config`'s shutdown budget, stops its claiming at shutdown, and drains it, after every
     /// component in `after` (`&[]` for none). See [`MailOutboxComponent`].
     ///
-    /// Notify [`Self::wakeup`] after a transaction that enqueued mail commits.
+    /// Build the transaction's [`MailOutboxWake`](crate::MailOutboxWake) from [`Self::wakeup`];
+    /// its commit boundary wakes the runner.
     pub fn component(
         &self,
         config: TaskConsumerConfig,

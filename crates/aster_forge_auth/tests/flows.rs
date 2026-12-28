@@ -66,9 +66,9 @@ use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::TransactionRef;
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::transaction::{with_transaction, with_transaction_effects};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
-use aster_forge_mail::{MailOutboxCreate, MailSupersede, MailTemplateCode};
+use aster_forge_mail::{MailOutboxCreate, MailOutboxWake, MailSupersede, MailTemplateCode};
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use aster_forge_utils::url::PublicSiteOrigins;
@@ -284,6 +284,11 @@ async fn world(db: DatabaseConnection) -> World {
 }
 
 impl World {
+    /// The outbox's wake for a transaction boundary in a test product.
+    fn wake(&self) -> MailOutboxWake {
+        MailOutboxWake::new(self.mail_wakeup.clone())
+    }
+
     /// The mails in the outbox, oldest first.
     async fn mails(&self) -> Vec<Sent> {
         self.db
@@ -474,6 +479,7 @@ database_support::backend_tests! {
         an_unprove_ends_the_email_change_link,
         removing_second_factors_ends_sessions,
         a_rename_claims_the_name,
+        a_batch_wakes_the_outbox_only_for_a_notice,
         the_product_decides_and_the_actor_is_audited,
         new_passwords_meet_the_policy_and_are_hashed_as_typed,
         stored_passwords_outside_the_policy_still_sign_in,
@@ -716,7 +722,8 @@ use admin::{
 #[cfg(feature = "database-container-tests")]
 use admin_batch::concurrent_renames_to_one_name_answer_taken;
 use admin_batch::{
-    a_batch_is_applied_in_order, a_refused_batch_writes_nothing, the_checks_read_the_batch_so_far,
+    a_batch_is_applied_in_order, a_batch_wakes_the_outbox_only_for_a_notice,
+    a_refused_batch_writes_nothing, the_checks_read_the_batch_so_far,
 };
 #[cfg(feature = "database-container-tests")]
 use creation::{

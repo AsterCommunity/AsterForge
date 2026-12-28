@@ -14,6 +14,7 @@
 
 use std::future::Future;
 
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
@@ -69,7 +70,8 @@ fn allowance() -> Result<Allowance, CooldownStoreError> {
 #[must_use]
 pub enum InvitationIssue {
     /// The invitation, pending; its link is in the outbox. Any earlier pending invitation to the
-    /// address was revoked with its link. After the commit, wake the outbox's consumer.
+    /// address was revoked with its link. The transaction's `MailOutboxWake` wakes the outbox's
+    /// dispatcher after the commit.
     Issued(Invitation),
     /// A live account has the address: nothing was written but the address's allowance slot. It
     /// signs in, or resets its password.
@@ -162,8 +164,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// ([`Actor::Offline`] for the server's command line). The invitation lives the policy's
     /// invitation lifetime (`FlowPolicy::with_invitation_lifetime`); its link is mailed
     /// ([`FlowMail::Invitation`], composed by the product) and goes nowhere else; any pending
-    /// invitation to the address is revoked first, with its link. After the commit, wake the
-    /// outbox's consumer.
+    /// invitation to the address is revoked first, with its link. `wake` is the product
+    /// transaction's [`MailOutboxWake`]: the invitation's create arms it, and the transaction's
+    /// effects boundary wakes the dispatcher after the commit.
     ///
     /// Who may invite is the product's rule: its [`AccountHooks::may_administer_in`] decides
     /// ([`AdminRequest::Invite`]), as for [`Self::create_account_in`]. Its address rules are its
@@ -197,6 +200,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         email: &'f NormalizedEmail,
         request: &'f RequestOrigin,
         context: &'f H::Context,
+        wake: &'f mut MailOutboxWake,
     ) -> impl Future<Output = Result<InvitationIssue, FlowError<H::Error>>> + Send + 'f {
         async move {
             let inner = &self.inner;
@@ -290,7 +294,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                 origin: &origin,
             };
             Ok(InvitationIssue::Issued(
-                self.apply_in(&token, new, &issue, Some(context)).await?,
+                self.apply_in(&token, new, &issue, Some(context), Some(wake))
+                    .await?,
             ))
         }
     }
@@ -328,6 +333,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         accepted: None,
                     },
                     &superseded,
+                    None,
                     None,
                 )
                 .await?;
@@ -412,6 +418,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                             accepted: None,
                         },
                         &revoke,
+                        None,
                         None,
                     )
                     .await?,
@@ -515,6 +522,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                 email,
                 expires_at: _,
             } = found;
+            // Acceptance queues no mail; the executor's wake is never armed here.
+            let mut wake = MailOutboxWake::new(inner.mail_wakeup.clone());
             // Decided, inserted and taken to the last stage in a block that yields the
             // executor's future: the decision, the insert and the locks are gone from this
             // future before its await.
@@ -561,7 +570,14 @@ impl<H: AccountHooks> AccountFlows<H> {
                     .accept_written_in(held.advance::<Mfa>(), id, link)
                     .await?;
                 let former = email.as_str().to_owned();
-                inner.finish_in(token.advance(), None, former, transition, Some(context))
+                inner.finish_in(
+                    token.advance(),
+                    None,
+                    former,
+                    transition,
+                    Some(context),
+                    &mut wake,
+                )
             };
             match rest.await? {
                 Executed::Kept {
@@ -605,11 +621,16 @@ impl<H: AccountHooks> AccountFlows<H> {
             locked,
             accepted: Some((account, link)),
         };
-        self.apply_in(token.auth(), target, &accept, None).await?;
+        self.apply_in(token.auth(), target, &accept, None, None)
+            .await?;
         Ok(token)
     }
 
     /// The invitation's link, mailed to `email` for `ttl` (never past the invitation's end).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the invitation's link carries the transaction, invitation, email, ttl, origin, context and the transaction's wake"
+    )]
     async fn mail_link_in<S: Holder>(
         &self,
         token: &AuthTxn<'_, Token, S>,
@@ -618,6 +639,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         ttl: TokenTtl,
         origin: &PublicOrigin,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<(), FlowError<H::Error>> {
         let inner = &self.inner;
         let plan = inner
@@ -635,7 +657,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             key: &key,
         });
         // No account yet: the invitation's mail composes with no profile.
-        inner.queue_mail_in(token, &mail, None, context).await
+        inner.queue_mail_in(token, &mail, None, context, wake).await
     }
 
     /// Applies `transition` to `target`, its effects in order: the one executor of the invitation
@@ -649,6 +671,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         target: Target<'_>,
         transition: &invitation::Transition,
         context: Option<&H::Context>,
+        mut wake: Option<&mut MailOutboxWake>,
     ) -> Result<Invitation, FlowError<H::Error>> {
         let inner = &self.inner;
         let (mut written, mut target) = (None, target);
@@ -692,11 +715,14 @@ impl<H: AccountHooks> AccountFlows<H> {
                     let (Some(invitation), Some(context)) = (&written, context) else {
                         return Err(FlowError::LifecycleMismatch);
                     };
+                    let wake = wake.as_deref_mut().ok_or(FlowError::LifecycleMismatch)?;
                     // Boxed: the mail's future is the executor's largest part, and an acceptance or
                     // a revocation, which never mails, would otherwise carry it on the stack of
                     // the product's handler (the budgets in `tests/flows/invitations.rs`).
-                    Box::pin(self.mail_link_in(token, invitation, email, ttl, origin, context))
-                        .await?;
+                    Box::pin(
+                        self.mail_link_in(token, invitation, email, ttl, origin, context, wake),
+                    )
+                    .await?;
                     Target::New {
                         email,
                         issued_by,

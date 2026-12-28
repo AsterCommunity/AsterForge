@@ -2,7 +2,8 @@
 //! [`AccountFlows::confirm_password_reset`].
 
 use aster_forge_db::DbError;
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
+use aster_forge_mail::MailOutboxWake;
 
 use super::error::FlowError;
 use super::execute::Executed;
@@ -201,7 +202,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///      [`AccountEvent::CredentialsRemoved`](crate::accounts::lifecycle::AccountEvent::CredentialsRemoved)
     ///      when they were removed).
     ///
-    /// After the commit the outbox consumer is woken for the notice.
+    /// The notice's create arms the transaction's `MailOutboxWake`, which wakes the outbox
+    /// dispatcher after the commit.
     ///
     /// # Errors
     ///
@@ -226,22 +228,19 @@ impl<H: AccountHooks> AccountFlows<H> {
             Err(NewPasswordError::Work(error)) => return Err(error.into()),
         };
         let retry = inner.policy().delivery_retry();
-        let steps = with_transaction_retrying(
+        let steps = with_transaction_effects_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
-            |Attempt { txn, .. }| Box::pin(inner.reset_in(txn, &found, &new, context)),
+            || MailOutboxWake::new(inner.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
+                Box::pin(inner.reset_in(txn, &found, &new, context, effects))
+            },
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
                 Abort::LinkGone => false,
             },
         )
         .await;
-        // The notice committed, or may have: wake the outbox consumer.
-        if matches!(&steps, Ok(Steps::Done(_)))
-            || matches!(&steps, Err(Abort::Failed(FlowError::Database(error))) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
-        {
-            inner.mail_wakeup.notify();
-        }
         let answer = match steps {
             Ok(Steps::Done(done)) => PasswordReset::Reset(done),
             Ok(Steps::Refused) | Err(Abort::LinkGone) => PasswordReset::LinkNotValid,
@@ -293,6 +292,7 @@ impl<H: AccountHooks> Inner<H> {
         found: &FoundLink,
         new: &NewPasswordHash,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<Steps, Abort<H::Error>> {
         let Some(id) = found.subject().account() else {
             return Ok(Steps::Refused);
@@ -339,7 +339,7 @@ impl<H: AccountHooks> Inner<H> {
             Hook::RemoveCredentials | Hook::AccountDeleted | Hook::AccountCreated { .. } => None,
         });
         match self
-            .execute_in(held, None, transition, Some(context))
+            .execute_in(held, None, transition, Some(context), wake)
             .await?
         {
             Executed::Kept { .. } if refused => Ok(Steps::Refused),

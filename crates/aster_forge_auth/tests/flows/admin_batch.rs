@@ -9,8 +9,36 @@ use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
-use super::admin::{admin_events, find_account, temporary_password};
+use super::admin::{admin_events, administer, find_account, temporary_password};
 use super::*;
+
+/// A batch that writes a notice arms the transaction's wake, so its commit wakes the outbox
+/// consumer; a batch that mails nothing wakes nobody (#1010).
+pub(super) async fn a_batch_wakes_the_outbox_only_for_a_notice(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "proven", "active").await;
+    let hash = temporary_password(&world).await;
+    let (flows, _worker) = world.flows();
+    let mut consumer = world.mail_wakeup.observe();
+    let temporary = AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep);
+    assert_eq!(
+        administer(&world, &flows, 1, temporary).await,
+        (AdminOutcome::Done, true)
+    );
+    assert!(
+        consumer.take(),
+        "the notice's committed transaction woke the outbox consumer"
+    );
+    let waive = AdminChange::PasswordChange(PasswordChangeDue::Waived);
+    assert_eq!(
+        administer(&world, &flows, 1, waive).await,
+        (AdminOutcome::Done, false)
+    );
+    assert!(!consumer.take(), "a batch that mails nothing wakes nobody");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
 
 /// Runs `changes` on `target` from the command line, in its own transaction: the batch's outcome
 /// and what it wrote.
@@ -21,17 +49,21 @@ pub(super) async fn run(
     changes: &[AdminChange<'_>],
 ) -> Result<(AdminOutcome, Vec<AdminAction>), FlowError<HookFailed>> {
     let accounts = world.accounts.clone();
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let AdminLock::Held(held) = accounts
-            .lock_for_admin(auth, &Actor::Offline, AccountId::new(target), Recency::Any)
-            .await
-            .map_err(FlowError::Accounts)?
-        else {
-            panic!("live");
-        };
-        let done = flows.administer_in(held, changes, &"admin").await?;
-        Ok((done.outcome(), done.done().to_vec()))
-    })
+    with_transaction_effects(
+        &AuthConnection::new(&world.db),
+        world.wake(),
+        async |auth, wake| {
+            let AdminLock::Held(held) = accounts
+                .lock_for_admin(auth, &Actor::Offline, AccountId::new(target), Recency::Any)
+                .await
+                .map_err(FlowError::Accounts)?
+            else {
+                panic!("live");
+            };
+            let done = flows.administer_in(held, changes, &"admin", wake).await?;
+            Ok((done.outcome(), done.done().to_vec()))
+        },
+    )
     .await
 }
 
@@ -305,26 +337,32 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
     );
+    let first_wake = world.wake();
+    let second_wake = world.wake();
     let holding = tokio::spawn({
         let (held, release) = (held.clone(), release.clone());
         async move {
             let (accounts, flows) = &first_stores;
             let name = UsernamePolicy::ASCII_4_TO_16.parse("zelda").expect("name");
-            let outcome = with_transaction(&AuthConnection::new(&first), async |auth| {
-                let AdminLock::Held(locked) = accounts
-                    .lock_for_admin(auth, &Actor::Offline, AccountId::new(13), Recency::Any)
-                    .await
-                    .map_err(FlowError::Accounts)?
-                else {
-                    panic!("live");
-                };
-                let done = flows
-                    .administer_in(locked, &[AdminChange::Rename(&name)], &"admin")
-                    .await?;
-                held.notify_one();
-                release.notified().await;
-                Ok::<_, FlowError<HookFailed>>(done.outcome())
-            })
+            let outcome = with_transaction_effects(
+                &AuthConnection::new(&first),
+                first_wake,
+                async |auth, wake| {
+                    let AdminLock::Held(locked) = accounts
+                        .lock_for_admin(auth, &Actor::Offline, AccountId::new(13), Recency::Any)
+                        .await
+                        .map_err(FlowError::Accounts)?
+                    else {
+                        panic!("live");
+                    };
+                    let done = flows
+                        .administer_in(locked, &[AdminChange::Rename(&name)], &"admin", wake)
+                        .await?;
+                    held.notify_one();
+                    release.notified().await;
+                    Ok::<_, FlowError<HookFailed>>(done.outcome())
+                },
+            )
             .await
             .expect("the first rename");
             first.close().await.expect("close");
@@ -336,19 +374,23 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
     let mut task = tokio::spawn(async move {
         let (accounts, flows) = &second_stores;
         let name = UsernamePolicy::ASCII_4_TO_16.parse("zelda").expect("name");
-        let outcome = with_transaction(&AuthConnection::new(&second), async |auth| {
-            let AdminLock::Held(locked) = accounts
-                .lock_for_admin(auth, &Actor::Offline, AccountId::new(14), Recency::Any)
-                .await
-                .map_err(FlowError::Accounts)?
-            else {
-                panic!("live");
-            };
-            let done = flows
-                .administer_in(locked, &[AdminChange::Rename(&name)], &"admin")
-                .await?;
-            Ok::<_, FlowError<HookFailed>>(done.outcome())
-        })
+        let outcome = with_transaction_effects(
+            &AuthConnection::new(&second),
+            second_wake,
+            async |auth, wake| {
+                let AdminLock::Held(locked) = accounts
+                    .lock_for_admin(auth, &Actor::Offline, AccountId::new(14), Recency::Any)
+                    .await
+                    .map_err(FlowError::Accounts)?
+                else {
+                    panic!("live");
+                };
+                let done = flows
+                    .administer_in(locked, &[AdminChange::Rename(&name)], &"admin", wake)
+                    .await?;
+                Ok::<_, FlowError<HookFailed>>(done.outcome())
+            },
+        )
         .await;
         second.close().await.expect("close");
         outcome

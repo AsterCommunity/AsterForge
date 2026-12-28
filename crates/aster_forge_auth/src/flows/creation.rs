@@ -4,6 +4,8 @@
 
 use std::future::Future;
 
+use aster_forge_mail::MailOutboxWake;
+
 use super::AccountFlows;
 use super::error::FlowError;
 use super::execute::Executed;
@@ -89,6 +91,8 @@ impl<H: AccountHooks> AccountFlows<H> {
             if inner.policy().password_sign_in() == PasswordSignIn::Disabled {
                 return Err(FlowError::Disabled);
             }
+            // Creation queues no mail; the executor's wake is never armed here.
+            let mut wake = MailOutboxWake::new(inner.mail_wakeup.clone());
             // Decided and inserted in a block that yields the executor's future: the decision
             // and the insert are gone from this future before its await.
             let rest = {
@@ -157,6 +161,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     actor.account(),
                     transition,
                     Some(context),
+                    &mut wake,
                 )
             };
             match rest.await? {

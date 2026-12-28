@@ -9,7 +9,8 @@ use crate::accounts::lifecycle::{
 };
 use std::time::Duration;
 
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
+use aster_forge_mail::MailOutboxWake;
 use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
 
@@ -192,10 +193,11 @@ impl<H: AccountHooks> AccountFlows<H> {
         let own = account.email() == address.as_str();
         let policy = inner.policy();
         let origin = policy.link_origin(request)?;
-        let answer = with_transaction_retrying(
+        with_transaction_effects_retrying(
             &AuthConnection::new(inner.db()),
             &policy.delivery_retry(),
-            |Attempt { txn, .. }| {
+            || MailOutboxWake::new(inner.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
                 Box::pin(inner.request_in(
                     txn,
                     proof,
@@ -203,13 +205,12 @@ impl<H: AccountHooks> AccountFlows<H> {
                     &policy,
                     &origin,
                     context,
+                    effects,
                 ))
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
         )
-        .await;
-        inner.wake_if_sent(&answer);
-        answer
+        .await
     }
 
     /// Mails the pending email change's link again (or its notice), as
@@ -232,17 +233,16 @@ impl<H: AccountHooks> AccountFlows<H> {
         let inner = &self.inner;
         let policy = inner.policy();
         let origin = policy.link_origin(request)?;
-        let answer = with_transaction_retrying(
+        with_transaction_effects_retrying(
             &AuthConnection::new(inner.db()),
             &policy.delivery_retry(),
-            |Attempt { txn, .. }| {
-                Box::pin(inner.request_in(txn, proof, None, &policy, &origin, context))
+            || MailOutboxWake::new(inner.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
+                Box::pin(inner.request_in(txn, proof, None, &policy, &origin, context, effects))
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
         )
-        .await;
-        inner.wake_if_sent(&answer);
-        answer
+        .await
     }
 
     /// Cancels the pending email change: the pending address and its link go. Audited
@@ -258,10 +258,11 @@ impl<H: AccountHooks> AccountFlows<H> {
     ) -> Result<EmailChangeCancel, FlowError<H::Error>> {
         let inner = &self.inner;
         let retry = inner.policy().delivery_retry();
-        with_transaction_retrying(
+        with_transaction_effects_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
-            |Attempt { txn, .. }| Box::pin(inner.cancel_in(txn, proof, context)),
+            || MailOutboxWake::new(inner.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| Box::pin(inner.cancel_in(txn, proof, context, effects)),
             |error: &FlowError<H::Error>| error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
         )
         .await
@@ -313,10 +314,13 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(EmailChangeConfirmation::LinkNotValid);
         }
         let retry = inner.policy().delivery_retry();
-        let confirmed = with_transaction_retrying(
+        let confirmed = with_transaction_effects_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
-            |Attempt { txn, .. }| Box::pin(inner.confirm_in(txn, proof, &found, context)),
+            || MailOutboxWake::new(inner.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
+                Box::pin(inner.confirm_in(txn, proof, &found, context, effects))
+            },
             // A write the unique index refused is tried again: the retry's locking read sees the
             // committed row and spends the link and clears the pending change, so every backend
             // ends alike (on `MySQL` the first locking read already waits for that row).
@@ -327,12 +331,6 @@ impl<H: AccountHooks> AccountFlows<H> {
             },
         )
         .await;
-        // The notice committed, or may have: wake the outbox consumer. A proof mails nothing.
-        if matches!(&confirmed, Ok(EmailChangeConfirmation::Changed))
-            || matches!(&confirmed, Err(Abort::Failed(FlowError::Database(error))) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
-        {
-            inner.mail_wakeup.notify();
-        }
         let answer = match confirmed {
             Ok(answer) => answer,
             Err(Abort::Taken) => EmailChangeConfirmation::ChooseAnother,
@@ -344,18 +342,12 @@ impl<H: AccountHooks> AccountFlows<H> {
 }
 
 impl<H: AccountHooks> Inner<H> {
-    /// After the transaction, the outbox consumer is woken for a mail the request queued, or may
-    /// have (a commit whose outcome is unknown), as every flow does.
-    fn wake_if_sent(&self, answer: &Result<EmailChangeRequest, FlowError<H::Error>>) {
-        if matches!(answer, Ok(EmailChangeRequest::Sent))
-            || matches!(answer, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
-        {
-            self.mail_wakeup.notify();
-        }
-    }
-
     /// A request's (`Some`: the address, and whether it is the account's own) or a resend's
     /// (`None`: the pending one) transaction.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a request carries the transaction, proof, asked address, policy, origin, context and the transaction's wake"
+    )]
     async fn request_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -364,6 +356,7 @@ impl<H: AccountHooks> Inner<H> {
         policy: &FlowPolicy,
         origin: &PublicOrigin,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let recency = match asked {
             Some((_, false)) => Recency::Recent,
@@ -409,7 +402,7 @@ impl<H: AccountHooks> Inner<H> {
                 (address, Some(binding))
             }
         };
-        self.send_in(held, &address, binding, policy, origin, context)
+        self.send_in(held, &address, binding, policy, origin, context, wake)
             .await
     }
 
@@ -449,6 +442,10 @@ impl<H: AccountHooks> Inner<H> {
 
     /// The request's (`None`: the link binds the address as it asks) or a resend's (`Some`: what
     /// its stored link still binds) writes and mail, for `address`, under the session's lock.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a request carries the held session, address, binding, policy, origin, context and the transaction's wake"
+    )]
     async fn send_in(
         &self,
         held: HeldSession<'_>,
@@ -457,6 +454,7 @@ impl<H: AccountHooks> Inner<H> {
         policy: &FlowPolicy,
         origin: &PublicOrigin,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let lock = held.held();
         let own = lock.account().email() == address.as_str();
@@ -476,7 +474,9 @@ impl<H: AccountHooks> Inner<H> {
                 return Ok(EmailChangeRequest::NothingPending);
             }
             Err(refusal) => {
-                return self.refused_request_in(held, state, refusal, context).await;
+                return self
+                    .refused_request_in(held, state, refusal, context, wake)
+                    .await;
             }
         };
         let mail = policy.email_change();
@@ -529,7 +529,7 @@ impl<H: AccountHooks> Inner<H> {
                 key: &key,
             });
             // The change is composed in its request's transaction, outside a delivery: no profile.
-            self.queue_mail_in(linking.auth(), &notice, None, context)
+            self.queue_mail_in(linking.auth(), &notice, None, context, wake)
                 .await?;
         } else if address_open {
             let mail = FlowMail::Link(LinkMail {
@@ -542,7 +542,7 @@ impl<H: AccountHooks> Inner<H> {
                 mailing: link.mailing(),
                 key: &key,
             });
-            self.queue_mail_in(linking.auth(), &mail, None, context)
+            self.queue_mail_in(linking.auth(), &mail, None, context, wake)
                 .await?;
         }
         self.audit_in(
@@ -570,6 +570,7 @@ impl<H: AccountHooks> Inner<H> {
         state: State,
         refusal: Refusal,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let refused = Transition {
             state,
@@ -579,7 +580,7 @@ impl<H: AccountHooks> Inner<H> {
             },
         };
         let Executed::Kept { .. } = self
-            .execute_in(held.into_held(), None, refused, Some(context))
+            .execute_in(held.into_held(), None, refused, Some(context), wake)
             .await?
         else {
             return Err(FlowError::LifecycleMismatch);
@@ -633,6 +634,7 @@ impl<H: AccountHooks> Inner<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         proof: &SessionProof,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<EmailChangeCancel, FlowError<H::Error>> {
         let SessionLock::Held(held) = self
             .accounts
@@ -651,7 +653,7 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         };
         match self
-            .execute_in(held, None, transition, Some(context))
+            .execute_in(held, None, transition, Some(context), wake)
             .await?
         {
             Executed::Kept { .. } => Ok(EmailChangeCancel::Cancelled),
@@ -670,6 +672,7 @@ impl<H: AccountHooks> Inner<H> {
         proof: &SessionProof,
         found: &FoundLink,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<EmailChangeConfirmation, Abort<H::Error>> {
         let SessionLock::Held(held) = self
             .accounts
@@ -757,7 +760,10 @@ impl<H: AccountHooks> Inner<H> {
                 EmailChangeConfirmation::LinkNotValid,
             ),
         };
-        match self.execute_in(held, None, transition, Some(context)).await {
+        match self
+            .execute_in(held, None, transition, Some(context), wake)
+            .await
+        {
             Ok(Executed::Kept { .. }) => Ok(answer),
             Ok(Executed::LinkGone) => Err(Abort::LinkGone),
             Err(FlowError::AddressTakenMeanwhile) => Err(Abort::Taken),

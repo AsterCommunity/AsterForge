@@ -1,7 +1,8 @@
 //! Finishing the access review a password reset made due (#689):
 //! [`AccountFlows::finish_access_review`].
 
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
+use aster_forge_mail::MailOutboxWake;
 
 use super::error::FlowError;
 use super::execute::Executed;
@@ -41,13 +42,6 @@ impl AccessReviewFinish {
             Self::SignInAgain => "sign_in_again",
         }
     }
-}
-
-/// Whether the finish's transaction queued mail, for the wakeup after its commit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mailed {
-    Yes,
-    No,
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
@@ -115,30 +109,20 @@ impl<H: AccountHooks> Inner<H> {
         context: &H::Context,
     ) -> Result<AccessReviewFinish, FlowError<H::Error>> {
         let retry = self.policy().delivery_retry();
-        let finished = with_transaction_retrying(
+        with_transaction_effects_retrying(
             &AuthConnection::new(self.db()),
             &retry,
-            |Attempt { txn, .. }| {
-                Box::pin(self.finish_review_in(txn, sessions, proof, lifetimes, context))
+            || MailOutboxWake::new(self.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
+                Box::pin(self.finish_review_in(txn, sessions, proof, lifetimes, context, effects))
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
         )
-        .await;
-        // A notice the transition queued committed, or may have: wake the outbox consumer (the
-        // finish queues none today; the lifecycle decides that, not this flow).
-        let unknown = |error: &aster_forge_db::DbError| {
-            error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown
-        };
-        if matches!(&finished, Ok((_, Mailed::Yes)))
-            || matches!(&finished, Err(FlowError::Database(error)) if unknown(error))
-        {
-            self.mail_wakeup.notify();
-        }
-        Ok(finished?.0)
+        .await
     }
 
     /// The finish's transaction: the account under the session's lock, the lifecycle's
-    /// decision, and its execution with the session carried over; with whether it queued mail.
+    /// decision, and its execution with the session carried over.
     async fn finish_review_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -146,13 +130,14 @@ impl<H: AccountHooks> Inner<H> {
         proof: &AccessReviewProof,
         lifetimes: TokenLifetimes,
         context: &H::Context,
-    ) -> Result<(AccessReviewFinish, Mailed), FlowError<H::Error>> {
+        wake: &mut MailOutboxWake,
+    ) -> Result<AccessReviewFinish, FlowError<H::Error>> {
         let SessionLock::Held(held) = self
             .accounts
             .lock_session(auth, proof, Recency::Any)
             .await?
         else {
-            return Ok((AccessReviewFinish::SignInAgain, Mailed::No));
+            return Ok(AccessReviewFinish::SignInAgain);
         };
         let state = State::Live(Live::of(held.held().account(), held.held().locked_at()));
         let mut event = Event::FinishAccessReview {
@@ -162,10 +147,10 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Next(transition) => transition,
             Decision::Refused(refusal) if refusal.audits.is_empty() => {
                 return match refusal.reason {
-                    Reason::NothingToDo => Ok((AccessReviewFinish::NothingToDo, Mailed::No)),
+                    Reason::NothingToDo => Ok(AccessReviewFinish::NothingToDo),
                     // `lock_session` found the session live, so the account may sign in; a
                     // refusal here would be the lock's and the lifecycle's rules apart.
-                    Reason::MayNotSignIn => Ok((AccessReviewFinish::SignInAgain, Mailed::No)),
+                    Reason::MayNotSignIn => Ok(AccessReviewFinish::SignInAgain),
                     // A session the reset did not open while the review is due, which the
                     // sign-in's rule leaves none of: a Forge bug, nothing written. The others are
                     // reasons a finish never gets.
@@ -190,13 +175,10 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         };
         let (issued, executed) = self
-            .execute_session_in(held, sessions, lifetimes, transition, context)
+            .execute_session_in(held, sessions, lifetimes, transition, context, wake)
             .await?;
         match executed {
-            Executed::Kept { mailed, .. } => Ok((
-                AccessReviewFinish::Finished(issued),
-                if mailed { Mailed::Yes } else { Mailed::No },
-            )),
+            Executed::Kept { .. } => Ok(AccessReviewFinish::Finished(issued)),
             Executed::Deleted(_) | Executed::Removed | Executed::Gone | Executed::LinkGone => {
                 Err(FlowError::LifecycleMismatch)
             }

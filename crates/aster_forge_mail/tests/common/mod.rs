@@ -11,10 +11,17 @@
 use aster_forge_db::schema::ForgeReady;
 use aster_forge_db_migration::ForgeMigrationsError;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_mail::MailOutboxWake;
+use aster_forge_tasks::TaskWakeup;
 use aster_forge_test::database::TestDatabase;
 use chrono::{DateTime, TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
+
+/// A wake no dispatcher listens to: for creates whose test asserts rows, not wakes.
+pub fn wake() -> MailOutboxWake {
+    MailOutboxWake::new(TaskWakeup::default())
+}
 
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug)]

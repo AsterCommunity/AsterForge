@@ -37,6 +37,7 @@ mod supersede;
 mod test_support;
 #[cfg(feature = "runtime-component")]
 mod upkeep;
+mod wake;
 
 #[cfg(feature = "runtime-component")]
 pub(crate) use claims::ClaimFence;
@@ -49,6 +50,7 @@ use create::create_row;
 pub use create::{MailOutboxCreate, MailSupersede};
 use entity::{Column, Entity};
 pub use entry::{MailOutboxCreateOutcome, MailOutboxEntry};
+pub use wake::MailOutboxWake;
 
 /// The largest template payload the outbox stores, in bytes: a create with more is refused before
 /// any statement ([`MailOutboxField::Payload`], [`MailOutboxFieldProblem::TooLong`]), on every
@@ -137,11 +139,11 @@ fn database(error: sea_orm::DbErr) -> MailOutboxStoreError {
 /// Built once at startup with [`ForgeStore::connect`] (the process's runtime id, recorded
 /// in `claimed_by`) and cloned where mail is enqueued or dispatched (clones share the pool).
 /// Products enqueue with [`Self::create_in`] (in a transaction: their own, or one opened for the
-/// mail alone), dispatch with `MailOutboxConsumer` (feature `runtime-component`), read the
-/// backlog with [`Self::count_active`], and delete finished rows past their retention with
-/// its upkeep (`Self::upkeep`, feature `runtime-component`); claiming and marking rows stay inside the
-/// dispatcher. Product tests inspect rows with `find` and `find_latest` (feature
-/// `test-support`, dev-dependencies only).
+/// mail alone) with the transaction's [`MailOutboxWake`], dispatch with `MailOutboxConsumer`
+/// (feature `runtime-component`), read the backlog with [`Self::count_active`], and delete
+/// finished rows past their retention with its upkeep (`Self::upkeep`, feature
+/// `runtime-component`); claiming and marking rows stay inside the dispatcher. Product tests
+/// inspect rows with `find` and `find_latest` (feature `test-support`, dev-dependencies only).
 ///
 /// The entity is crate-private and there is no other constructor:
 ///
@@ -241,14 +243,16 @@ impl MailOutboxStore {
     ///
     /// # Waking the dispatcher
     ///
-    /// `create_in` writes only inside `txn`; it cannot know when the product commits, so it does
-    /// not notify the dispatcher. Notify the consumer's `wakeup` (feature `runtime-component`)
-    /// **after the commit** — right after it, or from the product's own
-    /// [`TransactionEffects`](aster_forge_db::transaction::TransactionEffects) when the outcome
-    /// may have committed (committed or unknown; an extra wake is harmless), as Forge's account
-    /// flows do. A wake sent before the commit can reach the runner while the row is still
-    /// invisible; the row then waits for the runner's next poll (one poll interval, not lost).
-    /// The wakeup is only an optimization either way: polling finds every due row.
+    /// `wake` is the [`MailOutboxWake`] of the transaction's boundary: pass the value that is
+    /// the [`TransactionEffects`](aster_forge_db::transaction::TransactionEffects) of
+    /// `with_transaction_effects` (or `with_transaction_effects_retrying`), or the product's
+    /// effects collector embeds it. `create_in` arms it once the row is written or already
+    /// present; nothing is armed when `create_in` fails. When the boundary finishes, the wake
+    /// notifies the dispatcher if the transaction committed or its commit outcome is unknown,
+    /// and a transaction known to have rolled back notifies nothing; a wake sent after the
+    /// commit wakes the runner at once, an unknown outcome assumes the row may be visible, and
+    /// a lost wake only costs the runner's next poll (one poll interval, never a mail). The
+    /// wakeup is only an optimization: polling finds every due row.
     ///
     /// # Errors
     ///
@@ -268,8 +272,11 @@ impl MailOutboxStore {
         &self,
         txn: &impl InTransaction,
         request: MailOutboxCreate,
+        wake: &mut MailOutboxWake,
     ) -> Result<MailOutboxCreateOutcome> {
-        create_row(txn, request, &self.clock).await
+        let outcome = create_row(txn, request, &self.clock).await?;
+        wake.arm();
+        Ok(outcome)
     }
 
     /// Counts pending or retry rows.

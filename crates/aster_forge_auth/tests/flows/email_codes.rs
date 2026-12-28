@@ -102,16 +102,22 @@ async fn send(
         .await
         .expect("lookup")?;
     let accounts = world.accounts.clone();
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let ContinuedLock::Pending(pending) = accounts
-            .continue_sign_in(auth, &found)
-            .await
-            .map_err(FlowError::Accounts)?
-        else {
-            return Ok(None);
-        };
-        Ok::<_, FlowError<HookFailed>>(Some(flows.send_email_code_in(pending, &"send").await?))
-    })
+    with_transaction_effects(
+        &AuthConnection::new(&world.db),
+        world.wake(),
+        async |auth, wake| {
+            let ContinuedLock::Pending(pending) = accounts
+                .continue_sign_in(auth, &found)
+                .await
+                .map_err(FlowError::Accounts)?
+            else {
+                return Ok(None);
+            };
+            Ok::<_, FlowError<HookFailed>>(Some(
+                flows.send_email_code_in(pending, &"send", wake).await?,
+            ))
+        },
+    )
     .await
     .expect("send")
 }
@@ -337,16 +343,20 @@ pub(super) async fn a_stored_address_that_does_not_parse_is_a_corrupt_row(backen
         .expect("lookup")
         .expect("the sign-in waits");
     let accounts = world.accounts.clone();
-    let sent = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let ContinuedLock::Pending(pending) = accounts
-            .continue_sign_in(auth, &found)
-            .await
-            .map_err(FlowError::Accounts)?
-        else {
-            panic!("the sign-in continues");
-        };
-        flows.send_email_code_in(pending, &"send").await
-    })
+    let sent = with_transaction_effects(
+        &AuthConnection::new(&world.db),
+        world.wake(),
+        async |auth, wake| {
+            let ContinuedLock::Pending(pending) = accounts
+                .continue_sign_in(auth, &found)
+                .await
+                .map_err(FlowError::Accounts)?
+            else {
+                panic!("the sign-in continues");
+            };
+            flows.send_email_code_in(pending, &"send", wake).await
+        },
+    )
     .await;
     assert!(
         matches!(

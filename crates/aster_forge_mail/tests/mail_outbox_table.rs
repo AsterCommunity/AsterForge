@@ -143,14 +143,14 @@ use aster_forge_mail::{
     MailOutboxConsumer, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery,
     MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxEntry, MailOutboxField,
     MailOutboxFieldProblem, MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus,
-    MailOutboxStore, MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout,
-    MailSender, MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload, legacy,
-    migrations,
+    MailOutboxStore, MailOutboxStoreError, MailOutboxWake, MailRuntimeSettings, MailSendResult,
+    MailSendTimeout, MailSender, MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload,
+    legacy, migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
-use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection};
+use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection, wake};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 use std::future::Future;
@@ -181,14 +181,16 @@ fn request(to_address: &str) -> MailOutboxCreate {
     }
 }
 
-/// Enqueues `request` on `db` in a transaction of its own (`create_in` takes only a
-/// transaction).
+/// Enqueues `request` on `db` in a transaction of its own, with a wake no runner listens to.
 async fn enqueue(
     store: &MailOutboxStore,
     db: &DatabaseConnection,
     request: MailOutboxCreate,
 ) -> Result<MailOutboxCreateOutcome, MailOutboxStoreError> {
-    transaction::with_transaction(db, async |txn| store.create_in(txn, request).await).await
+    transaction::with_transaction(db, async |txn| {
+        store.create_in(txn, request, &mut wake()).await
+    })
+    .await
 }
 
 /// Unwraps the entry of an outcome that must have queued a new row.
@@ -567,6 +569,14 @@ async fn contract_store(backend: Backend) {
     facade_round_trip(backend).await;
     invalid_requests_write_nothing(backend).await;
     create_in_follows_the_product_transaction(backend).await;
+    wake::an_unarmed_wake_does_not_notify(backend).await;
+    wake::a_committed_create_wakes_and_a_rollback_does_not(backend).await;
+    wake::an_armed_wake_notifies_for_an_unknown_outcome(backend).await;
+    wake::a_failed_create_does_not_arm_the_wake(backend).await;
+    #[cfg(feature = "database-container-tests")]
+    if matches!(backend, Backend::Postgres) {
+        wake::an_unknown_commit_outcome_wakes(backend).await;
+    }
     a_create_is_stamped_after_its_insert(backend).await;
     the_same_request_twice_is_one_row(backend).await;
     a_different_request_under_a_taken_key_conflicts(backend).await;
@@ -751,6 +761,8 @@ mod supersede;
 mod takeovers;
 #[path = "mail_outbox_table/upkeep.rs"]
 mod upkeep;
+#[path = "mail_outbox_table/wake.rs"]
+mod wake;
 
 use adoption::{
     TestDispatchError, adoption_moves_rows_and_ids, adoption_on_a_fresh_install,

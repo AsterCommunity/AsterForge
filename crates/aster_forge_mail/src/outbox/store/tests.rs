@@ -27,7 +27,7 @@ use super::consumer::tests::DispatchPass as _;
 use super::entity::Model;
 use super::{
     ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
-    MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError,
+    MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, MailOutboxWake,
 };
 use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
@@ -125,13 +125,18 @@ impl Created for MailOutboxCreateOutcome {
     }
 }
 
-/// Enqueues `request` in a transaction of its own (`create_in` takes only a transaction).
+/// A wake no dispatcher listens to, for creates whose test asserts rows, not wakes.
+fn wake() -> MailOutboxWake {
+    MailOutboxWake::new(aster_forge_tasks::TaskWakeup::default())
+}
+
+/// Enqueues `request` in a transaction of its own, with a wake no runner listens to.
 async fn enqueue(
     store: &MailOutboxStore,
     request: MailOutboxCreate,
 ) -> Result<MailOutboxCreateOutcome, MailOutboxStoreError> {
     aster_forge_db::transaction::with_transaction(&store.db, async |txn| {
-        store.create_in(txn, request).await
+        store.create_in(txn, request, &mut wake()).await
     })
     .await
 }

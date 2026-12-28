@@ -55,7 +55,7 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
     clock.set(at(5, 7) + sub_micro);
     let txn = transaction::begin_write(&db).await.expect("begin");
     let in_txn = store
-        .create_in(&txn, request("in-txn@example.com"))
+        .create_in(&txn, request("in-txn@example.com"), &mut wake())
         .await
         .expect("create in the transaction")
         .created();
@@ -405,7 +405,9 @@ pub(super) async fn a_failed_stamp_rolls_back_and_a_retry_queues_once(backend: B
     let txn = std::sync::Arc::new(transaction::begin_write(&db).await.expect("begin"));
     let (writer, writer_txn, first) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
-        writer.create_in(writer_txn.as_ref(), first).await
+        writer
+            .create_in(writer_txn.as_ref(), first, &mut wake())
+            .await
     });
     let paused = after_insert
         .reached()

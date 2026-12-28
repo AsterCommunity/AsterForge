@@ -110,11 +110,15 @@ async fn invite(
     request: &RequestOrigin,
 ) -> Result<InvitationIssue, FlowError<HookFailed>> {
     let email = NormalizedEmail::parse(email).expect("address");
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        flows
-            .issue_invitation_in(auth, &Actor::Offline, &email, request, &"invite")
-            .await
-    })
+    with_transaction_effects(
+        &AuthConnection::new(&world.db),
+        world.wake(),
+        async |auth, wake| {
+            flows
+                .issue_invitation_in(auth, &Actor::Offline, &email, request, &"invite", wake)
+                .await
+        },
+    )
     .await
 }
 

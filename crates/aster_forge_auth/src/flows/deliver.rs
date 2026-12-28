@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
 use aster_forge_db::DbError;
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
-use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
+use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
+use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxWake};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
@@ -288,12 +288,15 @@ impl<H: AccountHooks> Inner<H> {
         let deadline = policy.delivery_deadline();
         let connection = AuthConnection::new(self.db());
         let retry = policy.delivery_retry();
-        let delivery = with_transaction_retrying(
+        let delivery = with_transaction_effects_retrying(
             &connection,
             &retry,
-            |Attempt { txn, .. }| {
+            || MailOutboxWake::new(self.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| {
                 Box::pin(async {
-                    let outcome = self.attempt(txn, id, request, &policy, &progress).await;
+                    let outcome = self
+                        .attempt(txn, id, request, &policy, &progress, effects)
+                        .await;
                     if outcome.is_ok() {
                         progress.reach(Stage::Commit);
                     }
@@ -309,14 +312,6 @@ impl<H: AccountHooks> Inner<H> {
             },
         );
         let delivered = delivery.await;
-        // A mail committed, or may have (a commit whose outcome is unknown: the connection lost
-        // at `COMMIT`, or the deadline cutting it): wake the outbox's consumer so it sends it now,
-        // not at its next poll. The outbox stays the truth.
-        if matches!(&delivered, Ok(Outcome::Mailed(_)))
-            || matches!(&delivered, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
-        {
-            self.mail_wakeup.notify();
-        }
         match delivered {
             Ok(outcome) => Ok(outcome),
             Err(FlowError::Database(DbError::PastDeadline { .. })) => Err(Dropped::PastDeadline {
@@ -334,6 +329,7 @@ impl<H: AccountHooks> Inner<H> {
         request: &Request<H::Context>,
         policy: &FlowPolicy,
         progress: &Progress,
+        wake: &mut MailOutboxWake,
     ) -> Result<Outcome, FlowError<H::Error>> {
         let flow = request.flow;
         progress.reach(Stage::Lock);
@@ -387,12 +383,20 @@ impl<H: AccountHooks> Inner<H> {
                     profile.as_ref(),
                     &request.context,
                     progress,
+                    wake,
                 )
                 .await?
             }
             None => {
-                self.notice_in(held, policy, profile.as_ref(), &request.context, progress)
-                    .await?
+                self.notice_in(
+                    held,
+                    policy,
+                    profile.as_ref(),
+                    &request.context,
+                    progress,
+                    wake,
+                )
+                .await?
             }
         };
         Ok(mailed.map_or(Outcome::AllowanceUsedUp, Outcome::Mailed))
@@ -410,6 +414,7 @@ impl<H: AccountHooks> Inner<H> {
         profile: Option<&H::Profile>,
         context: &H::Context,
         progress: &Progress,
+        wake: &mut MailOutboxWake,
     ) -> Result<Option<Mailing>, FlowError<H::Error>> {
         let account = held.account().clone();
         let address = NormalizedEmail::parse(account.email()).map_err(|error| {
@@ -446,6 +451,7 @@ impl<H: AccountHooks> Inner<H> {
             AccountEvent::AddressTakenNoticed,
             context,
             Some(progress),
+            wake,
         )
         .await?;
         Ok(Some(Mailing::New))
@@ -458,7 +464,7 @@ impl<H: AccountHooks> Inner<H> {
     /// up, with nothing written; else whether the live link was mailed again.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one delivery carries the held account, its flow, its link, the origin, the profile it locked, the request's context and the deadline's progress"
+        reason = "one delivery carries the held account, its flow, its link, the origin, the profile it locked, the request's context, the deadline's progress and the transaction's mail wake"
     )]
     async fn mail_link_in(
         &self,
@@ -469,6 +475,7 @@ impl<H: AccountHooks> Inner<H> {
         profile: Option<&H::Profile>,
         context: &H::Context,
         progress: &Progress,
+        wake: &mut MailOutboxWake,
     ) -> Result<Option<Mailing>, FlowError<H::Error>> {
         let account = held.account().clone();
         let purpose = purpose(flow);
@@ -517,6 +524,7 @@ impl<H: AccountHooks> Inner<H> {
             flow.event(),
             context,
             Some(progress),
+            wake,
         )
         .await?;
         Ok(Some(mailing))
@@ -525,6 +533,10 @@ impl<H: AccountHooks> Inner<H> {
     /// The mail's outbox row and its audit row (`event`), composed by the product and written by
     /// Forge in the delivery's transaction, under the delivery's own key. `profile` is the
     /// product's profile row the delivery locked for its admission, when it did.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a delivery's mail and audit carry the held account, the mail, its profile, the event, the request's context, the progress and the transaction's wake"
+    )]
     pub(super) async fn queue_mail_and_audit<S>(
         &self,
         held: &Held<'_, S>,
@@ -533,11 +545,12 @@ impl<H: AccountHooks> Inner<H> {
         event: AccountEvent,
         context: &H::Context,
         progress: Option<&Progress>,
+        wake: &mut MailOutboxWake,
     ) -> Result<(), FlowError<H::Error>> {
         if let Some(progress) = progress {
             progress.reach(Stage::Mail);
         }
-        self.queue_mail_in(held.auth(), mail, profile, context)
+        self.queue_mail_in(held.auth(), mail, profile, context, wake)
             .await?;
         if let Some(progress) = progress {
             progress.reach(Stage::Audit);
@@ -573,6 +586,7 @@ impl<H: AccountHooks> Inner<H> {
         mail: &FlowMail<'_>,
         profile: Option<&H::Profile>,
         context: &H::Context,
+        wake: &mut MailOutboxWake,
     ) -> Result<(), FlowError<H::Error>> {
         let outbox_row = self
             .hooks
@@ -593,7 +607,7 @@ impl<H: AccountHooks> Inner<H> {
         // The key is this mail's own and new: a row already present is a fault.
         if let MailOutboxCreateOutcome::AlreadyPresent(_) = self
             .outbox
-            .create_in(&txn.transaction(), outbox_row)
+            .create_in(&txn.transaction(), outbox_row, wake)
             .await?
         {
             return Err(FlowError::KeyTaken);

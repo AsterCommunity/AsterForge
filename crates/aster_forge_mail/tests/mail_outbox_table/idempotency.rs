@@ -213,7 +213,9 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
     let txn = std::sync::Arc::new(transaction::begin_write(&db).await.expect("begin"));
     let (writer, writer_txn, lost) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
-        writer.create_in(writer_txn.as_ref(), lost).await
+        writer
+            .create_in(writer_txn.as_ref(), lost, &mut wake())
+            .await
     });
     let paused = stamped.reached().await.expect("paused after the stamp");
     create.abort();
@@ -267,7 +269,9 @@ pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(bac
     let txn = std::sync::Arc::new(transaction::begin_write(&db).await.expect("begin"));
     let (writer, writer_txn, cancelled) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
-        writer.create_in(writer_txn.as_ref(), cancelled).await
+        writer
+            .create_in(writer_txn.as_ref(), cancelled, &mut wake())
+            .await
     });
     let paused = after_insert
         .reached()
@@ -335,7 +339,10 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
         .await
         .expect("create elsewhere")
         .created();
-    let outcome = store.create_in(&txn, mail).await.expect("the retry");
+    let outcome = store
+        .create_in(&txn, mail, &mut wake())
+        .await
+        .expect("the retry");
     transaction::commit(txn).await.expect("commit");
     assert_eq!(outcome, MailOutboxCreateOutcome::AlreadyPresent(created));
     other.close().await.expect("close");

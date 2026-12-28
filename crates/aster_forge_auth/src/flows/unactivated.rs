@@ -4,8 +4,9 @@
 use std::num::NonZeroU32;
 
 use aster_forge_db::retry::RetryConfig;
-use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_db::transaction::{Attempt, with_transaction_effects_retrying};
 use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_mail::MailOutboxWake;
 
 use super::error::FlowError;
 use super::execute::Executed;
@@ -330,10 +331,11 @@ impl<H: AccountHooks> Inner<H> {
         retry: &RetryConfig,
         progress: &Progress,
     ) -> Result<Outcome, Abort<H::Error>> {
-        with_transaction_retrying(
+        with_transaction_effects_retrying(
             &AuthConnection::new(self.db()),
             retry,
-            |Attempt { txn, .. }| Box::pin(self.release_in(txn, hold, progress)),
+            || MailOutboxWake::new(self.mail_wakeup.clone()),
+            |Attempt { txn, effects, .. }| Box::pin(self.release_in(txn, hold, progress, effects)),
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) | Abort::Skip(_, error) => {
                     error.is_retryable(|hook| self.hooks.is_retryable(hook))
@@ -349,6 +351,7 @@ impl<H: AccountHooks> Inner<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         hold: &ExpiredHold,
         progress: &Progress,
+        wake: &mut MailOutboxWake,
     ) -> Result<Outcome, Abort<H::Error>> {
         let accounts = |error| FlowError::Accounts(error);
         progress.reach(Stage::Hold);
@@ -424,7 +427,7 @@ impl<H: AccountHooks> Inner<H> {
         if removal {
             progress.reach(Stage::Forge);
         }
-        match self.execute_in(locked, None, transition, None).await {
+        match self.execute_in(locked, None, transition, None, wake).await {
             Ok(Executed::Removed) => Ok(Outcome::Removed),
             Ok(Executed::Gone) => Err(Abort::Gone),
             Ok(Executed::Kept { .. }) => Ok(Outcome::Released),
