@@ -61,7 +61,6 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 定时运行时任务（`scheduled/`，`aster_forge_scheduled_tasks` 目录表）：
 
-- `scheduled::dedupe`：`scheduled_task_dedupe_key(...)`，返回共享的 `aster_forge_utils::idempotency_key::IdempotencyKey`。
 - `scheduled::schedule`：`LeasedScheduledRuntimeConfig`、`ScheduledRuntimeTaskGroup`（feature `store`）。scheduled task 的存储 trait 是 crate 私有的（#640）：唯一的实现是 `ScheduledTaskDbStore`，它的 ensure / claim / renew / release / complete 都是自己的方法。
 - `scheduled::key`：`ScheduledTaskKey`、`ScheduledTaskName`。
 - `scheduled::store`：见下文「Scheduled task 表」（feature `store`）。
@@ -252,7 +251,7 @@ runtime lease 能让正常情况下只有一个实例运行 scheduler，但 lead
 
 key 是产品的去重范围决定，不是 Forge 从字段推导出来的：同一个 payload 以后可能需要再跑一次，两个 scope 也可能共享 payload，变更周期（如行的 `updated_at`）常常不在 payload 里。产品传完整的逻辑工作标识（例如 scope + 根对象 + 操作 + 变更周期，或强制清理的 impact digest）；普通可重复的用户任务不设 key。key 的类型是 `aster_forge_utils::idempotency_key::IdempotencyKey`（最多 191 字节、不含空格的可打印 ASCII），列用 `aster_forge_db_migration::ddl::binary_key` 按字节比较。
 
-`scheduled_task_dedupe_key(namespace, task_name, scheduled_at)` 只是 Forge 提供的一个约定格式 helper（`schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`）：产品把某个计划触发点映射成自己额外入队的 Forge 任务、且同一个 firing 最多只能入队一次时，用它作为 `NewTask::dedupe` 的 key。`LeasedScheduledRuntimeConfig` 下注册的 scheduled task 由 Forge 用 `ScheduledTaskDbStore` claim 每个 firing：正常情况下只有一个 owner，最终结果只记一次；但这不是“body 每次 firing 最多执行一次”的保证——续租连续失败两次后租约到期，另一个 runner 可以接管，而原 body 仍在运行，两次执行可能重叠。所以 body 如果会入队工作或有其他会产生重复副作用的操作，必须自己用 `scheduled_task_dedupe_key`（或自行保证幂等）；Forge 不会替 body 自动套用。namespace 是产品的反向域名 `ReverseDns`（和 `ScheduledTaskKey`、`LeasedScheduledRuntimeConfig` 用的同一个），不接受字符串；任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。产品从旧 namespace（`aster_drive`）换成反向域名时，key 的格式不变但值变了：横跨升级的同一次触发会得到不同的 key，可能多插入一行，所以要停掉所有实例再升级。
+Forge 不提供 scheduled firing 到 dedupe key 的格式 helper（原 `scheduled_task_dedupe_key` 已删除）：产品把某个计划触发点映射成自己额外入队的 Forge 任务、且同一个 firing 最多只能入队一次时，必须自己组 `NewTask::dedupe` 的 key 并保证它在重试和接管之间稳定。`LeasedScheduledRuntimeConfig` 下注册的 scheduled task 由 Forge 用 `ScheduledTaskDbStore` claim 每个 firing：正常情况下只有一个 owner，最终结果只记一次；但这不是“body 每次 firing 最多执行一次”的保证——续租连续失败两次后租约到期，另一个 runner 可以接管，而原 body 仍在运行，两次执行可能重叠。所以 body 如果会入队工作或有其他会产生重复副作用的操作，必须自己传 dedupe key 或自行保证幂等；Forge 不会替 body 自动套用。namespace 使用 `ScheduledTaskKey`、`LeasedScheduledRuntimeConfig` 同一个反向域名；产品自定义 key 格式若跨版本或更换 namespace 会改变值，要自行处理升级期间的重复插入（例如停掉所有实例再升级）。
 
 这层和 task processing lease 不冲突：
 
