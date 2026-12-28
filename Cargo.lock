@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_alloc"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "aster_forge_logging",
  "tikv-jemalloc-ctl",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_test"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 dependencies = [
  "aster_forge_http",
  "aster_forge_utils",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_utils"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aster_forge_logging",
  "chrono",
