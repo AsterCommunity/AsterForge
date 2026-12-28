@@ -2,10 +2,12 @@
 //!
 //! The task queue stores a product-supplied key in `aster_forge_tasks.dedupe_key` (unique per
 //! namespace): a second enqueue with a taken key returns the task already holding it. The product
-//! owns the key and its scope. This module builds one conventional key for a product that maps a
-//! scheduled task firing to a queued task of its own; Forge's scheduled runner claims each firing
-//! itself ([`crate::ScheduledTaskDbStore`]), so a Forge scheduled body needs no dedupe key unless
-//! it enqueues further work that must happen at most once per firing.
+//! owns the key and its scope. Forge's scheduled runner ([`crate::ScheduledTaskDbStore`]) claims
+//! each firing so owners do not normally overlap, and records one final outcome, but it does not
+//! guarantee the body runs at most once per firing: after two failed lease renewals another
+//! runner may take over while the old body still runs. A scheduled body that enqueues work or
+//! has other duplicate-prone side effects must use this helper (or its own idempotency) rather
+//! than rely on the claim alone.
 
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -17,12 +19,13 @@ use chrono::{DateTime, SecondsFormat, Utc};
 /// `LeasedScheduledRuntimeConfig` use).
 ///
 /// Use it when a product's scheduled body enqueues a Forge task (or its own row with a dedupe
-/// key) that must happen at most once per firing, across leader handoff, retries and split-brain
-/// windows: pass it to [`crate::NewTask::dedupe`] together with the same namespace's queue. The
-/// Forge scheduled runner already claims every firing through
-/// [`crate::ScheduledTaskDbStore`], so a task body that itself runs once per firing does not need
-/// this key; Forge does not apply it on the body's behalf. Like any dedupe key, it is
-/// product-owned and stays with the queued task until retention purges that task.
+/// key) that must happen at most once per firing, across leader handoff, retries, split-brain
+/// and overlapping executions after a takeover: pass it to [`crate::NewTask::dedupe`] together
+/// with the same namespace's queue. Claiming a firing and recording its one final result is not
+/// an at-most-once body guarantee (a renewal failure can let another runner take over while the
+/// old body still runs), so a body that enqueues work or has repeatable side effects needs this
+/// key or its own idempotency; Forge does not apply it on the body's behalf. Like any dedupe
+/// key, it is product-owned and stays with the queued task until retention purges that task.
 ///
 /// # Errors
 ///

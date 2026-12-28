@@ -724,6 +724,16 @@ fn mail_idempotency_key_composes_and_validates() {
         mail_idempotency_key("password_reset", "令牌"),
         Err(IdempotencyKeyError::InvalidCharacter)
     );
+    // A colon in the purpose would make two different pairs share one key; the unique part may
+    // contain colons, and splitting at the first colon still recovers the purpose.
+    assert_eq!(
+        mail_idempotency_key("invoice:created", "42"),
+        Err(IdempotencyKeyError::InvalidCharacter)
+    );
+    assert_eq!(
+        mail_idempotency_key("invoice", "created:42").expect("a valid key"),
+        "invoice:created:42"
+    );
     // `p:` is two bytes, so a 189-byte unique fits at 191 and 190 goes one byte over.
     let at_limit = long("u", IdempotencyKey::MAX_BYTES - "p:".len());
     let composed = mail_idempotency_key("p", &at_limit).expect("191 bytes");

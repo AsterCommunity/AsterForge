@@ -38,11 +38,11 @@ pub struct MailOutboxDraft {
 /// [`IdempotencyKey`](aster_forge_utils::idempotency_key::IdempotencyKey) by the same rules
 /// `create_in` applies.
 ///
-/// `purpose` names the product action (for example `password_reset`); `unique` is the logical
-/// mail's identity: stable across retries of that send, and different for a resend or a new event
-/// (a token hash, a business row id, or a random value minted once for the send). Do not derive it
-/// from the template, recipient or payload: those merge a deliberate resend into the first mail;
-/// see [`MailOutboxCreate::idempotency_key`] for the full contract.
+/// `purpose` names the product action (for example `password_reset`) and must not contain `:`;
+/// `unique` is the logical mail's identity: stable across retries of that send, and different for
+/// a resend or a new event (a token hash, a business row id, or a random value minted once for
+/// the send). Do not derive it from the template, recipient or payload: those merge a deliberate
+/// resend into the first mail; see [`MailOutboxCreate::idempotency_key`] for the full contract.
 ///
 /// # Errors
 ///
@@ -50,13 +50,17 @@ pub struct MailOutboxDraft {
 /// have an empty part), [`IdempotencyKeyError::TooLong`] when the composed text is longer than
 /// [`IdempotencyKey::MAX_BYTES`](aster_forge_utils::idempotency_key::IdempotencyKey::MAX_BYTES),
 /// or [`IdempotencyKeyError::InvalidCharacter`] when either part contains a byte outside printable
-/// ASCII without space.
+/// ASCII without space or when `purpose` contains `:` (so splitting at the first `:` recovers
+/// both parts uniquely).
 pub fn mail_idempotency_key(
     purpose: &str,
     unique: &str,
 ) -> std::result::Result<String, IdempotencyKeyError> {
     if purpose.is_empty() || unique.is_empty() {
         return Err(IdempotencyKeyError::Empty);
+    }
+    if purpose.contains(':') {
+        return Err(IdempotencyKeyError::InvalidCharacter);
     }
     IdempotencyKey::parse(&format!("{purpose}:{unique}")).map(IdempotencyKey::into_string)
 }
@@ -80,7 +84,7 @@ pub struct MailOutboxCreate {
     /// Identifies one logical mail across retries: a create whose key is already stored returns
     /// that row instead of queueing the mail again. It is not a digest of the mail: the key must
     /// be stable across retries of one send and different for a resend, which
-    /// [`mail_idempotency_key`] builds as `<purpose>:<unique>`.
+    /// [`mail_idempotency_key`] builds as `<purpose>:<unique>` (a `purpose` without `:`).
     ///
     /// - **Retry:** build the key once, before the first attempt, and reuse it for every retry of
     ///   that logical mail (including a retry after an unknown commit outcome). Never mint a new
