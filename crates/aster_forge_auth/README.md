@@ -43,7 +43,7 @@ This checkout targets `0.1.0-alpha.5`. Check crates.io for published availabilit
 [dependencies]
 aster_forge_auth = { version = "=0.1.0-alpha.5", features = ["accounts"] }
 # The time source in the example above comes from utils.
-aster_forge_utils = "=0.1.0-alpha.5"
+aster_forge_utils = "=0.1.0-alpha.6"
 ```
 
 ## Features
