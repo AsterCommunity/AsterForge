@@ -15,6 +15,14 @@ use aster_forge_tasks::TaskWakeup;
 /// notified if the transaction committed or its commit outcome is unknown, matching the
 /// outbox's contract, and nothing is notified for a transaction known to have rolled back.
 ///
+/// The wake has the same shape in caller-transaction and deferred flows: whoever owns the
+/// transaction boundary builds and finishes the wake. A product puts the wake in its
+/// transaction's effects (as the effects value itself, or inside its own effects collector) and
+/// passes `&mut MailOutboxWake` to the caller-transaction flows (`administer_in`,
+/// `issue_invitation_in`, `send_email_code_in`); Forge's deferred flows build a fresh wake per
+/// attempt inside `with_transaction_effects_retrying` and pass the boundary's
+/// `&mut MailOutboxWake` down. The flow only arms the wake its caller owns.
+///
 /// The wake is only an optimization: polling finds every due row, and a notification never
 /// reaches another process (cross-instance wakeups are #99).
 #[derive(Debug)]

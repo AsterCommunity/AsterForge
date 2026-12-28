@@ -435,6 +435,11 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | `LifecycleRecord<S> = fn(&S, ServerLifecycle) -> Option<AuditLogCreate>` | 返回 `Option<AuditLogDraft>`，无需自带 key（`AuditLogDraft::with_key` 用于原子路径） |
 | 测试需要指定 key 时自己凑 `AuditRecord` | `testing::accepted_record(request, created_at)`（feature `test-support`）由 `AuditLogCreate` 构造带时间的 `AuditRecord`，时间截断到微秒，不可存返回 `TimestampProblem` |
 
+`record` 调用点的两种形状（#1035）：
+
+- **有意记一条新事件**（登录、下载等普通操作）：每个事件调一次 `record`；`DirectFailed` / `DirectPending` 后 writer 仍持有那条记录并会自己重试，**不要**再调 `record`，用 `unconfirmed()`（或 `flush`）观察 writer 保住了什么；未被接纳的拒绝（`Full`、`NotRunning`、`Invalid`）什么都没写，克隆 draft 后可以再记。
+- **同一逻辑事件跨产品重试幂等**（或要与业务数据同事务提交）：第一次尝试前给事件一个稳定 key（`AuditLogDraft::with_key`），经 `create_in` / `create_many_in` 在产品事务里原子写入，或走以同一 key 重放的幂等入队；不要把 `record` 当重试入口。
+
 ### 迁移：幂等写入（#232）
 
 | 旧形态 | 新接入方式 |
