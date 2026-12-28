@@ -24,6 +24,26 @@
 //! caller's connection and swallows the error. [`AuditLogStore::create_many`] replays the
 //! writer's unconfirmed records.
 //!
+//! # Migrating `record` call sites
+//!
+//! Before #1011 a product supplied the idempotency key of a best-effort audit event, so retrying
+//! `record` with the same key deduplicated (or conflicted on different content).
+//! [`AuditWriter::record`] now takes a key-less [`AuditLogDraft`] and mints a fresh key for every
+//! accepted event: calling `record` again for one logical event writes a second row. Two call
+//! shapes follow from that:
+//!
+//! - **Deliberately a new event** (logins, downloads, ordinary operations): call `record` once
+//!   per event. After [`AuditRecordError::DirectFailed`] or [`AuditRecordError::DirectPending`]
+//!   the writer still owns that record and retries it itself - do not call `record` again;
+//!   observe [`AuditWriter::unconfirmed`] (or `flush`) to see what the writer kept. A refusal
+//!   that did not accept the record (`Full`, `NotRunning`, `Invalid`) wrote nothing and may be
+//!   recorded again from a clone of the draft.
+//! - **One logical event across product retries** (or an entry that must commit with product
+//!   data): keep one stable key for the event, give it to the draft with
+//!   [`AuditLogDraft::with_key`], and write it atomically through
+//!   [`AuditLogStore::create_in`] or [`AuditLogStore::create_many_in`] in the product's
+//!   transaction, or through an idempotent enqueue that replays the same key.
+//!
 //! Features:
 //!
 //! - `store`: the `aster_forge_audit_logs` table, owned by this crate (RFC 0001):
