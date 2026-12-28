@@ -183,11 +183,9 @@ async fn full_queue_direct_write_does_not_flush_or_acknowledge_queued_records() 
     db.close().await.unwrap();
 }
 
-/// Every accepted record is an event of its own: recording the same draft twice gives two
-/// entries with distinct writer-minted keys; replaying the accepted records with their keys
-/// stores each entry once.
 /// `testing::accepted_record` builds a dated record with the request's chosen key, truncates
 /// time to the stored microsecond form and refuses a time no backend stores.
+#[cfg(feature = "test-support")]
 #[test]
 fn accepted_record_fits_time_to_storable_form() {
     let request = request(7).with_key(
@@ -216,6 +214,9 @@ fn accepted_record_fits_time_to_storable_form() {
     );
 }
 
+/// Every accepted record is an event of its own: recording the same draft twice gives two
+/// entries with distinct writer-minted keys; replaying the accepted records with their keys
+/// stores each entry once.
 #[tokio::test]
 async fn recording_the_same_event_twice_is_two_entries() {
     let db = sqlite().await;
