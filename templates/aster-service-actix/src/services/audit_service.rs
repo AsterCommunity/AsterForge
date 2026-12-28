@@ -28,7 +28,7 @@ pub mod runtime {
     fn lifecycle_entry(
         (): &(),
         _event: aster_forge_audit::ServerLifecycle,
-    ) -> Option<aster_forge_audit::AuditLogCreate> {
+    ) -> Option<aster_forge_audit::AuditLogDraft> {
         None
     }
 }

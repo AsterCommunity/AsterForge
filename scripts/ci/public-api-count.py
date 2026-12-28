@@ -80,11 +80,7 @@ Counts = Counter[tuple[str, str]]
 
 
 def is_test_only(feature: str) -> bool:
-    return (
-        feature == "test-support"
-        or feature.startswith("test-support-")
-        or feature.endswith("-tests")
-    )
+    return feature == "test-support" or feature.startswith("test-support-") or feature.endswith("-tests")
 
 
 def product_features(package: dict) -> list[str]:

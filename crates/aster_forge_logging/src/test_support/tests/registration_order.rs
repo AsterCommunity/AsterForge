@@ -15,7 +15,7 @@
 )]
 
 use std::future::Future as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -200,6 +200,10 @@ const CALLSITES: [fn(); 32] = callsites!(
 /// after it ends, while another holds the probe's first registration open across the capture's
 /// construction; every round of the capture sees every callsite. Each iteration is a fresh
 /// process, so each builds the process's first capture.
+///
+/// A registration that began before the peers existed can still store its "never" after a
+/// capture's rebuild (`register_peer_dispatchers`); the rounds wait for every hammering thread's
+/// first pass, so every callsite's lock-free first registration has landed before they start.
 #[test]
 fn captures_see_callsites_hit_by_parallel_threads_that_capture_nothing() {
     const ITERATIONS: usize = 10;
@@ -218,16 +222,26 @@ fn captures_see_callsites_hit_by_parallel_threads_that_capture_nothing() {
     let stop = Arc::new(AtomicBool::new(false));
     // The probe is hit only once its first registration is open, so that one is held.
     let probe_registering = Arc::new(AtomicBool::new(false));
+    let first_passes = Arc::new(AtomicUsize::new(0));
     let hammering: Vec<_> = (0..threads)
         .map(|offset| {
-            let (stop, probe_registering) = (Arc::clone(&stop), Arc::clone(&probe_registering));
+            let (stop, probe_registering, first_passes) = (
+                Arc::clone(&stop),
+                Arc::clone(&probe_registering),
+                Arc::clone(&first_passes),
+            );
             std::thread::spawn(move || {
+                let mut first = true;
                 while !stop.load(Ordering::Relaxed) {
                     for index in 0..CALLSITES.len() {
                         CALLSITES[(index + offset) % CALLSITES.len()]();
                     }
                     if probe_registering.load(Ordering::Relaxed) {
                         paused_probe();
+                    }
+                    if first {
+                        first = false;
+                        first_passes.fetch_add(1, Ordering::Release);
                     }
                 }
             })
@@ -247,6 +261,9 @@ fn captures_see_callsites_hit_by_parallel_threads_that_capture_nothing() {
     // The registration may be gone already.
     let _ = built.send(());
     registering.join().expect("the registering thread");
+    while first_passes.load(Ordering::Acquire) < threads {
+        std::thread::yield_now();
+    }
 
     for round in 0..ROUNDS {
         let before = logs.events().len();
