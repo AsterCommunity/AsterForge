@@ -1,8 +1,12 @@
 {
   "format_version": 2,
-  "base_commit": "a68c1b8de06a0aaa1d1832319f43e40256f715ac",
+  "base_commit": "d6428eef43498f4bfd712aee6356b5eb891d5c46",
   "plan": {
     "changed": [
+      {
+        "name": "aster_forge_alloc",
+        "version": "0.1.0-alpha.3"
+      },
       {
         "name": "aster_forge_api",
         "version": "0.1.0-alpha.3"
@@ -64,11 +68,23 @@
         "version": "0.1.0-alpha.5"
       },
       {
+        "name": "aster_forge_test",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_utils",
+        "version": "0.1.0-alpha.6"
+      },
+      {
         "name": "aster_forge_validation",
         "version": "0.1.0-alpha.2"
       }
     ],
     "runtime_or_build_impact": [
+      {
+        "name": "aster_forge_alloc",
+        "version": "0.1.0-alpha.3"
+      },
       {
         "name": "aster_forge_api",
         "version": "0.1.0-alpha.3"
@@ -146,16 +162,41 @@
         "version": "0.1.0-alpha.5"
       },
       {
+        "name": "aster_forge_test",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_utils",
+        "version": "0.1.0-alpha.6"
+      },
+      {
         "name": "aster_forge_validation",
         "version": "0.1.0-alpha.2"
       },
       {
         "name": "aster_forge_webdav",
         "version": "0.1.0-alpha.4"
+      },
+      {
+        "name": "aster_forge_xml",
+        "version": "0.1.0-alpha.4"
       }
     ],
-    "dev_only_impact": [],
+    "dev_only_impact": [
+      {
+        "name": "aster_forge_cloud_files_linux",
+        "version": "0.1.0-alpha.3"
+      },
+      {
+        "name": "aster_forge_panic",
+        "version": "0.1.0-alpha.5"
+      }
+    ],
     "publish_order": [
+      {
+        "name": "aster_forge_alloc",
+        "version": "0.1.0-alpha.3"
+      },
       {
         "name": "aster_forge_api",
         "version": "0.1.0-alpha.3"
@@ -169,7 +210,19 @@
         "version": "0.1.0-alpha.5"
       },
       {
+        "name": "aster_forge_utils",
+        "version": "0.1.0-alpha.6"
+      },
+      {
         "name": "aster_forge_redis",
+        "version": "0.1.0-alpha.2"
+      },
+      {
+        "name": "aster_forge_test",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "name": "aster_forge_validation",
         "version": "0.1.0-alpha.2"
       },
       {
@@ -179,10 +232,6 @@
       {
         "name": "aster_forge_events",
         "version": "0.1.0-alpha.5"
-      },
-      {
-        "name": "aster_forge_validation",
-        "version": "0.1.0-alpha.2"
       },
       {
         "name": "aster_forge_db_migration",
