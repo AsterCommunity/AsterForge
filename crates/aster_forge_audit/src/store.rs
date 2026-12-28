@@ -36,7 +36,7 @@ mod truncation;
 pub(crate) use batch::create_rows;
 use batch::{MIN_ALLOWED_PACKET, create_rows_in, create_rows_in_chunks, rows_per_statement};
 use create::create_row;
-pub use create::{AuditLogCreate, AuditRecord};
+pub use create::{AuditLogCreate, AuditLogDraft, AuditRecord};
 use entity::Entity;
 pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome, AuditLogEntry};
 pub(crate) use export::ExportScan;

@@ -122,7 +122,8 @@ pub use recovery::{AuditRecoveryError, preserve_unconfirmed, recovered};
 #[cfg(feature = "store")]
 pub use store::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
-    AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
-    AuditLogOrder, AuditLogQuery, AuditLogQueryError, AuditLogSortKey, AuditLogSortValue,
-    AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN, PAGE_LIMIT_MAX,
+    AuditLogCursor, AuditLogDraft, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
+    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogQueryError, AuditLogSortKey,
+    AuditLogSortValue, AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN,
+    PAGE_LIMIT_MAX,
 };

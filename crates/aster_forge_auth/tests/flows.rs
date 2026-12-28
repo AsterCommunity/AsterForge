@@ -47,7 +47,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use account_support::hold;
-use aster_forge_audit::AuditLogCreate;
+use aster_forge_audit::AuditLogDraft;
 use aster_forge_auth::accounts::lifecycle::ResetCredentials;
 use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, AdminActor};
 use aster_forge_auth::credentials::CredentialVerifier;
@@ -68,7 +68,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::TransactionRef;
 use aster_forge_db::transaction::{with_transaction, with_transaction_effects};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
-use aster_forge_mail::{MailOutboxCreate, MailOutboxWake, MailSupersede, MailTemplateCode};
+use aster_forge_mail::{MailOutboxDraft, MailOutboxWake, MailTemplateCode};
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use aster_forge_utils::url::PublicSiteOrigins;
@@ -128,8 +128,6 @@ struct Record {
     profile_sleep: Mutex<Option<std::time::Duration>>,
     /// `flow_audit` fails, not retryably, this many more times.
     failing_audits: AtomicU32,
-    /// `flow_mail` composes another address and a key of its own (a product bug).
-    stray_row: std::sync::atomic::AtomicBool,
     /// The product's audit scope declines every entry (audit off): `flow_audit` returns `None`.
     audit_off: std::sync::atomic::AtomicBool,
     /// Accounts the product removed its rows of, as `remove_unactivated_in` was asked.

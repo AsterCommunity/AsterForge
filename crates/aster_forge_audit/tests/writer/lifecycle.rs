@@ -97,7 +97,7 @@ async fn a_declined_start_entry_records_no_shutdown_entry() {
         clippy::trivially_copy_pass_by_ref,
         reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
     )]
-    fn shutdown_only(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+    fn shutdown_only(_: &(), event: ServerLifecycle) -> Option<AuditLogDraft> {
         (event == ServerLifecycle::Shutdown).then(|| request(1))
     }
     let db = sqlite().await;
@@ -132,7 +132,7 @@ async fn a_refused_start_entry_fails_startup_and_records_no_shutdown() {
         clippy::unnecessary_wraps,
         reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
     )]
-    fn invalid(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+    fn invalid(_: &(), event: ServerLifecycle) -> Option<AuditLogDraft> {
         let mut entry = request(1);
         if event == ServerLifecycle::Start {
             entry.action = String::new();
@@ -181,7 +181,7 @@ async fn a_refused_shutdown_entry_is_logged_and_the_drain_goes_on() {
         clippy::unnecessary_wraps,
         reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
     )]
-    fn invalid(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+    fn invalid(_: &(), event: ServerLifecycle) -> Option<AuditLogDraft> {
         let mut entry = request(1);
         if event == ServerLifecycle::Shutdown {
             entry.action = String::new();
@@ -251,7 +251,7 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
         clippy::trivially_copy_pass_by_ref,
         reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
     )]
-    fn start_only(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+    fn start_only(_: &(), event: ServerLifecycle) -> Option<AuditLogDraft> {
         (event == ServerLifecycle::Start).then(|| request(1))
     }
     let db = sqlite().await;

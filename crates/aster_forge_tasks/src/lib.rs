@@ -98,7 +98,6 @@ pub use runtime::temp::{cleanup_task_temp_dir_for_task, task_temp_dir};
 pub use runtime::wakeup::TaskWakeup;
 #[cfg(feature = "test-support")]
 pub use runtime::wakeup::WakeObserver;
-pub use scheduled::dedupe::scheduled_task_dedupe_key;
 pub use scheduled::key::{
     SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledTaskKey, ScheduledTaskName,
     ScheduledTaskNameError,

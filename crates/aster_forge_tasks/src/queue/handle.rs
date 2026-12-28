@@ -191,9 +191,13 @@ impl TaskQueue {
         )
     }
 
-    /// At most one live task of `K` for `task`'s target, in a transaction of its own: an active
+    /// At most one live task of `K` for `task`'s target: an active
     /// task is kept, a failed one is reported (nothing queued), and after none, a success or a
-    /// cancellation a new task is queued.
+    /// cancellation a new task is queued. In a transaction of its own (see [`Self::ensure_in`]
+    /// for the caller's transaction).
+    ///
+    /// `task`'s target is the product's identity of that work; Forge does not derive it from the
+    /// kind, payload or subject (see [`NewTask::target`]). A task without a target is refused.
     ///
     /// # Errors
     ///
@@ -215,6 +219,10 @@ impl TaskQueue {
     /// transaction `txn`: the product writes its own owner row in the same transaction, and the
     /// check, the enqueue and that row commit or roll back together. Wake the consumers after
     /// the commit ([`Self::wake`]).
+    ///
+    /// The target is the product's identity of the work, not a value Forge derives: a failed
+    /// task reports [`EnsuredTask::PreviouslyFailed`] and blocks the next until an operator
+    /// retries it, while a succeeded or canceled one is rebuilt. See [`NewTask::target`].
     ///
     /// # Errors
     ///

@@ -29,7 +29,7 @@ use crate::verification::{
 #[cfg(feature = "mfa")]
 use crate::verification::{CodeAttempts, CodeDigits, CodePolicy};
 use crate::{AccountId, AuthConnection};
-use aster_forge_audit::AuditLogCreate;
+use aster_forge_audit::AuditLogDraft;
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::{
     MasterKey, PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
@@ -39,7 +39,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::{TransactionRef, with_transaction};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_external_auth::flow::EmailVerification::{self, Unverified, Verified};
-use aster_forge_mail::MailOutboxCreate;
+use aster_forge_mail::MailOutboxDraft;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::net::TrustedProxies;
 use aster_forge_utils::time::{SystemClock, TimeSource};
@@ -225,7 +225,7 @@ impl AccountHooks for Product {
         mail: &FlowMail<'_>,
         _profile: Option<&()>,
         _context: &&'static str,
-    ) -> Result<MailOutboxCreate, Failed> {
+    ) -> Result<MailOutboxDraft, Failed> {
         let sent = match mail {
             FlowMail::ExternalMailStep(step) => Sent {
                 kind: "external_mail_step",
@@ -243,13 +243,10 @@ impl AccountHooks for Product {
             },
             _ => return Err(Failed),
         };
-        let row = MailOutboxCreate {
-            idempotency_key: mail.idempotency_key().as_str().to_owned(),
+        let row = MailOutboxDraft {
             template_code: aster_forge_mail::MailTemplateCode::new(sent.kind),
-            to_address: sent.to.clone(),
             to_name: None,
             payload_json: serde_json::json!({}).to_string().into(),
-            supersede: aster_forge_mail::MailSupersede::Never,
         };
         self.0.mails.lock().expect("mails").push(sent);
         Ok(row)
@@ -259,7 +256,7 @@ impl AccountHooks for Product {
         &self,
         audit: &FlowAudit<'_>,
         context: &&'static str,
-    ) -> Result<Option<AuditLogCreate>, Failed> {
+    ) -> Result<Option<AuditLogDraft>, Failed> {
         let details = audit.identity().map(|identity| {
             serde_json::json!({
                 "provider": identity.provider().get(),
@@ -268,8 +265,7 @@ impl AccountHooks for Product {
             })
             .to_string()
         });
-        Ok(Some(AuditLogCreate {
-            idempotency_key: audit.idempotency_key().clone(),
+        Ok(Some(AuditLogDraft {
             user_id: audit.account().id().map_or(0, AccountId::get),
             action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),

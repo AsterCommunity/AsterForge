@@ -195,15 +195,14 @@ struct Witness {
 fn witness_entry(
     witness: &Witness,
     event: aster_forge_audit::ServerLifecycle,
-) -> Option<aster_forge_audit::AuditLogCreate> {
+) -> Option<aster_forge_audit::AuditLogDraft> {
     if event == aster_forge_audit::ServerLifecycle::Shutdown {
         witness.events.lock().unwrap().push(format!(
             "audit shutdown record after {} mails",
             witness.sender.messages().len()
         ));
     }
-    Some(aster_forge_audit::AuditLogCreate {
-        idempotency_key: fresh_key(),
+    Some(aster_forge_audit::AuditLogDraft {
         user_id: 0,
         action: "server_lifecycle".into(),
         entity_type: "system".into(),

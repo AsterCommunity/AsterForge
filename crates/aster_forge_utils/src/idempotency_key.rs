@@ -43,6 +43,15 @@ impl IdempotencyKey {
         Ok(Self(value.to_owned()))
     }
 
+    /// A fresh key from a random UUID v4: for one event that has no stable product identifier
+    /// of its own, such as a best-effort audit record. Call it once per event, never per retry:
+    /// reuse the same key for every retry of the event (and keep it with the event if a retry
+    /// crosses a process boundary). A key called per attempt is a new event each time.
+    #[must_use]
+    pub fn mint() -> Self {
+        Self(crate::id::new_uuid())
+    }
+
     /// The key.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -214,6 +223,22 @@ mod tests {
         );
         let too_long = format!("\"{}\"", "k".repeat(192));
         assert!(serde_json::from_str::<IdempotencyKey>(&too_long).is_err());
+    }
+
+    #[test]
+    fn mint_produces_a_fresh_valid_uuid_key() {
+        let first = IdempotencyKey::mint();
+        let second = IdempotencyKey::mint();
+        assert_ne!(first, second, "each event gets its own key");
+        for key in [&first, &second] {
+            assert_eq!(
+                IdempotencyKey::parse(key.as_str()).expect("mint is valid"),
+                *key
+            );
+            let uuid = uuid::Uuid::parse_str(key.as_str()).expect("a UUID");
+            assert_eq!(uuid.get_version_num(), 4);
+            assert_eq!(key.as_str(), uuid.to_string());
+        }
     }
 
     #[test]

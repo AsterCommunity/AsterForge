@@ -45,10 +45,10 @@ mod common;
 use aster_forge_api::PageLimit;
 use aster_forge_audit::testing::AuditLogRetention as _;
 use aster_forge_audit::{
-    AuditLogBatchError, AuditLogBatchOutcome, AuditLogBufferConfig, AuditLogCreate,
-    AuditLogCreateOutcome, AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
-    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError,
-    AuditLogTruncation, AuditRecord, AuditWriter, DOMAIN, PAGE_LIMIT_MAX, legacy, migrations,
+    AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
+    AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
+    AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError, AuditLogTruncation,
+    AuditRecord, DOMAIN, PAGE_LIMIT_MAX, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -148,41 +148,21 @@ async fn clocked(db: &DatabaseConnection) -> Clocked {
     }
 }
 
-/// Records as a product's writer hands them back for a replay (`AuditWriter::unconfirmed`):
-/// each request accepted at its time. A writer over a throwaway `SQLite` store, its clock set
-/// before each record, accepts them all and writes none of them while they are read.
+/// Records as a writer would accept them for a replay, each request at its chosen time, keeping
+/// the request's key (for replay and conflict tests).
+#[expect(
+    clippy::unused_async,
+    reason = "submodule fixtures await this helper; keep one call shape"
+)]
 async fn accepted(
     records: impl IntoIterator<Item = (AuditLogCreate, DateTime<Utc>)>,
 ) -> Vec<AuditRecord> {
-    let records: Vec<_> = records.into_iter().collect();
-    let throwaway = aster_forge_test::temp::SqliteTestDatabase::new("audit-accepted");
-    let db = sea_orm::Database::connect(throwaway.url())
-        .await
-        .expect("sqlite");
-    let store = clocked(&db).await;
-    // Nothing can be stored, so every record stays unconfirmed however many fill a batch.
-    db.execute_sql(&format!("DROP TABLE {TABLE}"))
-        .await
-        .expect("drop");
-    let writer = AuditWriter::with_config(
-        store.store.clone(),
-        AuditLogBufferConfig::new(
-            records.len() + 1,
-            records.len() + 1,
-            std::time::Duration::from_hours(1),
-        ),
-        aster_forge_runtime::OverflowPolicy::Reject,
-        None,
-    );
-    writer.start().await.expect("start");
-    for (request, at) in records {
-        store.clock.set(at);
-        writer.record(request).await.expect("accepted");
-    }
-    let records = writer.unconfirmed();
-    let _ = writer.stop(tokio::time::Instant::now()).await;
-    db.close().await.expect("close");
     records
+        .into_iter()
+        .map(|(request, at)| {
+            aster_forge_audit::testing::accepted_record(request, at).expect("a storable time")
+        })
+        .collect()
 }
 
 /// A request for `action` with a fresh key; the store dates it.

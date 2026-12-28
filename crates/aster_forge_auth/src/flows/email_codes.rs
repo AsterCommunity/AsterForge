@@ -21,8 +21,6 @@ use crate::stage::{Cooldown, Flow, Mfa, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
 };
-use aster_forge_audit::AuditLogCreate;
-
 /// What [`AccountFlows::send_email_code_in`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -106,10 +104,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 .flow_audit(&audit, context)
                 .map_err(FlowError::Hook)?
             {
-                Some(row) => ProofAudit::Entry(AuditLogCreate {
-                    idempotency_key: key.clone(),
-                    ..row
-                }),
+                Some(draft) => ProofAudit::Entry(draft.with_key(key.clone())),
                 None => ProofAudit::NotAudited,
             }
         } else {

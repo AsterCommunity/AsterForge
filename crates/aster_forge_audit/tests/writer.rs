@@ -21,13 +21,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// A request with a fresh idempotency key: every call is its own entry.
-fn request(id: i64) -> AuditLogCreate {
-    AuditLogCreate {
-        idempotency_key: aster_forge_utils::idempotency_key::IdempotencyKey::parse(
-            &uuid::Uuid::new_v4().to_string(),
-        )
-        .unwrap(),
+/// An audit event for the writer: the writer mints its idempotency key at admission.
+fn request(id: i64) -> AuditLogDraft {
+    AuditLogDraft {
         user_id: 42,
         action: "test_action".into(),
         entity_type: "test_entity".into(),
@@ -187,43 +183,71 @@ async fn full_queue_direct_write_does_not_flush_or_acknowledge_queued_records() 
     db.close().await.unwrap();
 }
 
-/// Records written again with their keys (a product replaying unconfirmed records after an
-/// unknown commit) store each entry once, whether they meet the stored rows in a later batch or
-/// in the same one; a key reused for a different entry stores that entry under a key of its own.
+/// Every accepted record is an event of its own: recording the same draft twice gives two
+/// entries with distinct writer-minted keys; replaying the accepted records with their keys
+/// stores each entry once.
+/// `testing::accepted_record` builds a dated record with the request's chosen key, truncates
+/// time to the stored microsecond form and refuses a time no backend stores.
+#[test]
+fn accepted_record_fits_time_to_storable_form() {
+    let request = request(7).with_key(
+        aster_forge_utils::idempotency_key::IdempotencyKey::parse("replay:7").expect("key"),
+    );
+    let precise = time(0) + chrono::Duration::nanoseconds(123_456_789);
+    let record = aster_forge_audit::testing::accepted_record(request.clone(), precise)
+        .expect("a storable time");
+    assert_eq!(
+        record.request(),
+        &request,
+        "the chosen key and fields are kept"
+    );
+    assert_eq!(
+        record.created_at().timestamp_subsec_nanos(),
+        123_456_000,
+        "sub-microsecond digits are truncated, never rounded"
+    );
+    assert!(
+        aster_forge_audit::testing::accepted_record(
+            request,
+            chrono::DateTime::from_timestamp(-40_000_000_000, 0).expect("year 703"),
+        )
+        .is_err(),
+        "a time before year 1000 is not storable"
+    );
+}
+
 #[tokio::test]
-async fn records_written_again_are_stored_once() {
+async fn recording_the_same_event_twice_is_two_entries() {
     let db = sqlite().await;
     let writer = writer(&db, 8, 4, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
-    let records = [request(1), request(2)];
-    for record in &records {
-        writer.record(record.clone()).await.unwrap();
+    let event = request(1);
+    writer.record(event.clone()).await.unwrap();
+    writer.record(event.clone()).await.unwrap();
+    let accepted = writer.unconfirmed();
+    assert_eq!(accepted.len(), 2);
+    assert_ne!(
+        accepted[0].request().idempotency_key,
+        accepted[1].request().idempotency_key,
+        "each accepted event gets its own key"
+    );
+    for record in &accepted {
+        let key = record.request().idempotency_key.as_str();
+        assert_eq!(key.len(), 36, "writer-minted keys are UUID text: {key}");
+        assert!(
+            aster_forge_utils::idempotency_key::IdempotencyKey::parse(key).is_ok(),
+            "the minted key is a valid key"
+        );
     }
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(&db).await, 2);
-    // The replay, recorded again later, plus a new record and a repeat inside the same batch.
-    for record in &records {
-        writer.record(record.clone()).await.unwrap();
-    }
-    let new = request(3);
-    writer.record(new.clone()).await.unwrap();
-    writer.record(new).await.unwrap();
-    writer.flush(deadline()).await.unwrap();
-    assert_eq!(count(&db).await, 3, "only the new record was stored");
     assert_eq!(writer.unconfirmed(), []);
 
-    let mut reused = request(4);
-    reused.idempotency_key = records[0].idempotency_key.clone();
-    for record in [request(5), reused.clone(), reused] {
-        writer.record(record).await.unwrap();
-    }
-    writer.flush(deadline()).await.unwrap();
-    assert_eq!(
-        count(&db).await,
-        5,
-        "both new entries, the reused key's once"
-    );
-    assert_eq!(writer.snapshot().key_conflicts, 1);
+    // The same accepted records replayed through the store keep their keys and store nothing new.
+    let store = store(&db).await;
+    store.create_many(accepted.clone()).await.unwrap();
+    assert_eq!(count(&db).await, 2);
+    assert_eq!(writer.snapshot().key_conflicts, 0);
     assert_eq!(writer.stop(deadline()).await.snapshot.queued, 0);
     db.close().await.unwrap();
 }
@@ -406,7 +430,7 @@ impl Events {
     clippy::unnecessary_wraps,
     reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
 )]
-fn lifecycle((): &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+fn lifecycle((): &(), event: ServerLifecycle) -> Option<AuditLogDraft> {
     Some(request(match event {
         ServerLifecycle::Start => 10,
         ServerLifecycle::Shutdown => 11,
@@ -494,7 +518,7 @@ async fn runtime_reports_drain_failure_and_retains_records_before_database_close
     clippy::trivially_copy_pass_by_ref,
     reason = "the signature is `AuditComponent`'s `LifecycleRecord<bool>`"
 )]
-fn panicking_start(panics: &bool, event: ServerLifecycle) -> Option<AuditLogCreate> {
+fn panicking_start(panics: &bool, event: ServerLifecycle) -> Option<AuditLogDraft> {
     assert!(
         !(*panics && event == ServerLifecycle::Start),
         "product startup audit entry panicked"

@@ -6,7 +6,7 @@ use std::error::Error;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use aster_forge_audit::{AuditLogCreate, AuditLogStore};
+use aster_forge_audit::{AuditLogDraft, AuditLogStore};
 use aster_forge_auth::AccountId;
 use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use aster_forge_auth::accounts::{Account, AdminActor, DeletedAccount};
@@ -36,7 +36,7 @@ use aster_forge_crypto::MasterKey;
 use aster_forge_db::DbHandles;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::TransactionRef;
-use aster_forge_mail::MailOutboxCreate;
+use aster_forge_mail::MailOutboxDraft;
 use aster_forge_tasks::{TaskQueue, TaskStore, TaskWakeup};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -89,7 +89,7 @@ impl AccountHooks for Product {
         _mail: &FlowMail<'_>,
         _profile: Option<&()>,
         _context: &Request,
-    ) -> Result<MailOutboxCreate, NoMail> {
+    ) -> Result<MailOutboxDraft, NoMail> {
         Err(NoMail)
     }
 
@@ -97,9 +97,8 @@ impl AccountHooks for Product {
         &self,
         audit: &FlowAudit<'_>,
         _context: &Request,
-    ) -> Result<Option<AuditLogCreate>, NoMail> {
-        Ok(Some(AuditLogCreate {
-            idempotency_key: audit.idempotency_key().clone(),
+    ) -> Result<Option<AuditLogDraft>, NoMail> {
+        Ok(Some(AuditLogDraft {
             // The administrator, the account itself, or the system (`0`) for the command line.
             user_id: audit.actor().map_or(0, AccountId::get),
             action: audit.event().as_str().to_owned(),

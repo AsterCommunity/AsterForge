@@ -1,7 +1,5 @@
 //! A database that refuses writes holds the records; the writer stores them once it is fixed.
 
-#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
-
 use super::*;
 
 /// A schema change that refuses every write, then is undone: nothing is lost or set aside, and
@@ -38,37 +36,20 @@ async fn a_refused_write_waits_until_the_database_is_fixed() {
     db.close().await.unwrap();
 }
 
-/// A reused key is one ERROR with counts, not one per record, and never shows the key.
+/// Recording one draft four times stores four events: no record key is reused, so no key
+/// conflict occurs.
 #[tokio::test]
-async fn reused_keys_are_counted_and_logged_once() {
-    use aster_forge_logging::{Level, test_support::CapturedLogs};
-
+async fn same_draft_four_times_stores_four_events() {
     let db = sqlite().await;
     let writer = writer(&db, 8, 1, Duration::from_secs(30)).await;
-    let logs = CapturedLogs::new();
-    logs.capture_future(async {
-        writer.start().await.unwrap();
-        let first = request(1);
-        for id in 1..=4 {
-            let reused = AuditLogCreate {
-                entity_id: Some(id),
-                ..first.clone()
-            };
-            writer.record(reused).await.unwrap();
-            writer.flush(deadline()).await.unwrap();
-        }
-        assert!(!logs.text().contains(first.idempotency_key.as_str()));
-    })
-    .await;
+    writer.start().await.unwrap();
+    let first = request(1);
+    for _ in 1..=4 {
+        writer.record(first.clone()).await.unwrap();
+        writer.flush(deadline()).await.unwrap();
+    }
     assert_eq!(count(&db).await, 4);
-    assert_eq!(writer.snapshot().key_conflicts, 3);
-    let errors: Vec<_> = logs
-        .events()
-        .into_iter()
-        .filter(|event| event.level == Level::Error)
-        .collect();
-    assert_eq!(errors.len(), 1, "{}", logs.text());
-    assert_eq!(errors[0].field("conflicts"), Some("1"));
+    assert_eq!(writer.snapshot().key_conflicts, 0);
     writer.stop(deadline()).await;
     db.close().await.unwrap();
 }
