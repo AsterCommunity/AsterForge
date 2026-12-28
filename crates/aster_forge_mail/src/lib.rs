@@ -80,7 +80,7 @@ pub use outbox::migrations::{legacy, migrations};
 pub use outbox::store::{
     DOMAIN, MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreate, MailOutboxCreateOutcome,
     MailOutboxDraft, MailOutboxEntry, MailOutboxField, MailOutboxStore, MailOutboxStoreError,
-    MailOutboxWake, MailSupersede, mail_idempotency_key,
+    MailOutboxWake, MailSupersede,
 };
 // The retention cleanup the upkeep runs; tests pass their own budget.
 #[cfg(feature = "test-support")]

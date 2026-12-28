@@ -4,7 +4,7 @@ use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{KeyOrdered, LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
-use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
 use sea_orm::{ActiveEnum, ColumnTrait, Condition, EntityTrait, QueryFilter, Set};
@@ -34,37 +34,6 @@ pub struct MailOutboxDraft {
     pub payload_json: StoredMailPayload,
 }
 
-/// A logical mail's idempotency key: `<purpose>:<unique>`, validated as an
-/// [`IdempotencyKey`](aster_forge_utils::idempotency_key::IdempotencyKey) by the same rules
-/// `create_in` applies.
-///
-/// `purpose` names the product action (for example `password_reset`) and must not contain `:`;
-/// `unique` is the logical mail's identity: stable across retries of that send, and different for
-/// a resend or a new event (a token hash, a business row id, or a random value minted once for
-/// the send). Do not derive it from the template, recipient or payload: those merge a deliberate
-/// resend into the first mail; see [`MailOutboxCreate::idempotency_key`] for the full contract.
-///
-/// # Errors
-///
-/// [`IdempotencyKeyError::Empty`] when `purpose` or `unique` is empty (the composed key would
-/// have an empty part), [`IdempotencyKeyError::TooLong`] when the composed text is longer than
-/// [`IdempotencyKey::MAX_BYTES`](aster_forge_utils::idempotency_key::IdempotencyKey::MAX_BYTES),
-/// or [`IdempotencyKeyError::InvalidCharacter`] when either part contains a byte outside printable
-/// ASCII without space or when `purpose` contains `:` (so splitting at the first `:` recovers
-/// both parts uniquely).
-pub fn mail_idempotency_key(
-    purpose: &str,
-    unique: &str,
-) -> std::result::Result<String, IdempotencyKeyError> {
-    if purpose.is_empty() || unique.is_empty() {
-        return Err(IdempotencyKeyError::Empty);
-    }
-    if purpose.contains(':') {
-        return Err(IdempotencyKeyError::InvalidCharacter);
-    }
-    IdempotencyKey::parse(&format!("{purpose}:{unique}")).map(IdempotencyKey::into_string)
-}
-
 /// Product request to enqueue one mail outbox row.
 ///
 /// The store sets the row's times from its own clock: the request carries none, and a queued
@@ -83,8 +52,11 @@ pub fn mail_idempotency_key(
 pub struct MailOutboxCreate {
     /// Identifies one logical mail across retries: a create whose key is already stored returns
     /// that row instead of queueing the mail again. It is not a digest of the mail: the key must
-    /// be stable across retries of one send and different for a resend, which
-    /// [`mail_idempotency_key`] builds as `<purpose>:<unique>` (a `purpose` without `:`).
+    /// be stable across retries of one send and different for a resend. A product can compose it
+    /// as `<purpose>:<unique>` (for example `password_reset:<token hash>`), where the purpose
+    /// names the action and the unique part is that send's own identity (a token hash, a business
+    /// row id, or a random value minted once for the send); `unique` may contain `:` and the
+    /// purpose should not, so splitting at the first `:` recovers both parts.
     ///
     /// - **Retry:** build the key once, before the first attempt, and reuse it for every retry of
     ///   that logical mail (including a retry after an unknown commit outcome). Never mint a new
@@ -103,7 +75,7 @@ pub struct MailOutboxCreate {
     /// [`IdempotencyKey`](aster_forge_utils::idempotency_key::IdempotencyKey) at `create_in`
     /// (1 to 191 bytes of printable ASCII other than space), so a product derives the key as text
     /// and maps one typed error, [`MailOutboxStoreError::InvalidIdempotencyKey`], rather than
-    /// building the type itself; [`mail_idempotency_key`] validates the same rules up front.
+    /// building the type itself.
     ///
     /// TODO(1.0): the reserved `legacy:<id>` key keeps imported legacy rows apart from new mail;
     /// remove when every product has squashed its migration history and no imported row's key can

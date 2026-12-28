@@ -65,8 +65,8 @@ impl MailFlow {
     }
 }
 
-/// A mail for [`AccountHooks::flow_mail`] to compose into the product's outbox row. Exhaustive,
-/// as [`MailFlow`] is.
+/// A mail for [`AccountHooks::flow_mail`] to compose into the product's [`MailOutboxDraft`].
+/// Exhaustive, as [`MailFlow`] is.
 #[derive(Debug)]
 pub enum FlowMail<'a> {
     /// A link: a password reset or an activation to the account's address, an email change's to
@@ -109,9 +109,10 @@ pub enum FlowMail<'a> {
 
 impl FlowMail<'_> {
     /// Whom the mail goes to: the account's address, or the one a link or notice names. Forge
-    /// sets [`MailOutboxCreate::to_address`] to it.
+    /// sets [`MailOutboxCreate::to_address`] to it; the product's hook composes a
+    /// [`MailOutboxDraft`] without an address.
     #[must_use]
-    pub fn recipient(&self) -> &str {
+    pub(crate) fn recipient(&self) -> &str {
         match self {
             Self::Link(mail) => mail.to,
             Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.account.email(),
@@ -152,11 +153,11 @@ impl FlowMail<'_> {
     }
 
     /// Whether the mail replaces the unsent mails of its purpose to the account (#149), as Forge
-    /// sets [`MailOutboxCreate::supersede`]: a link or an address-taken
-    /// notice mailed again makes the unsent one obsolete; a notice of a change reports its own
-    /// change, so it replaces nothing.
+    /// sets [`MailOutboxCreate::supersede`]; the product's hook composes a [`MailOutboxDraft`]
+    /// without it: a link or an address-taken notice mailed again makes the unsent one obsolete;
+    /// a notice of a change reports its own change, so it replaces nothing.
     #[must_use]
-    pub const fn supersede(&self) -> MailSupersede {
+    pub(crate) const fn supersede(&self) -> MailSupersede {
         match self {
             Self::Link(_) | Self::AddressTaken(_) | Self::AddressInUse(_) => MailSupersede::Unsent,
             #[cfg(feature = "mfa")]

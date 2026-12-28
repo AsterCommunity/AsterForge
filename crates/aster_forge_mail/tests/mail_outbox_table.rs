@@ -145,9 +145,9 @@ use aster_forge_mail::{
     MailOutboxFieldProblem, MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus,
     MailOutboxStore, MailOutboxStoreError, MailOutboxWake, MailRuntimeSettings, MailSendResult,
     MailSendTimeout, MailSender, MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload,
-    legacy, mail_idempotency_key, migrations,
+    legacy, migrations,
 };
-use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection, wake};
@@ -694,54 +694,6 @@ async fn mysql_mail_outbox_table() {
 fn the_store_and_the_set_share_the_domain() {
     assert_eq!(<MailOutboxStore as ForgeStore>::DOMAIN, DOMAIN);
     assert_eq!(migrations().domain(), &DOMAIN);
-}
-
-/// The mail key helper composes `<purpose>:<unique>` and enforces the same key rules as
-/// `create_in`: both parts present, printable ASCII without space, and at most 191 bytes total.
-#[test]
-fn mail_idempotency_key_composes_and_validates() {
-    assert_eq!(
-        mail_idempotency_key("password_reset", "token-42").expect("a valid key"),
-        "password_reset:token-42"
-    );
-    assert_eq!(
-        mail_idempotency_key("", "token-42"),
-        Err(IdempotencyKeyError::Empty)
-    );
-    assert_eq!(
-        mail_idempotency_key("password_reset", ""),
-        Err(IdempotencyKeyError::Empty)
-    );
-    assert_eq!(
-        mail_idempotency_key("password reset", "token-42"),
-        Err(IdempotencyKeyError::InvalidCharacter)
-    );
-    assert_eq!(
-        mail_idempotency_key("password_reset", "token 42"),
-        Err(IdempotencyKeyError::InvalidCharacter)
-    );
-    assert_eq!(
-        mail_idempotency_key("password_reset", "令牌"),
-        Err(IdempotencyKeyError::InvalidCharacter)
-    );
-    // A colon in the purpose would make two different pairs share one key; the unique part may
-    // contain colons, and splitting at the first colon still recovers the purpose.
-    assert_eq!(
-        mail_idempotency_key("invoice:created", "42"),
-        Err(IdempotencyKeyError::InvalidCharacter)
-    );
-    assert_eq!(
-        mail_idempotency_key("invoice", "created:42").expect("a valid key"),
-        "invoice:created:42"
-    );
-    // `p:` is two bytes, so a 189-byte unique fits at 191 and 190 goes one byte over.
-    let at_limit = long("u", IdempotencyKey::MAX_BYTES - "p:".len());
-    let composed = mail_idempotency_key("p", &at_limit).expect("191 bytes");
-    assert_eq!(composed.len(), IdempotencyKey::MAX_BYTES);
-    assert_eq!(
-        mail_idempotency_key("p", &format!("{at_limit}u")),
-        Err(IdempotencyKeyError::TooLong { max_bytes: 191 })
-    );
 }
 
 /// The release schema snapshot of the outbox table (`schema/<backend>/aster_forge_mail_outbox.sql`,
